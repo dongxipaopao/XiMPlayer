@@ -366,7 +366,7 @@ struct AppIconSettingsView: View {
         }
         #elseif DEBUG && os(macOS)
         // `-qaImportIcon <path>` takes that picture as Choose Picture… would. It saves "appIcon" in the real defaults
-        // even with CFFIXED_USER_HOME; `defaults delete com.dongxipaopao.ximplayer.mac appIcon` afterwards.
+        // even with CFFIXED_USER_HOME; `defaults delete com.jo32.yingxia.mac appIcon` afterwards.
         .task {
             if let path = UserDefaults.standard.string(forKey: "qaImportIcon") { icons.importPicture(URL(fileURLWithPath: path)) }
         }

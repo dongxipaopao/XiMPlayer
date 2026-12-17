@@ -96,7 +96,7 @@
 			<key>UTTypeDescription</key>
 			<string>SubRip Subtitles</string>
 			<key>UTTypeIdentifier</key>
-			<string>com.dongxipaopao.ximplayer.subrip</string>
+			<string>com.tvbox.ximplayer.subrip</string>
 			<key>UTTypeTagSpecification</key>
 			<dict>
 				<key>public.filename-extension</key>
@@ -117,7 +117,7 @@
 			<key>UTTypeDescription</key>
 			<string>SubStation Alpha Subtitles</string>
 			<key>UTTypeIdentifier</key>
-			<string>com.dongxipaopao.ximplayer.substation-alpha</string>
+			<string>com.tvbox.ximplayer.substation-alpha</string>
 			<key>UTTypeTagSpecification</key>
 			<dict>
 				<key>public.filename-extension</key>

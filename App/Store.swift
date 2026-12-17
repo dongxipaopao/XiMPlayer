@@ -1690,7 +1690,7 @@ extension Store {
     /// sandboxed, so it can read the old domains. Application Support and Caches keep their
     /// `com.tvbox.yingxia` folder and need nothing.
     static func adoptPreviousBundleDefaults(_ defaults: UserDefaults) {
-        for previous in ["com.dongxipaopao.ximplayer.mac", "com.tvbox.yingxia.mac"] {
+        for previous in ["com.jo32.yingxia.mac", "com.tvbox.yingxia.mac"] {
             let done = "adoptedDefaults." + previous
             guard Bundle.main.bundleIdentifier != previous, !defaults.bool(forKey: done) else { continue }
             for (key, value) in defaults.persistentDomain(forName: previous) ?? [:] where defaults.object(forKey: key) == nil {

@@ -16,7 +16,7 @@ We recommend **[cider](https://github.com/Battzz/cider-cli)**, a free command-li
   | iPhone / iPad | [Yingxia-1.8.31-ios.ipa](https://download.getmegaportal.com/yingxia/1.8.31/Yingxia-1.8.31-ios.ipa) | `com.dongxipaopao.ximplayer.ios` |
   | Apple TV | [Yingxia-1.8.31-tvos.ipa](https://download.getmegaportal.com/yingxia/1.8.31/Yingxia-1.8.31-tvos.ipa) | `com.dongxipaopao.ximplayer.tv` |
 
-  From 1.7.8 the bundle identifiers are `com.dongxipaopao.ximplayer.*`, so 1.7.8 installs next to an earlier Yingxia instead of replacing it: add your subscription in the new app, then delete the old one.
+  From 1.7.8 the bundle identifiers are `com.jo32.yingxia.*`, so 1.7.8 installs next to an earlier Yingxia instead of replacing it: add your subscription in the new app, then delete the old one.
 
   The two IPAs are not interchangeable. To build your own, see the [developer guide](DEVELOPMENT.md).
 

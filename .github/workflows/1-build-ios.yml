@@ -140,16 +140,16 @@ jobs:
         run: |
           APP=$(find build/DD/Build/Products -maxdepth 2 -name '*.app' | head -1)
           rm -rf Payload && mkdir Payload && cp -R "$APP" Payload/
-          zip -qry XiMPlayer-custom-unsigned.ipa Payload
-          ls -l XiMPlayer-custom-unsigned.ipa
+          zip -qry Yingxia-custom-unsigned.ipa Payload
+          ls -l Yingxia-custom-unsigned.ipa
       - name: Verify IPA contents
         run: |
           set +o pipefail
-          rm -rf /tmp/ipachk && mkdir /tmp/ipachk && unzip -q XiMPlayer-custom-unsigned.ipa -d /tmp/ipachk
+          rm -rf /tmp/ipachk && mkdir /tmp/ipachk && unzip -q Yingxia-custom-unsigned.ipa -d /tmp/ipachk
           A=$(ls -d /tmp/ipachk/Payload/*.app)
           {
-            echo "ipa sha256: $(shasum -a 256 XiMPlayer-custom-unsigned.ipa | cut -d' ' -f1)"
-            echo "ipa bytes: $(stat -f%z XiMPlayer-custom-unsigned.ipa)"
+            echo "ipa sha256: $(shasum -a 256 Yingxia-custom-unsigned.ipa | cut -d' ' -f1)"
+            echo "ipa bytes: $(stat -f%z Yingxia-custom-unsigned.ipa)"
             echo "source commit: ${{ github.sha }}"
             echo "app: $A"
             for k in CFBundleDisplayName CFBundleIconName CFBundleIdentifier CFBundleShortVersionString CFBundleVersion MinimumOSVersion UIDeviceFamily DTPlatformName DTSDKName DTPlatformVersion UIRequiredDeviceCapabilities; do
@@ -175,7 +175,7 @@ jobs:
           V=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$A/Info.plist")
           B=$(/usr/libexec/PlistBuddy -c "Print :CFBundleVersion" "$A/Info.plist")
           mkdir -p ipa
-          cp XiMPlayer-custom-unsigned.ipa "ipa/XiMPlayer-${V}-b${B}-$(echo ${{ github.sha }} | cut -c1-7)-ios-unsigned.ipa"
+          cp Yingxia-custom-unsigned.ipa "ipa/XiMPlayer-${V}-b${B}-$(echo ${{ github.sha }} | cut -c1-7)-ios-unsigned.ipa"
           ls -l ipa; (cd ipa && shasum -a 256 *.ipa) | tee ipa-named.sha256
       - uses: actions/upload-artifact@v4
         with:
@@ -194,7 +194,7 @@ jobs:
         with:
           name: ipa
           retention-days: 2
-          path: XiMPlayer-custom-unsigned.ipa
+          path: Yingxia-custom-unsigned.ipa
       - uses: actions/upload-artifact@v4
         if: always()
         with:

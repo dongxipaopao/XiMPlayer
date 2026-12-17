@@ -1,16 +1,3 @@
-# XiMPlayer
-
-XiMPlayer is a copy of XiPlayer (`dongxipaopao/tvbox-silicon`, itself a fork of Yingxia),
-renamed throughout: app display name **XiMPlayer**, bundle IDs
-`com.dongxipaopao.ximplayer.tv` / `.ios` / `.macos` (Top Shelf:
-`com.dongxipaopao.ximplayer.tv.TopShelf`), Xcode project `XiMPlayer.xcodeproj`
-(targets/schemes `XiMPlayer-tvOS`, `XiMPlayer-iOS`, `XiMPlayer-macOS`,
-`XiMPlayer-TopShelf-tvOS`), URL scheme `ximplayer://`, Bonjour type `_ximplayer._tcp`.
-It installs alongside XiPlayer as a separate app. Upstream Yingxia documentation and
-attribution follow below.
-
----
-
 > **IPA downloads (this fork's custom builds):** https://github.com/dongxipaopao/tvbox-ipa-backup/releases
 > Private to the account owner: sign in to GitHub with that account to open it. Each release is one build, named `Yingxia-<version>-b<build>-<commit>-<ios|tvos>-unsigned.ipa`. Older builds are kept. The installers are unsigned: sign them yourself before installing.
 

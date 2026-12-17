@@ -6,7 +6,7 @@ import Foundation
 public struct SubscriptionImportLink: Sendable, Equatable, Identifiable {
     public static let scheme = "ximplayer"
     /// Links made for the earlier name still import; only `ximplayer` is registered with the system, so the two apps never compete for a scheme.
-    static let legacySchemes: Set<String> = ["yingxia", "xiplayer"]
+    static let legacyScheme = "yingxia"
     public static let action = "import"
 
     /// The subscription's address, as it will be fetched.
@@ -17,7 +17,7 @@ public struct SubscriptionImportLink: Sendable, Equatable, Identifiable {
     public var id: String { address.absoluteString }
 
     public init?(_ url: URL) {
-        guard let scheme = url.scheme?.lowercased(), scheme == Self.scheme || Self.legacySchemes.contains(scheme), url.host()?.lowercased() == Self.action,
+        guard let scheme = url.scheme?.lowercased(), scheme == Self.scheme || scheme == Self.legacyScheme, url.host()?.lowercased() == Self.action,
               let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems,
               let typed = items.first(where: { $0.name == "url" })?.value,
               // The same reading as an address typed in Settings: http or https with a host, IDN hosts in Punycode.

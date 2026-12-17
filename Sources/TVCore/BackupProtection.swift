@@ -31,7 +31,7 @@ public enum BackupProtection {
     public static func isProtected(_ text: String) -> Bool {
         guard let data = text.data(using: .utf8),
               let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              ["XiMPlayer", "XiPlayer"].contains(object["app"] as? String ?? ""), object["kind"] as? String == "subscriptions-backup" else { return false }
+              object["app"] as? String == "XiMPlayer", object["kind"] as? String == "subscriptions-backup" else { return false }
         return object["protection"] is [String: Any]
     }
 
@@ -68,7 +68,7 @@ public enum BackupProtection {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         guard let envelope = try? decoder.decode(Envelope.self, from: data),
-              ["XiMPlayer", "XiPlayer"].contains(envelope.app), envelope.kind == "subscriptions-backup",
+              envelope.app == "XiMPlayer", envelope.kind == "subscriptions-backup",
               envelope.protection.kdf == "pbkdf2-sha256", envelope.protection.cipher == "aes-256-gcm",
               let salt = Data(base64Encoded: envelope.protection.salt),
               let nonceData = Data(base64Encoded: envelope.protection.nonce),

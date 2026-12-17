@@ -66,7 +66,7 @@ Scripts/build-apple-ffmpeg.sh
 Scripts/build-apple-libass.sh
 
 for platform in ${TF_PLATFORMS:-iOS tvOS}; do
-  scheme=XiMPlayer-$platform
+  scheme=TVBox-$platform
   case $platform in
     iOS) bundle=com.dongxipaopao.ximplayer.ios; profile="Yingxia iOS App Store"; type=ios ;;
     tvOS) bundle=com.dongxipaopao.ximplayer.tv; profile="Yingxia tvOS App Store"; type=appletvos ;;

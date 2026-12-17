@@ -35,7 +35,7 @@ public struct SubscriptionBackup: Codable, Sendable {
     /// Reads a backup file's text. Nil when it is not one (wrong kind, or not JSON at all).
     public static func decode(_ text: String) -> SubscriptionBackup? {
         guard let data = text.data(using: .utf8), let backup = try? decoder.decode(SubscriptionBackup.self, from: data),
-              ["XiMPlayer", "XiPlayer"].contains(backup.app), backup.kind == "subscriptions-backup" else { return nil }
+              backup.app == "XiMPlayer", backup.kind == "subscriptions-backup" else { return nil }
         return backup
     }
 

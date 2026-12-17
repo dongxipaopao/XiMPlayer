@@ -185,7 +185,7 @@ jobs:
         已验证：同一源码 iOS 与 Apple TV Release 编译通过；iOS 全部 TVCore 测试与 9 项 SourceFailover 专项通过；双端包结构校验（arm64、build 122、R52 修订号，Apple TV 含 Top Shelf 扩展）。私有附件通过回读校验后才提供。
         待验证：iPhone 与 Apple TV 真机安装与实际使用、获授权的真实网盘播放；Apple TV 的 Top Shelf 与焦点表现以真机为准。
 
-        源码：`054837054a30dc40a5fd11f99f764f175ff697bb` + R52 源列表补丁（树 `67e2bd54b4d03e741ea6e4efa813197fa2eec72b`，build 122）。iPhone 验证：https://github.com/dongxipaopao/tvbox-silicon/actions/runs/49304691241 ；Apple TV 构建：https://github.com/dongxipaopao/tvbox-silicon/actions/runs/RUN_ID_PLACEHOLDER
+        源码：`054837054a30dc40a5fd11f99f764f175ff697bb` + R52 源列表补丁（树 `67e2bd54b4d03e741ea6e4efa813197fa2eec72b`，build 122）。iPhone 验证：https://github.com/dongxipaopao/XiMPlayer/actions/runs/49304691241 ；Apple TV 构建：https://github.com/dongxipaopao/XiMPlayer/actions/runs/RUN_ID_PLACEHOLDER
 
         SHA-256：
         NOTES

@@ -95,16 +95,16 @@ jobs:
         run: |
           APP=$(find build/DD/Build/Products -maxdepth 2 -name '*.app' | head -1)
           rm -rf Payload && mkdir Payload && cp -R "$APP" Payload/
-          zip -qry XiMPlayer-tvOS-unsigned.ipa Payload
-          ls -l XiMPlayer-tvOS-unsigned.ipa
+          zip -qry Yingxia-tvOS-unsigned.ipa Payload
+          ls -l Yingxia-tvOS-unsigned.ipa
       - name: Verify IPA contents
         run: |
           set +o pipefail
-          rm -rf /tmp/ipachk && mkdir /tmp/ipachk && unzip -q XiMPlayer-tvOS-unsigned.ipa -d /tmp/ipachk
+          rm -rf /tmp/ipachk && mkdir /tmp/ipachk && unzip -q Yingxia-tvOS-unsigned.ipa -d /tmp/ipachk
           A=$(ls -d /tmp/ipachk/Payload/*.app)
           {
-            echo "ipa sha256: $(shasum -a 256 XiMPlayer-tvOS-unsigned.ipa | cut -d' ' -f1)"
-            echo "ipa bytes: $(stat -f%z XiMPlayer-tvOS-unsigned.ipa)"
+            echo "ipa sha256: $(shasum -a 256 Yingxia-tvOS-unsigned.ipa | cut -d' ' -f1)"
+            echo "ipa bytes: $(stat -f%z Yingxia-tvOS-unsigned.ipa)"
             echo "source commit: ${{ github.sha }}"
             echo "app: $A"
             for k in CFBundleDisplayName CFBundleIconName CFBundleIdentifier CFBundleShortVersionString CFBundleVersion MinimumOSVersion UIDeviceFamily DTPlatformName DTSDKName DTPlatformVersion UIRequiredDeviceCapabilities; do
@@ -123,8 +123,8 @@ jobs:
             echo "--- codesign"; codesign -dv "$A" 2>&1 | head -5 || true
           } 2>&1 | tee ipa-tvos-verify.txt
           grep -q "arm64" ipa-tvos-verify.txt
-          echo "python entries in ipa: $(unzip -l XiMPlayer-tvOS-unsigned.ipa | grep -c 'Python.framework\|PythonHost')" | tee -a ipa-tvos-verify.txt
-          test "$(unzip -l XiMPlayer-tvOS-unsigned.ipa | grep -c 'Python.framework')" -gt 0
+          echo "python entries in ipa: $(unzip -l Yingxia-tvOS-unsigned.ipa | grep -c 'Python.framework\|PythonHost')" | tee -a ipa-tvos-verify.txt
+          test "$(unzip -l Yingxia-tvOS-unsigned.ipa | grep -c 'Python.framework')" -gt 0
       - name: Name IPA into ipa/ (XiMPlayer-<version>-R<n>-tvos.ipa, R as the app shows it)
         run: |
           A=$(ls -d /tmp/ipachk/Payload/*.app)
@@ -137,7 +137,7 @@ jobs:
           echo "version $V build $B -> R$R (changelog $CL)"
           test -n "$R"
           mkdir -p ipa
-          cp XiMPlayer-tvOS-unsigned.ipa "ipa/XiMPlayer-${V}-R${R}-tvos.ipa"
+          cp Yingxia-tvOS-unsigned.ipa "ipa/XiMPlayer-${V}-R${R}-tvos.ipa"
           { echo "version $V build $B revision R$R source commit ${{ github.sha }}"; (cd ipa && shasum -a 256 *.ipa); } | tee ipa-named.sha256
           ls -l ipa
       - uses: actions/upload-artifact@v4
@@ -157,7 +157,7 @@ jobs:
         with:
           name: ipa-tvos
           retention-days: 2
-          path: XiMPlayer-tvOS-unsigned.ipa
+          path: Yingxia-tvOS-unsigned.ipa
       - uses: actions/upload-artifact@v4
         if: always()
         with:
