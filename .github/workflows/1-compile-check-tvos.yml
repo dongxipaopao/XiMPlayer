@@ -1,0 +1,104 @@
+name: compile-check-tvos
+on:
+  workflow_dispatch:
+    inputs:
+      runtime_run_id:
+        description: "Reuse runtime-tvos from this earlier run id"
+        required: true
+        default: "46037197156"
+jobs:
+  compile-tvos:
+    runs-on: xcode-27
+    timeout-minutes: 200
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: runtime-tvos
+          run-id: ${{ inputs.runtime_run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - run: mkdir -p build && tar -C build -xf runtime.tar
+      - name: Select newest Xcode (27 beta on the xcode-27 image)
+        run: |
+          ls -d /Applications/Xcode_*.app || true
+          best=$(ls -d /Applications/Xcode_*.app | sort -V | tail -1)
+          echo "Using $best"
+          sudo xcode-select -s "$best/Contents/Developer"
+          xcodebuild -version
+          swift --version
+      - name: Tools
+        run: brew install xcodegen meson ninja 2>&1 | tail -2 || true
+      - name: Restore FFmpeg cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/Library/Caches/tvbox-ffmpeg
+            ~/Library/Caches/tvbox-libass
+          key: ffmpeg-v1-${{ hashFiles('Scripts/build-apple-ffmpeg.sh', 'Scripts/build-apple-libass.sh') }}
+      - name: FFmpeg and libass
+        run: |
+          Scripts/build-apple-ffmpeg.sh
+          Scripts/build-apple-libass.sh
+      - name: Save FFmpeg cache
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/Library/Caches/tvbox-ffmpeg
+            ~/Library/Caches/tvbox-libass
+          key: ffmpeg-v1-${{ hashFiles('Scripts/build-apple-ffmpeg.sh', 'Scripts/build-apple-libass.sh') }}
+      - name: Restore Python cache
+        uses: actions/cache/restore@v4
+        with:
+          path: build/apple-python
+          key: python-tvos-v1-${{ hashFiles('Scripts/build-apple-python.sh', 'Scripts/build-apple-python-wheels.sh', 'Runtime/PythonHost/requirements.txt') }}
+      - name: Python runtime (tvOS device)
+        run: |
+          set -o pipefail
+          brew install python@3.14 2>&1 | tail -3 || true
+          export HOST_PYTHON="$(brew --prefix python@3.14)/bin/python3.14"
+          Scripts/build-apple-python.sh tvos 2>&1 | tee python-tvos.log | tail -80
+          ls build/ApplePython/appletvos | head
+      - name: Save Python cache
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: build/apple-python
+          key: python-tvos-v1-${{ hashFiles('Scripts/build-apple-python.sh', 'Scripts/build-apple-python-wheels.sh', 'Runtime/PythonHost/requirements.txt') }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: python-tvos-log
+          path: python-tvos.log
+          if-no-files-found: ignore
+      - name: XiMPlayer icons
+        run: |
+          rm -rf /tmp/xi && mkdir /tmp/xi && unzip -qo Design/XiMPlayer-icons.zip -d /tmp/xi
+          cp /tmp/xi/ios/AppIcon.png Config/iOS/Assets.xcassets/AppIcon.appiconset/AppIcon.png
+          rm -rf "Config/tvOS/Assets.xcassets/App Icon & Top Shelf Image.brandassets"
+          cp -R "/tmp/xi/tvos/App Icon & Top Shelf Image.brandassets" Config/tvOS/Assets.xcassets/
+          git status --short | head
+      - name: Generate project
+        run: |
+          mkdir -p build/ScriptHost build/PythonHost
+          xcodegen generate
+      - name: Compile shipping scheme (App + TopShelf extension, no packaging)
+        run: |
+          set -o pipefail
+          xcodebuild -project XiMPlayer.xcodeproj -scheme XiMPlayer-tvOS -configuration Release \
+            -destination 'generic/platform=tvOS' -derivedDataPath build/DD \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build 2>&1 | tee xcodebuild-tvos.log | tail -60
+      - name: Show compile errors
+        if: failure()
+        run: grep -E 'error:' xcodebuild-tvos.log | sort -u | head -600 || true
+      - name: Verify TopShelf extension was built
+        run: |
+          find build/DD -name 'XiMPlayer-TopShelf-tvOS.appex' | head -3 | tee appex.txt
+          test -s appex.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: compile-check-tvos-log
+          path: xcodebuild-tvos.log
+          if-no-files-found: ignore
+          retention-days: 7

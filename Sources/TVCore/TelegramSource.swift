@@ -1,0 +1,694 @@
+import Foundation
+
+/// A public Telegram channel as a source of its own, read from Telegram's public preview
+/// (`t.me/s/<channel>`) without signing in: the viewer adds the channel's address
+/// (`https://t.me/<channel>`) as a subscription, and its posts list as titles. A post's
+/// episodes are the video it carries, the episode-range links into its comment thread
+/// (short-drama channels post one range per comment), and any external "main line" link;
+/// playback resolves a comment or embed page to its direct video address when the public
+/// page carries one, and otherwise hands the page to the usual web detection. Private
+/// channels and invite links have no public preview and are not accepted.
+public enum TelegramSource {
+    static let keyPrefix = "builtin.telegram."
+    static let api = "csp_YingxiaTelegram"
+    static let officialHosts: Set<String> = ["t.me", "telegram.me", "telegram.dog", "www.t.me"]
+    /// Where the channel's preview is read: Telegram's own site, or the web mirror the viewer gave (reachable without a VPN).
+    static func origin(of url: URL) -> String {
+        guard let host = url.host()?.lowercased(), !officialHosts.contains(host) else { return "t.me" }
+        return host
+    }
+
+    /// The public channel a Telegram address names: `t.me/<channel>`, its preview
+    /// `t.me/s/<channel>`, or a post in it. Invite links (`t.me/+…`, `t.me/joinchat/…`)
+    /// and private channels (`t.me/c/…`) name none.
+    public static func channel(_ url: URL) -> String? {
+        guard let host = url.host()?.lowercased() else { return nil }
+        let parts = url.pathComponents.filter { $0 != "/" }
+        if !officialHosts.contains(host) {
+            // A web mirror of the public preview (`https://tg.example.com/s/<channel>`): only the preview's own address shape.
+            guard url.scheme?.lowercased() == "https", parts.count == 2, parts[0] == "s", isUsername(parts[1]) else { return nil }
+            return parts[1]
+        }
+        guard let first = parts.first else { return nil }
+        let candidate: String
+        if first == "s" {
+            guard parts.count >= 2 else { return nil }
+            candidate = parts[1]
+        } else {
+            candidate = first
+        }
+        return isUsername(candidate) ? candidate : nil
+    }
+
+    /// The channels a typed entry names when it lists channels the quick way (T540): ids or addresses split by commas, spaces or
+    /// new lines, `@name`, `t.me/name`, `t.me/s/name`, or one address followed by more ids (`https://t.me/A,B,C`).
+    /// Order kept, repeats dropped. nil when the entry is not such a list (one ordinary address, anything else), so the
+    /// usual import handles it.
+    public static func channels(typed text: String) -> [String]? {
+        let tokens = text.components(separatedBy: CharacterSet(charactersIn: ",，、;；").union(.whitespacesAndNewlines))
+            .filter { !$0.isEmpty }
+        guard !tokens.isEmpty else { return nil }
+        var found: [String] = []
+        for token in tokens {
+            let name: String
+            if isUsername(token) { name = token }
+            else if token.hasPrefix("@"), isUsername(String(token.dropFirst())) { name = String(token.dropFirst()) }
+            else if let url = try? WebAddress.resolve(typed: token), let channel = channel(url) { name = channel }
+            else { return nil }
+            if !found.contains(where: { $0.caseInsensitiveCompare(name) == .orderedSame }) { found.append(name) }
+        }
+        // One full address is the ordinary path (it keeps the address as typed); a lone id or @name is new here.
+        if tokens.count == 1, tokens[0].contains("/") || tokens[0].contains(".") { return nil }
+        return found
+    }
+
+    /// A subscription holding just this channel's source.
+    public static func subscription(_ channel: String, origin: URL) -> Subscription {
+        Subscription(origin: origin, importedAt: Date(), sites: [site(channel, host: Self.origin(of: origin))], lives: [], raw: [:])
+    }
+
+    static func site(_ channel: String, host: String = "t.me") -> Site {
+        let key = keyPrefix + channel.lowercased(), name = "@\(channel)"
+        var ext: [String: JSONValue] = ["channel": .string(channel)]
+        if host != "t.me" { ext["host"] = .string(host) }
+        let raw: [String: JSONValue] = ["key": .string(key), "name": .string(name), "type": .number(3), "api": .string(api),
+                                        "searchable": .number(1), "quickSearch": .number(1),
+                                        "ext": .object(ext)]
+        return Site(key: key, name: name, type: 3, api: api, raw: raw)
+    }
+
+    /// The channel a Telegram source browses.
+    public static func channel(of site: Site) -> String? {
+        if let channel = site.raw["ext"]?.object?["channel"]?.string, isUsername(channel) { return channel }
+        guard site.key.hasPrefix(keyPrefix) else { return nil }
+        let channel = String(site.key.dropFirst(keyPrefix.count))
+        return isUsername(channel) ? channel : nil
+    }
+
+    /// The host a Telegram source reads its preview from.
+    public static func host(of site: Site) -> String {
+        if let host = site.raw["ext"]?.object?["host"]?.string, !host.isEmpty, !host.contains("/") { return host }
+        return "t.me"
+    }
+
+    /// The setting behind the source menu's "Hide Promotional Posts".
+    public static let hidePromoKey = "telegram.hidePromo"
+
+    /// Promotion posts are hidden unless the user switched that off (T555: on by default).
+    static var hidesPromo: Bool { UserDefaults.standard.object(forKey: hidePromoKey) as? Bool ?? true }
+
+    /// Advertising and promotion posts: ad and sponsorship wording, or a post with nothing to play whose text only points elsewhere.
+    static func isPromo(_ post: Post) -> Bool {
+        let text = post.text.lowercased()
+        let words = ["广告", "推广", "赞助", "招商", "代理", "开户", "博彩", "彩票", "棋牌", "返水", "充值", "加盟", "合作联系", "商务合作", "广告位", "sponsored", "advertisement"]
+        if words.contains(where: { text.contains($0) }) { return true }
+        // Betting-site posts (the sample channel Macau_movie): their own vocabulary, and posts with no words at all.
+        let betting = ["usdt", "u存u取", "返水", "反水", "注册送", "体验金", "出款", "提款", "担保", "爆庄", "限红", "国际娱乐", "赔率", "pc28", "盘总", "大玩家", "爆奖", "vip等级", "信誉台", "全网最大", "存取款", "电子爆率", "真人视讯"]
+        if betting.contains(where: { text.contains($0) }) { return true }
+        let weak = ["红包", "平台", "老板", "储备金", "官方网址", "专用域名", "客服", "体育"]
+        if weak.filter({ text.contains($0) }).count >= 2 { return true }
+        // A bot's start link ("t.me/kuai?start=…") with nothing to play is a bot ad (T555).
+        if post.video == nil, post.links.isEmpty, text.contains("?start=") { return true }
+        if post.video == nil, post.links.isEmpty, !text.contains(where: { $0.isLetter || $0.isNumber }) { return true }
+        return post.video == nil && post.links.isEmpty && (text.contains("http://") || text.contains("https://"))
+    }
+
+    /// Answers a spider request (`play`, `ids`, `wd`, or the home page) in TVBox's JSON.
+    static func request(_ site: Site, params: [String: String], http: HTTPClient) async throws -> [String: JSONValue] {
+        guard let channel = channel(of: site) else { throw TVError.invalidURL }
+        let mirror = host(of: site)
+        if let address = params["play"] { return try await play(address, host: mirror, http: http) }
+        if let ids = params["ids"], let id = Int(ids) {
+            let fields = try details(try await post(channel: channel, id: id, host: mirror, http: http), channel: channel, host: mirror)
+            return ["list": .array([.object(await expandYun139Shares(expandQuarkShares(fields)))])]
+        }
+        let page = max(1, Int(params["pg"] ?? "") ?? 1)
+        let query = params["wd"]?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let searching = !(query?.isEmpty ?? true)
+        // Telegram searches the channel's whole history with `?q=`; every page keeps it, so `pg` walks the matches.
+        let fetched = try await posts(channel: channel, page: page, query: searching ? query : nil, host: mirror, http: http)
+        let shown = hidesPromo ? fetched.filter { !isPromo($0) } : fetched
+        let pageCount = Double(fetched.isEmpty ? page : 1000)
+        if searching { return ["list": .array(shown.map { .object(videoFields($0)) }), "pagecount": .number(pageCount)] }
+        if page == 1, fetched.isEmpty {
+            throw TVError.unsupported(L10n.text("This Telegram channel's public preview is empty. Only public channels can be added, and some public channels do not show their posts in the web preview."))
+        }
+        return ["class": .array([.object(["type_id": .string("latest"), "type_name": .string(L10n.text("Latest"))])]),
+                "list": .array(shown.map { .object(videoFields($0)) }), "pagecount": .number(pageCount)]
+    }
+
+    // MARK: - Video feed (T559)
+
+    /// A channel post that carries a directly playable video, for the channel's swipe feed.
+    public struct FeedPost: Equatable, Sendable {
+        public let id: Int
+        public let title: String
+        public let date: String
+        /// The video's direct address as the preview page gave it: fresh, but its token does expire, so a post
+        /// opened much later than its page was read may need the page re-read (a failed feed video moves on).
+        public let video: String
+        public init(id: Int, title: String, date: String, video: String) { self.id = id; self.title = title; self.date = date; self.video = video }
+    }
+
+    /// One preview page's video posts, newest first. `before` walks to older pages (pass the previous answer's
+    /// `oldest`); the answer's `oldest` is the next page's cursor, nil at the channel's beginning. Only posts with a
+    /// directly playable video are listed; the promotion filter applies as it does to the channel's page.
+    public static func feed(channel: String, host: String = "t.me", before: Int? = nil, http: HTTPClient = HTTPClient()) async throws -> (posts: [FeedPost], oldest: Int?) {
+        var items: [URLQueryItem] = []
+        if let before { items.append(URLQueryItem(name: "before", value: String(before))) }
+        let html = try await fetchPage("s/\(channel)", query: items, host: host, http: http)
+        let page = Array(posts(in: html, channel: channel).reversed())
+        let shown = page.filter { $0.video != nil && (!hidesPromo || !isPromo($0)) }
+        return (shown.map { FeedPost(id: $0.id, title: $0.title, date: $0.date, video: $0.video!) }, page.last?.id)
+    }
+
+    /// One post as a feed post, when it carries a directly playable video; nil when it doesn't, so a net-disk-only
+    /// post keeps its ordinary detail page (T559: a waterfall card's tap plays straight into the feed).
+    public static func feedPost(channel: String, id: Int, host: String = "t.me", http: HTTPClient = HTTPClient()) async -> FeedPost? {
+        guard let post = try? await post(channel: channel, id: id, host: host, http: http), let video = post.video else { return nil }
+        return FeedPost(id: post.id, title: post.title, date: post.date, video: video)
+    }
+
+    /// The channel a feed post plays as: its direct video address with the headers the CDN wants. The feed's swipe
+    /// and queue behaviour keys off `telegramPost`.
+    public static func feedChannel(_ post: FeedPost, channel: String, host: String = "t.me") -> Channel? {
+        guard let url = URL(string: post.video) else { return nil }
+        var result = Channel(name: post.title, group: "@\(channel)", url: url,
+                             headers: ["Referer": "https://\(host)/", "User-Agent": HTTPClient.userAgent])
+        result.telegramPost = TelegramPost(channel: channel, id: post.id)
+        return result
+    }
+
+    /// A direct media address plays as-is. A Telegram embed or comment page is read for the
+    /// video address it carries, so playback stays in the app; a page without one (an
+    /// external line, or a video too large for the public widget) goes to web detection.
+    private static func play(_ address: String, host: String = "t.me", http: HTTPClient) async throws -> [String: JSONValue] {
+        // A line with no usable address (empty, or not http(s)) says so, instead of "Enter a valid HTTP or HTTPS URL".
+        let trimmed = address.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty || !(trimmed.lowercased().hasPrefix("http://") || trimmed.lowercased().hasPrefix("https://")) {
+            Diagnostics.shared.record(.info, "telegram", "line has no playable address: \(trimmed.prefix(80))")
+            throw TVError.unsupported(L10n.text("This episode has no playable link in the post."))
+        }
+        // Xunlei Drive shares stay listed but have no reader here (only Xunlei sign-in exists): say so, instead of the web-sniff error (T557).
+        if let host = URL(string: trimmed)?.host()?.lowercased(), host.hasSuffix("xunlei.com") {
+            throw TVError.unsupported(L10n.text("Xunlei Drive shares can't be played yet. Play another line."))
+        }
+        if QuarkShare.address(address) != nil { return try await playQuark(address) }
+        if let link = Yun139Share.address(address) { return try await playYun139(link) }
+        if let url = URL(string: address), let link = BaiduShareLink(url: url) { return try await playBaidu(link) }
+        let header: JSONValue = .object(["Referer": .string("https://\(host)/"), "User-Agent": .string(HTTPClient.userAgent)])
+        if CatalogClient.isDirectMedia(address) { return ["parse": .number(0), "url": .string(address), "header": header] }
+        if let url = try? WebAddress.resolve(address), let html = try? await fetchAddress(url, host: host, http: http), let video = video(in: html) {
+            return ["parse": .number(0), "url": .string(video), "header": header]
+        }
+        return ["parse": .number(1), "url": .string(address), "header": header]
+    }
+
+    /// A Baidu share link plays straight from the share, with nothing saved to the viewer's drive.
+    private static func playBaidu(_ link: BaiduShareLink) async throws -> [String: JSONValue] {
+        do {
+            let url = try await BaiduFiles.shared.shareStream(from: link)
+            return ["parse": .number(0), "url": .string(url.absoluteString), "header": .object([:])]
+        } catch CloudFilesError.signInRequired(_) {
+            throw TVError.unsupported(L10n.text("Sign in to Baidu Netdisk under Cloud Drive Accounts first, then play this line again."))
+        }
+    }
+
+    /// A Quark share link plays from the share's own preview link: no sign-in needed, nothing saved to a drive.
+    private static func playQuark(_ address: String) async throws -> [String: JSONValue] {
+        do {
+            let url = try await QuarkShare.play(address)
+            return ["parse": .number(0), "url": .string(url.absoluteString), "header": .object([:])]
+        } catch TVError.invalidURL {
+            // R40 showed "Enter a valid HTTP or HTTPS URL" for a Quark file line (T556): say what failed and keep the address in the log.
+            Diagnostics.shared.record(.info, "telegram", "quark line gave an invalid address: \(address.prefix(120))")
+            throw TVError.unsupported(L10n.text("Quark returned no usable video address for this file. Try again, or play another line."))
+        } catch CloudFilesError.signInRequired(_) {
+            if QuarkShare.address(address)?.uc == true {
+                throw TVError.unsupported(L10n.text("Sign in to UC Drive under Cloud Drive Accounts first, then play this line again."))
+            }
+            throw TVError.unsupported(L10n.text("Quark didn't offer this share for playing without an account. Sign in to Quark under Cloud Drive Accounts, then play this line again."))
+        }
+    }
+
+    /// A 139 cloud drive share link plays anonymously straight from the share's own transcoded stream: no
+    /// sign-in, nothing saved to a drive (T577).
+    private static func playYun139(_ link: Yun139Share.Address) async throws -> [String: JSONValue] {
+        let url = try await Yun139Share.play(link)
+        return ["parse": .number(0), "url": .string(url.absoluteString), "header": .object([:])]
+    }
+
+    /// A 139 cloud drive share in a post's episodes becomes one episode per streamed video in the share, the way
+    /// a Quark share does, so each episode plays on its own.
+    static func expandYun139Shares(_ fields: [String: JSONValue]) async -> [String: JSONValue] {
+        guard let list = fields["vod_play_url"]?.string, list.contains(Yun139Share.host) else { return fields }
+        var result: [String] = []
+        var expanded = false
+        for entry in list.split(separator: "#", omittingEmptySubsequences: true) {
+            let pieces = entry.components(separatedBy: "$")
+            guard pieces.count == 2, let share = Yun139Share.address(pieces[1]), share.coID == nil,
+                  let videos = try? await Yun139Share.videos(of: share), !videos.isEmpty else { result.append(String(entry)); continue }
+            expanded = true
+            for video in videos {
+                let name = videos.count == 1 && !pieces[0].isEmpty ? pieces[0] : lineName((video.name as NSString).deletingPathExtension)
+                result.append(name + "$" + Yun139Share.fileAddress(share, file: video))
+            }
+        }
+        guard expanded else { return fields }
+        var out = fields
+        out["vod_play_url"] = .string(result.joined(separator: "#"))
+        return out
+    }
+
+    /// A Quark share link in a post's episodes becomes one episode per video in the share, so each plays on its own.
+    static func expandQuarkShares(_ fields: [String: JSONValue]) async -> [String: JSONValue] {
+        guard let list = fields["vod_play_url"]?.string, (list.contains("pan.quark.cn") || list.contains("uc.cn")) else { return fields }
+        var result: [String] = []
+        var expanded = false
+        for entry in list.split(separator: "#", omittingEmptySubsequences: true) {
+            let pieces = entry.components(separatedBy: "$")
+            guard pieces.count == 2, let share = QuarkShare.address(pieces[1]), share.fid == nil,
+                  let videos = try? await QuarkShare.videos(of: share), !videos.isEmpty else { result.append(String(entry)); continue }
+            expanded = true
+            for video in videos {
+                // A share with a single video keeps the post's own line name ("夸克"), not the file name (T556).
+                let name = videos.count == 1 && !pieces[0].isEmpty ? pieces[0] : lineName((video.name as NSString).deletingPathExtension)
+                result.append(name + "$" + QuarkShare.fileAddress(share, fid: video.fid))
+            }
+        }
+        guard expanded else { return fields }
+        var out = fields
+        out["vod_play_url"] = .string(result.joined(separator: "#"))
+        let note = L10n.text("A Quark share plays straight from the share. Only when that fails is the video saved into the “%@” folder of your Quark drive, and deleted again after 24 hours.", QuarkShare.transferFolderName)
+        out["vod_content"] = .string(note + "\n\n" + (fields["vod_content"]?.string ?? ""))
+        return out
+    }
+
+    /// One page of the channel's posts, newest first. The preview holds about twenty posts; older ones come from
+    /// `?before=<oldest id>`, so page N walks down from the newest page.
+    private static func posts(channel: String, page: Int, query: String?, host: String, http: HTTPClient) async throws -> [Post] {
+        var before: Int?
+        var shown: [Post] = []
+        for _ in 1...page {
+            var items: [URLQueryItem] = []
+            if let query, !query.isEmpty { items.append(URLQueryItem(name: "q", value: query)) }
+            if let before { items.append(URLQueryItem(name: "before", value: String(before))) }
+            let html = try await fetchPage("s/\(channel)", query: items, host: host, http: http)
+            shown = Array(posts(in: html, channel: channel).reversed())
+            guard let oldest = shown.last?.id else { return [] }
+            before = oldest
+        }
+        return shown
+    }
+
+    /// The episode count a title or text states ("更新至10集", "至12集", "全30集"), as the card's "至N集".
+    static func episodeNote(_ text: String) -> String? {
+        guard let regex = try? NSRegularExpression(pattern: "(?:更新至|更新到|更至|至|全)\\s*(?:第)?\\s*(\\d{1,4})\\s*集") else { return nil }
+        let source = text as NSString
+        guard let match = regex.firstMatch(in: text, range: NSRange(location: 0, length: source.length)) else { return nil }
+        let count = source.substring(with: match.range(at: 1))
+        return source.substring(with: match.range).hasPrefix("全") ? L10n.text("%@ episodes", count) : L10n.text("Up to episode %@", count)
+    }
+
+    /// The preview page's posts, newest first.
+    private static func latest(channel: String, host: String = "t.me", http: HTTPClient) async throws -> [Post] {
+        let html = try await fetchPage("s/\(channel)", host: host, http: http)
+        return Array(posts(in: html, channel: channel).reversed())
+    }
+
+    /// One post, from its embed page; the preview page is the fallback when the embed
+    /// page carries no post of its own.
+    private static func post(channel: String, id: Int, host: String = "t.me", http: HTTPClient) async throws -> Post {
+        if let html = try? await fetchPage("\(channel)/\(id)", query: [URLQueryItem(name: "embed", value: "1")], host: host, http: http),
+           let post = posts(in: html, channel: channel).first(where: { $0.id == id }) { return post }
+        guard let post = try await latest(channel: channel, host: host, http: http).first(where: { $0.id == id }) else {
+            throw TVError.unsupported(L10n.text("This Telegram post is no longer in the channel's public preview."))
+        }
+        return post
+    }
+
+    // MARK: - Proxies
+
+    /// The setting behind Settings' Telegram proxies: one address per line, tried in order before t.me itself.
+    public static let proxiesKey = "telegram.proxies"
+    public static let defaultProxy = "https://tg.paobei.dpdns.org"
+
+    /// The retired default; a saved entry that is exactly this address (with or without trailing slashes) becomes the current default.
+    static let retiredDefaultProxy = "https://tg.gendago.cc"
+
+    /// `text` with every entry that equals the retired default replaced by the current one; other entries stay as typed.
+    static func migrated(_ text: String) -> String {
+        var out = ""
+        var token = ""
+        func flush() {
+            var trimmed = token
+            while trimmed.hasSuffix("/") { trimmed.removeLast() }
+            out += trimmed.lowercased() == retiredDefaultProxy ? defaultProxy : token
+            token = ""
+        }
+        for ch in text {
+            if ch == "\n" || ch == "," || ch == " " { flush(); out.append(ch) } else { token.append(ch) }
+        }
+        flush()
+        return out
+    }
+
+    /// The proxies the viewer set (the default one when they never did), as base addresses without a trailing slash.
+    public static func proxies(_ text: String? = nil) -> [String] {
+        var raw = text ?? UserDefaults.standard.string(forKey: proxiesKey) ?? defaultProxy
+        if text == nil {
+            // The saved setting is rewritten once when it still names the retired default.
+            let moved = migrated(raw)
+            if moved != raw { UserDefaults.standard.set(moved, forKey: proxiesKey); raw = moved }
+        }
+        return raw.split(whereSeparator: { $0 == "\n" || $0 == "," || $0 == " " }).compactMap { piece in
+            var value = String(piece).trimmingCharacters(in: .whitespacesAndNewlines)
+            while value.hasSuffix("/") { value.removeLast() }
+            guard let url = URL(string: value), url.scheme?.lowercased() == "https", url.host() != nil else { return nil }
+            return value
+        }
+    }
+
+    /// Every address a t.me page may be read from, best first. A mirror the source names is used alone. Otherwise each
+    /// proxy is tried in its prefix form (`https://proxy/https://t.me/<page>`, how GitHub mirrors work) and then as a
+    /// mirror (`https://proxy/<page>`), and t.me itself comes last.
+    static func candidates(_ path: String, query: [URLQueryItem] = [], host: String, proxies: [String] = proxies()) -> [URL] {
+        func url(_ host: String) -> URL? {
+            var components = URLComponents()
+            components.scheme = "https"; components.host = host; components.path = "/" + path
+            if !query.isEmpty { components.queryItems = query }
+            return components.url
+        }
+        guard host == "t.me" else { return [url(host)].compactMap { $0 } }
+        guard let direct = url("t.me") else { return [] }
+        var found: [URL] = []
+        for proxy in proxies {
+            if let prefixed = URL(string: proxy + "/" + direct.absoluteString) { found.append(prefixed) }
+            if path.hasPrefix("s/"), let proxyHost = URL(string: proxy)?.host(), let mirrored = url(proxyHost) { found.append(mirrored) }
+        }
+        return found + [direct]
+    }
+
+    /// The first candidate that answers with a page carrying channel posts or a video; the last error otherwise.
+    private static func fetchPage(_ path: String, query: [URLQueryItem] = [], host: String, http: HTTPClient) async throws -> String {
+        var failure: Error = TVError.invalidURL
+        for url in candidates(path, query: query, host: host) {
+            do {
+                let html = try await fetch(url, host: host, http: http)
+                if html.contains("data-post=") || video(in: html) != nil || url.host()?.lowercased() == "t.me" { return html }
+                failure = TVError.unsupported(L10n.text("The Telegram proxy returned a page without channel posts."))
+            } catch { failure = error }
+        }
+        throw failure
+    }
+
+    /// A t.me address read through the proxies; any other address is read as it is.
+    private static func fetchAddress(_ url: URL, host: String, http: HTTPClient) async throws -> String {
+        guard let target = url.host()?.lowercased(), officialHosts.contains(target) else { return try await fetch(url, host: host, http: http) }
+        let path = String(url.path.dropFirst())
+        if path.isEmpty { return try await fetch(url, host: host, http: http) }
+        return try await fetchPage(path, query: URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? [], host: host, http: http)
+    }
+
+    private static func fetch(_ url: URL, host: String = "t.me", http: HTTPClient) async throws -> String {
+        let (data, _) = try await http.get(url, headers: ["User-Agent": HTTPClient.userAgent, "Referer": "https://\(host)/"])
+        guard let text = String(data: data, encoding: .utf8) else {
+            throw TVError.unsupported(L10n.text("Telegram returned a page Yingxia can't read."))
+        }
+        return text
+    }
+
+    static func videoFields(_ post: Post) -> [String: JSONValue] {
+        var fields: [String: JSONValue] = ["vod_id": .string(String(post.id)), "vod_name": .string(post.title)]
+        if let poster = post.poster { fields["vod_pic"] = .string(poster) }
+        let note = episodeNote(post.title) ?? episodeNote(post.text)
+        let remarks = [post.date, note].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " ")
+        if !remarks.isEmpty { fields["vod_remarks"] = .string(remarks) }
+        return fields
+    }
+
+    /// A post's details: its own video first, then its comment-thread episode ranges and
+    /// external lines, in the order the post writes them.
+    static func details(_ post: Post, channel: String, host: String = "t.me") throws -> [String: JSONValue] {
+        var episodes: [(name: String, address: String)] = []
+        var seen = Set<String>()
+        func add(_ name: String, _ address: String) {
+            // A 139 share's own address carries its id in the fragment, and a `#` splits an episode list (T584):
+            // it is stored in the fragment-free line form.
+            let address = Yun139Share.lineAddress(address) ?? address
+            guard seen.insert(address).inserted else { return }
+            episodes.append((lineName(name.isEmpty || name.hasPrefix("http") ? linkLabel(address) : name), address))
+        }
+        if let video = post.video { add(L10n.text("Play"), video) }
+        for link in post.links { add(link.name, embedAddress(link.url, host: host)) }
+        guard !episodes.isEmpty else {
+            throw TVError.unsupported(L10n.text("This Telegram post has no playable video."))
+        }
+        var fields = videoFields(post)
+        fields["vod_content"] = .string(post.description ?? post.text)
+        fields["vod_play_from"] = .string("Telegram")
+        fields["vod_play_url"] = .string(episodes.map { "\($0.name)$\($0.address)" }.joined(separator: "#"))
+        return fields
+    }
+
+    /// What an episode that is only an address is called: the drive it points at, else a plain "Play".
+    static func linkLabel(_ address: String) -> String {
+        let host = URL(string: address)?.host()?.lowercased() ?? ""
+        if host.hasSuffix("baidu.com") { return L10n.text("Baidu Netdisk") }
+        if host.hasSuffix("quark.cn") { return L10n.text("Quark") }
+        if host.hasSuffix("xunlei.com") { return L10n.text("Xunlei") }
+        return L10n.text("Play")
+    }
+
+    /// TVBox's play lists separate episodes with `#` and names from addresses with `$`.
+    private static func lineName(_ name: String) -> String {
+        name.replacingOccurrences(of: "$", with: "＄").replacingOccurrences(of: "#", with: "＃")
+    }
+
+    /// A Telegram post or comment address as its embed page, which carries the video.
+    static func embedAddress(_ address: String, host mirror: String = "t.me") -> String {
+        guard var components = URLComponents(string: address), let host = components.host?.lowercased(),
+              host == "t.me" || host == "telegram.me" || host == mirror else { return address }
+        var items = components.queryItems ?? []
+        if !items.contains(where: { $0.name == "embed" }) { items.append(URLQueryItem(name: "embed", value: "1")) }
+        components.queryItems = items
+        return components.url?.absoluteString ?? address
+    }
+
+    // MARK: - Public preview parsing
+
+    struct Link: Equatable {
+        let name: String
+        let url: String
+    }
+
+    struct Post: Equatable {
+        let id: Int
+        let title: String
+        let text: String
+        let poster: String?
+        let date: String
+        let video: String?
+        let links: [Link]
+        /// What a "名称：… 描述：…" post says under 描述 (or 简介, 剧情…); nil when the post isn't written that way.
+        var description: String? = nil
+    }
+
+    private static let nameKeys: Set<String> = ["名称", "片名", "名字", "标题", "剧名", "影片名称", "资源名称", "名稱"]
+    private static let descriptionKeys: Set<String> = ["描述", "简介", "剧情", "介绍", "内容简介", "剧情简介", "劇情", "簡介", "描述信息"]
+    /// Other "key: value" lines of a post: they end a description and are not part of it.
+    private static let otherKeys: Set<String> = ["大小", "标签", "標籤", "类型", "类别", "年份", "年代", "评分", "导演", "主演", "演员", "地区", "语言", "清晰度", "画质",
+                                                 "格式", "时长", "更新", "状态", "集数", "版本", "夸克", "迅雷", "百度", "阿里", "UC", "天翼", "移动", "115", "链接",
+                                                 "資源", "资源", "来源", "文件大小", "分享", "网盘", "提取码", "密码", "访问码", "via"]
+
+    /// A post written as "键：值" lines: its title (名称) and its description (描述, which can run over several lines until the
+    /// next such line). Nil values when the post isn't written that way, so a free-text post keeps its first line and whole text.
+    static func structured(_ text: String) -> (title: String?, description: String?) {
+        guard let regex = try? NSRegularExpression(pattern: "^[^\\p{L}\\p{N}]*([\\p{L}\\p{N}]{1,8})\\s*[:：]\\s*(.*)$") else { return (nil, nil) }
+        var title: String?
+        var lines: [String] = []
+        var inDescription = false
+        var sawDescription = false
+        for raw in text.components(separatedBy: "\n") {
+            let line = raw.trimmingCharacters(in: .whitespaces)
+            let range = NSRange(location: 0, length: (line as NSString).length)
+            if let match = regex.firstMatch(in: line, range: range) {
+                let key = (line as NSString).substring(with: match.range(at: 1))
+                let value = (line as NSString).substring(with: match.range(at: 2)).trimmingCharacters(in: .whitespaces)
+                if nameKeys.contains(key) { title = value.isEmpty ? title : value; inDescription = false; continue }
+                if descriptionKeys.contains(key) { sawDescription = true; inDescription = true; if !value.isEmpty { lines.append(value) }; continue }
+                if otherKeys.contains(key) || otherKeys.contains(key.uppercased()) { inDescription = false; continue }
+            }
+            if inDescription, !line.isEmpty { lines.append(line) }
+        }
+        let description = sawDescription && !lines.isEmpty ? lines.joined(separator: "\n") : nil
+        return (title, description)
+    }
+
+    /// Every post a preview or embed page carries, in page order.
+    static func posts(in html: String, channel: String) -> [Post] {
+        guard let regex = try? NSRegularExpression(pattern: "data-post=\"([^\"]+)\"") else { return [] }
+        let source = html as NSString
+        let matches = regex.matches(in: html, range: NSRange(location: 0, length: source.length))
+        var posts: [Post] = []
+        for (index, match) in matches.enumerated() {
+            let parts = source.substring(with: match.range(at: 1)).split(separator: "/")
+            guard parts.count == 2, let id = Int(parts[1]) else { continue }
+            let start = match.range.location
+            let end = index + 1 < matches.count ? matches[index + 1].range.location : source.length
+            posts.append(parse(source.substring(with: NSRange(location: start, length: end - start)), id: id, channel: channel))
+        }
+        return posts
+    }
+
+    private static func parse(_ chunk: String, id: Int, channel: String) -> Post {
+        let poster = first("background-image:url\\('([^']+)'\\)", in: chunk)
+            ?? first("<video[^>]*\\bposter=\"([^\"]+)\"", in: chunk)
+            ?? first("<img[^>]+src=\"([^\"]+)\"", in: chunk)
+        let textHTML = first("tgme_widget_message_text[^>]*>(.*?)</div>", in: chunk) ?? ""
+        let text = HTMLText.plain(textHTML)
+        let layout = structured(text)
+        let title = layout.title ?? text.split(separator: "\n").first.map(String.init)?.trimmingCharacters(in: .whitespaces) ?? ""
+        let date = first("<time[^>]+datetime=\"([^\"]+)\"", in: chunk).map { String($0.prefix(10)) } ?? ""
+        return Post(id: id, title: title.isEmpty ? L10n.text("Telegram post") : title, text: text, poster: poster,
+                    date: date, video: video(in: chunk), links: withTypedCodes(links(in: textHTML, channel: channel, postID: id), text: text),
+                    description: layout.description)
+    }
+
+    /// The direct video address a page carries, if any.
+    static func video(in html: String) -> String? {
+        first("<video[^>]*\\bsrc=\"([^\"]+)\"", in: html)
+            ?? first("<source[^>]*\\bsrc=\"([^\"]+)\"", in: html)
+            ?? first("property=\"og:video\"[^>]*content=\"([^\"]+)\"", in: html)
+            ?? first("content=\"([^\"]+)\"[^>]*property=\"og:video\"", in: html)
+    }
+
+    /// The episode links in a post's text: its comment-thread ranges, links to other posts
+    /// of the channel, and external lines. Mentions, hashtags and the channel's own
+    /// address stay out.
+    private static func links(in html: String, channel: String, postID: Int) -> [Link] {
+        let labels = lineLabels(in: html)
+        return groups("<a[^>]+href=\"([^\"]+)\"[^>]*>(.*?)</a>", in: html).compactMap { match in
+            // A web mirror writes Telegram's own addresses behind its host (`https://mirror/https://t.me/user`): unwrapped, a
+            // mention is a mention again and a post link is a post link, instead of both turning into "external lines"
+            // (T542: `@djya5` listed as an episode that could only be sniffed).
+            let href = unwrapMirror(HTMLText.name(match[1]))
+            var name = HTMLText.name(match[2].replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression))
+            // "夸克：<link>" lines (T554): when the link's own text is only an address, the line's label names the episode.
+            if name.isEmpty || name.lowercased().hasPrefix("http"), let label = labels[match[1]] { name = label }
+            guard let url = URL(string: href), let host = url.host()?.lowercased() else { return nil }
+            if officialHosts.contains(host) || url.pathComponents.filter({ $0 != "/" }).first?.lowercased() == channel.lowercased() {
+                let parts = url.pathComponents.filter { $0 != "/" }
+                guard parts.count == 2, parts[0].lowercased() == channel.lowercased(), let id = Int(parts[1]) else { return nil }
+                // The post's own address is its date link, not an episode; its comment thread is.
+                let isComment = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.contains(where: { $0.name == "comment" }) == true
+                if id == postID, !isComment { return nil }
+                return Link(name: name, url: href)
+            }
+            // Aliyun Drive shares can't be played here (no reader for them): not listed, so no episode that can only fail.
+            if host.hasSuffix("alipan.com") || host.hasSuffix("aliyundrive.com") { return nil }
+            // Guangya Drive shares (guangyapan.com) have no reader either (T556).
+            if host.hasSuffix("guangyapan.com") { return nil }
+            return href.contains("?q=") ? nil : Link(name: name, url: href)
+        }
+    }
+
+    /// "标签：链接" lines: each link's address mapped to the short label in front of it on its own line
+    /// ("夸克：…" gives "夸克"). Leading emoji and symbols are dropped; labels longer than 12 characters are not labels.
+    static func lineLabels(in html: String) -> [String: String] {
+        var result: [String: String] = [:]
+        for match in groups("(?:^|<br\\s*/?>|\\n)([^<>：:\\n]{1,16})[：:]\\s*<a[^>]+href=\"([^\"]+)\"", in: html) {
+            let raw = HTMLText.name(match[1])
+            let label = String(raw.drop { !$0.isLetter && !$0.isNumber }).trimmingCharacters(in: .whitespaces)
+            if !label.isEmpty, label.count <= 12, result[match[2]] == nil { result[match[2]] = label }
+        }
+        return result
+    }
+
+    /// A drive link whose extraction code sits beside it in the post's text ("提取码：ab12", "密码 ab12", "pwd=ab12") and not in
+    /// the address: the code joins the address as `pwd`, so the share opens without asking. One code goes to every drive
+    /// link that has none; as many codes as bare links go to them in order. Links with a `pwd` already, other links,
+    /// and codes that are not four letters or digits stay as they are.
+    static func withTypedCodes(_ links: [Link], text: String) -> [Link] {
+        let codes = groups("(?:提取码|访问码|密码|校验码|pwd|code)\\s*[:：=]?\\s*([A-Za-z0-9]{4})(?![A-Za-z0-9])", in: text).compactMap { $0.count > 1 ? $0[1] : nil }
+        guard !codes.isEmpty else { return links }
+        func isDrive(_ url: URL) -> Bool {
+            let host = url.host()?.lowercased() ?? ""
+            return host.hasSuffix("baidu.com") || host.hasSuffix("quark.cn") || host == "drive.uc.cn" || host == "fast.uc.cn"
+        }
+        func bare(_ link: Link) -> Bool {
+            guard let url = URL(string: link.url), isDrive(url) else { return false }
+            return URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.contains { $0.name == "pwd" } != true
+        }
+        let bareCount = links.filter(bare).count
+        guard bareCount > 0, codes.count == 1 || codes.count == bareCount else { return links }
+        var next = 0
+        return links.map { link in
+            guard bare(link), var parts = URLComponents(string: link.url) else { return link }
+            let code = codes.count == 1 ? codes[0] : codes[next]
+            next += 1
+            var items = parts.queryItems ?? []
+            items.append(URLQueryItem(name: "pwd", value: code))
+            parts.queryItems = items
+            return Link(name: link.name, url: parts.url?.absoluteString ?? link.url)
+        }
+    }
+
+    /// `https://mirror/https://t.me/x` as `https://t.me/x`; any other address as it is.
+    static func unwrapMirror(_ href: String) -> String {
+        guard let range = href.range(of: "^https?://[^/]+/(?=https?://(?:www\\.)?(?:t\\.me|telegram\\.me|telegram\\.dog)/)", options: .regularExpression)
+        else { return href }
+        return String(href[range.upperBound...])
+    }
+
+    private static func first(_ pattern: String, in text: String) -> String? {
+        groups(pattern, in: text).first.flatMap { $0.count > 1 ? $0[1] : nil }
+    }
+
+    private static func groups(_ pattern: String, in text: String) -> [[String]] {
+        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive, .dotMatchesLineSeparators]) else { return [] }
+        let source = text as NSString
+        return regex.matches(in: text, range: NSRange(location: 0, length: source.length)).map { match in
+            (0..<match.numberOfRanges).map { index in
+                let range = match.range(at: index)
+                return range.location == NSNotFound ? "" : source.substring(with: range)
+            }
+        }
+    }
+
+    private static let reserved: Set<String> = ["joinchat", "addstickers", "addlist", "share", "iv", "proxy", "socks",
+                                                "setlanguage", "confirmphone", "login", "stickers", "wallpapers", "themes",
+                                                "giftcode", "boost", "premium", "passport", "invoice", "telegram", "tme"]
+
+    /// A Telegram username: 5–32 ASCII letters, digits and underscores, starting with a letter.
+    private static func isUsername(_ value: String) -> Bool {
+        guard (5...32).contains(value.count), !reserved.contains(value.lowercased()),
+              let first = value.first, first.isASCII, first.isLetter else { return false }
+        return value.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_") }
+    }
+}
+
+extension Site {
+    /// A public Telegram channel, browsed from its public preview.
+    public var isTelegram: Bool { key.hasPrefix(TelegramSource.keyPrefix) }
+
+    /// Older kept copies carried a "Telegram " prefix on the channel name; lists show just the @name (T569).
+    public var telegramDisplayNamed: Site {
+        guard isTelegram, name.hasPrefix("Telegram @") else { return self }
+        let short = String(name.dropFirst("Telegram ".count))
+        var raw = raw
+        raw["name"] = .string(short)
+        var copy = Site(key: key, name: short, type: type, api: api, raw: raw)
+        copy.provenance = provenance
+        copy.detectedRuntime = detectedRuntime
+        return copy
+    }
+}
+
+extension Subscription {
+    /// Telegram channel names without the old "Telegram " prefix (T569).
+    public func withTelegramDisplayNames() -> Subscription {
+        guard sites.contains(where: { $0.isTelegram && $0.name.hasPrefix("Telegram @") }) else { return self }
+        return Subscription(origin: origin, importedAt: importedAt, sites: sites.map { $0.telegramDisplayNamed }, lives: lives, raw: raw)
+    }
+}

@@ -1,0 +1,185 @@
+import Foundation
+import Testing
+@testable import TVCore
+
+private func historyContext(video: String = "series", episode: String = "1", source: String = "source") -> PlaybackHistoryContext {
+    PlaybackHistoryContext(origin: URL(string: "https://example.com/sub.json")!, sourceKey: source, sourceName: "Movies",
+        videoID: video, videoName: "Series", episodeID: episode, episodeName: "Episode " + episode, episodeFlag: "line")
+}
+
+@Test @MainActor func playbackHistoryPersistsUpdatesAndDeletesWithoutStreamCredentials() throws {
+    let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let file = directory.appending(path: "history.json")
+    let history = PlaybackHistory(file: file)
+    history.record(historyContext(), position: 143.5, duration: 1800)
+    #expect(history.persistenceError == nil)
+    let restored = PlaybackHistory(file: file)
+    #expect(restored.entries.first?.resumePosition == 143.5)
+    #expect(restored.entries.first?.context.episodeName == "Episode 1")
+    restored.record(historyContext(episode: "2"), position: 25, duration: 1800)
+    #expect(restored.entries.count == 1)
+    #expect(restored.entries.first?.context.episodeID == "2")
+    restored.record(historyContext(source: "other"), position: 50, duration: 1800)
+    #expect(restored.entries.count == 2)
+    restored.remove(historyContext().id)
+    #expect(PlaybackHistory(file: file).entries.count == 1)
+    restored.clear()
+    #expect(PlaybackHistory(file: file).entries.isEmpty)
+}
+
+@Test @MainActor func playbackHistoryRejectsInvalidProgressAndDoesNotOverwriteWithLoadingZero() throws {
+    let file = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString + ".json")
+    defer { try? FileManager.default.removeItem(at: file) }
+    let history = PlaybackHistory(file: file)
+    history.record(historyContext(), position: 90, duration: 1800)
+    for position in [0.0, -1, .nan, .infinity] { history.record(historyContext(), position: position, duration: 1800) }
+    for duration in [-1.0, .nan, .infinity] { history.record(historyContext(), position: 10, duration: duration) }
+    #expect(history.entries.first?.position == 90)
+    history.record(historyContext(), position: 1900, duration: 1800)
+    #expect(history.entries.first?.position == 1800)
+    #expect(history.entries.first?.completed == true)
+    #expect(history.entries.first?.resumePosition == 0)
+}
+
+@Test func playbackHistoryFindsTheSameEpisodeAfterReorderingAndRejectsMissingEpisodes() {
+    let context = historyContext()
+    let next = Episode(id: "1", name: "Episode 2", address: "fresh-2", flag: "line")
+    let original = Episode(id: "9", name: "Episode 1", address: "fresh-1", flag: "line")
+    #expect(context.episode(in: [next, original])?.address == "fresh-1")
+    #expect(context.episode(in: [next]) == nil)
+    #expect(context.episode(in: [Episode(id: "1", name: "Episode 1", address: "different-line", flag: "other")]) == nil)
+    #expect(context.episode(in: [original, Episode(id: "10", name: "Episode 1", address: "ambiguous", flag: "line")]) == nil)
+    // The details page opens on the line watched last even when it isn't the first line (#362).
+    let otherLine = Episode(id: "20", name: "Episode 1", address: "first-line", flag: "other")
+    #expect(context.episode(in: [otherLine, next, original])?.flag == "line")
+}
+
+@Test func anEpisodePickedFromAListResumesWhereItStopped() {
+    let entry = PlaybackHistoryEntry(context: historyContext(episode: "2"), position: 163, duration: 327,
+                                     updatedAt: Date(timeIntervalSince1970: 0))
+    let watched = Episode(id: "0-1", name: "Episode 2", address: "fresh-2", flag: "line")
+    let next = Episode(id: "0-2", name: "Episode 3", address: "fresh-3", flag: "line")
+    let otherLine = Episode(id: "1-1", name: "Episode 2", address: "other-2", flag: "other")
+    // Picking the episode watched last picks it up; another episode or another line starts at 0 (#593).
+    #expect(entry.resumePosition(for: watched) == 163)
+    #expect(entry.resumePosition(for: next) == nil)
+    #expect(entry.resumePosition(for: otherLine) == nil)
+    // A finished entry and one barely started both start at 0, as `resumePosition` says.
+    let finished = PlaybackHistoryEntry(context: historyContext(episode: "2"), position: 327, duration: 327,
+                                        updatedAt: Date(timeIntervalSince1970: 0))
+    let barely = PlaybackHistoryEntry(context: historyContext(episode: "2"), position: 0.5, duration: 327,
+                                      updatedAt: Date(timeIntervalSince1970: 0))
+    #expect(finished.resumePosition(for: watched) == nil)
+    #expect(barely.resumePosition(for: watched) == nil)
+}
+
+@Test func continueGoesOnToTheNextEpisodeOnceOneIsFinished() {
+    let first = Episode(id: "0-0", name: "Episode 1", address: "fresh-1", flag: "line")
+    let watched = Episode(id: "0-1", name: "Episode 2", address: "fresh-2", flag: "line")
+    let next = Episode(id: "0-2", name: "Episode 3", address: "fresh-3", flag: "line")
+    let otherLine = Episode(id: "1-2", name: "Episode 3", address: "other-3", flag: "other")
+    let episodes = [first, watched, otherLine, next]
+    func entry(_ episode: String, at position: Double) -> PlaybackHistoryEntry {
+        PlaybackHistoryEntry(context: historyContext(episode: episode), position: position, duration: 327,
+                             updatedAt: Date(timeIntervalSince1970: 0))
+    }
+    // Half watched: Continue picks that episode up. Finished: the next one on its line, not the first (#593).
+    #expect(entry("2", at: 163).continuation(in: episodes) == watched)
+    #expect(entry("2", at: 327).continuation(in: episodes) == next)
+    // The line's last episode finished, or the episode gone from the details: Play starts the line instead.
+    #expect(entry("3", at: 327).continuation(in: episodes) == nil)
+    #expect(entry("2", at: 163).continuation(in: [first, next]) == nil)
+}
+
+@Test @MainActor func playbackHistoryBoundsAndRecoversItsPersistentFile() throws {
+    let file = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString + ".json")
+    defer { try? FileManager.default.removeItem(at: file) }
+    try Data("broken history".utf8).write(to: file)
+    let history = PlaybackHistory(file: file)
+    #expect(history.entries.isEmpty)
+    for index in 0...PlaybackHistory.limit {
+        history.record(historyContext(video: String(index)), position: 10, duration: 100,
+                       now: Date(timeIntervalSince1970: Double(index)))
+    }
+    #expect(history.entries.count == PlaybackHistory.limit)
+    #expect(history.entries.first?.context.videoID == String(PlaybackHistory.limit))
+    #expect(history.entries.contains { $0.context.videoID == "0" } == false)
+    #expect(PlaybackHistory(file: file).entries == history.entries)
+}
+
+@Test func historyResumeClampsChangedDurationsAndCoexistsWithSegmentSkipping() {
+    #expect(PlaybackHistoryEntry.resumeTarget(143.5, duration: 1800) == 143.5)
+    #expect(PlaybackHistoryEntry.resumeTarget(143.5, duration: 100) == 99.75)
+    #expect(PlaybackHistoryEntry.resumeTarget(.nan, duration: 1800) == nil)
+    #expect(PlaybackHistoryEntry.resumeTarget(10, duration: .infinity) == nil)
+    var pass = EpisodeSkipPass()
+    let settings = EpisodeSkipSettings(enabled: true, introEnd: 90, outroLength: 120)
+    #expect(pass.target(time: 143.5, duration: 1800, playing: true, settings: settings) == nil)
+    #expect(pass.target(time: 20, duration: 1800, playing: true, settings: settings) == nil)
+    #expect(pass.target(time: 1680, duration: 1800, playing: true, settings: settings) == 1799.95)
+}
+
+@Test func historyChannelDecodesLegacyFavoritesAndDoesNotNeedAnOldStreamToResume() throws {
+    let legacy = Data(#"{"name":"Live","group":"TV","url":"https://example.com/live.m3u8","headers":{}}"#.utf8)
+    let channel = try JSONDecoder().decode(Channel.self, from: legacy)
+    #expect(channel.historyContext == nil)
+    #expect(channel.resumePosition == nil)
+    let encoded = try JSONEncoder().encode(historyContext())
+    let text = String(decoding: encoded, as: UTF8.self)
+    #expect(!text.contains("headers"))
+    #expect(!text.contains("address"))
+}
+
+@Test func detailsWithoutAPosterKeepTheListOrSavedOne() {
+    let list = URL(string: "https://img.example.com/list.jpg")!, own = URL(string: "https://img.example.com/own.jpg")!
+    let bare = Video(id: "1", name: "肖申克的救赎", year: "1994", episodes: [Episode(id: "0-0", name: "正片", address: "a", flag: "line")])
+    let kept = bare.keepingPoster(list, headers: ["Referer": "https://example.com/"])
+    #expect(kept.poster == list && kept.posterHeaders == ["Referer": "https://example.com/"])
+    #expect(kept.name == bare.name && kept.year == "1994" && kept.episodes == bare.episodes)
+    // A poster of its own wins, and no fallback leaves it as it was.
+    let posted = Video(id: "1", name: "x", poster: own)
+    #expect(posted.keepingPoster(list).poster == own)
+    #expect(bare.keepingPoster(nil).poster == nil)
+}
+
+@Test func theSameEpisodeOnAnotherLineGoesOnFromWhereItWas() {
+    let entry = PlaybackHistoryEntry(context: historyContext(episode: "2"), position: 1200, duration: 2700,
+                                     updatedAt: Date(timeIntervalSince1970: 0))
+    let line = [Episode(id: "0-1", name: "Episode 1", address: "a1", flag: "line"), Episode(id: "0-2", name: "Episode 2", address: "a2", flag: "line")]
+    // The same name on another line (#1300); below, the same number under another name.
+    let sameName = [Episode(id: "1-1", name: "Episode 1", address: "b1", flag: "other"), Episode(id: "1-2", name: "Episode 2", address: "b2", flag: "other")]
+    #expect(entry.resumePosition(for: sameName[1], among: line + sameName) == 1200)
+    #expect(entry.resumePosition(for: sameName[0], among: line + sameName) == nil, "another episode starts at 0")
+    let numbered = PlaybackHistoryEntry(context: PlaybackHistoryContext(origin: URL(string: "https://example.com/sub.json")!, sourceKey: "source",
+        sourceName: "Movies", videoID: "series", videoName: "Series", episodeID: "0-2", episodeName: "第01集", episodeFlag: "line"),
+        position: 600, duration: 2700, updatedAt: Date(timeIntervalSince1970: 0))
+    let other = [Episode(id: "1-1", name: "第1集", address: "c1", flag: "other"), Episode(id: "1-2", name: "第2集", address: "c2", flag: "other")]
+    #expect(numbered.resumePosition(for: other[0], among: other) == 600)
+    #expect(numbered.resumePosition(for: other[1], among: other) == nil)
+    // A film: each line's only video, whatever the lines call it.
+    let film = PlaybackHistoryEntry(context: PlaybackHistoryContext(origin: URL(string: "https://example.com/sub.json")!, sourceKey: "source",
+        sourceName: "Movies", videoID: "film", videoName: "Film", episodeID: "0", episodeName: "HD中字", episodeFlag: "line"),
+        position: 4500, duration: 9000, updatedAt: Date(timeIntervalSince1970: 0))
+    let lines = [Episode(id: "0", name: "HD中字", address: "f1", flag: "line"), Episode(id: "1", name: "正片", address: "f2", flag: "other")]
+    #expect(film.resumePosition(for: lines[1], among: lines) == 4500)
+    // Two videos called the same on the other line: which one is unknown, so it starts at 0.
+    let twice = [Episode(id: "2-1", name: "Episode 2", address: "d1", flag: "third"), Episode(id: "2-2", name: "Episode 2", address: "d2", flag: "third")]
+    #expect(entry.resumePosition(for: twice[0], among: line + twice) == nil)
+}
+
+@Test @MainActor func markingATitlePlayedFinishesItAndAnUnknownLengthRemovesIt() {
+    let file = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString + ".json")
+    defer { try? FileManager.default.removeItem(at: file) }
+    let history = PlaybackHistory(file: file)
+    let context = { (video: String) in
+        PlaybackHistoryContext(origin: URL(string: "https://example.com/sub.json")!, sourceKey: "s", sourceName: "S",
+                               videoID: video, videoName: video, episodeID: "1", episodeName: "1", episodeFlag: "line")
+    }
+    history.record(context("a"), position: 300, duration: 1800)
+    history.record(context("b"), position: 300, duration: 0)
+    history.markPlayed(context("a").id)
+    history.markPlayed(context("b").id)
+    #expect(history.entries.first { $0.id == context("a").id }?.completed == true)
+    #expect(history.entries.contains { $0.id == context("b").id } == false)
+}

@@ -1,0 +1,48 @@
+import Foundation
+
+/// The kinds Settings › Subscriptions and Sources groups its subscriptions into (T541). A subscription belongs to exactly one.
+public enum SubscriptionCategory: String, CaseIterable, Identifiable, Sendable {
+    case tvbox, catPaw, python, telegram, live
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .tvbox: L10n.text("TVBox")
+        case .catPaw: L10n.text("CatPawOpen")
+        case .python: L10n.text("Python")
+        case .telegram: L10n.text("Telegram")
+        case .live: L10n.text("Live Sources")
+        }
+    }
+    public var symbol: String {
+        switch self {
+        case .tvbox: "tv.fill"
+        case .catPaw: "pawprint.fill"
+        case .python: "chevron.left.forwardslash.chevron.right"
+        case .telegram: "paperplane.fill"
+        case .live: "dot.radiowaves.left.and.right"
+        }
+    }
+
+    /// Telegram: every source is a Telegram channel. CatPawOpen: the subscription is a CatPawOpen bundle. Python: every
+    /// source is a Python script. Live: live playlists and no sources. Everything else, mixed subscriptions included, is
+    /// TVBox. A subscription not loaded yet (or off, or failed before its first copy) is told by its address, and moves
+    /// by its content once it loads.
+    public static func of(address: String, document: Subscription?) -> SubscriptionCategory {
+        guard let document else { return byAddress(address) }
+        if document.sites.isEmpty { return document.lives.isEmpty ? byAddress(address) : .live }
+        if document.sites.allSatisfy(\.isTelegram) { return .telegram }
+        if document.sites.allSatisfy(\.isCatPawOpen) { return .catPaw }
+        if document.sites.allSatisfy({ $0.runtime == .python }) { return .python }
+        return .tvbox
+    }
+
+    static func byAddress(_ address: String) -> SubscriptionCategory {
+        guard let url = URL(string: address) else { return .tvbox }
+        if TelegramSource.channel(url) != nil { return .telegram }
+        let path = url.path.lowercased()
+        if path.hasSuffix(".py") { return .python }
+        if path.hasSuffix(".m3u") || path.hasSuffix(".m3u8") || path.hasSuffix(".txt") { return .live }
+        return .tvbox
+    }
+}

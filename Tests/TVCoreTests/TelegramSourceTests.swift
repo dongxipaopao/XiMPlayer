@@ -1,0 +1,310 @@
+import Foundation
+import Testing
+@testable import TVCore
+
+@Test func telegramChannelAddressesNameTheirChannel() {
+    #expect(TelegramSource.channel(URL(string: "https://t.me/RMDJ33")!) == "RMDJ33")
+    #expect(TelegramSource.channel(URL(string: "https://t.me/s/RMDJ33")!) == "RMDJ33")
+    #expect(TelegramSource.channel(URL(string: "https://telegram.me/RMDJ33/1175")!) == "RMDJ33")
+    #expect(TelegramSource.channel(URL(string: "https://t.me/RMDJ33/1175?comment=38825")!) == "RMDJ33")
+    // Invite links and private channels have no public preview.
+    #expect(TelegramSource.channel(URL(string: "https://t.me/+AbCdEfGh")!) == nil)
+    #expect(TelegramSource.channel(URL(string: "https://t.me/joinchat/AAAAAE")!) == nil)
+    #expect(TelegramSource.channel(URL(string: "https://t.me/c/1234567/89")!) == nil)
+    #expect(TelegramSource.channel(URL(string: "https://example.com/RMDJ33")!) == nil)
+}
+
+@Test func telegramChannelImportsAsOneBuiltInSource() {
+    let subscription = TelegramSource.subscription("RMDJ33", origin: URL(string: "https://t.me/RMDJ33")!)
+    #expect(subscription.sites.count == 1)
+    let site = subscription.sites[0]
+    #expect(site.key == "builtin.telegram.rmdj33")
+    #expect(site.api == "csp_YingxiaTelegram")
+    #expect(site.isTelegram)
+    #expect(site.isBuiltIn)
+    #expect(TelegramSource.channel(of: site) == "RMDJ33")
+}
+
+// The channel's subscription carries no spider, and its `csp_` api reads as a JAR class, so the
+// source lists, the home row and search left it out (#2012).
+@Test func telegramChannelIsBrowsableWithoutASpider() {
+    let origin = URL(string: "https://t.me/RMDJ33")!
+    let site = TelegramSource.subscription("RMDJ33", origin: origin).sites[0]
+    #expect(site.canBrowse(jarURL: nil))
+    // Merged with another subscription that has a JAR: the channel's own subscription still has none.
+    var merged = site
+    merged.provenance = SourceProvenance(origin: origin, spider: nil)
+    #expect(merged.canBrowse(jarURL: URL(string: "https://example.com/spider.jar")))
+    #expect(SourceLists.browsable([merged], jarURL: nil, userHidden: { _ in false }).map(\.key) == [site.key])
+}
+
+@Test func telegramPreviewPostsCarryTitlesPostersAndEpisodeLinks() {
+    let posts = TelegramSource.posts(in: telegramPreview, channel: "RMDJ33")
+    #expect(posts.count == 2)
+    let drama = posts[0]
+    #expect(drama.id == 1175)
+    #expect(drama.title == "测试短剧")
+    #expect(drama.poster == "https://cdn.example.com/poster.jpg")
+    #expect(drama.date == "2026-11-20")
+    #expect(drama.video == nil)
+    #expect(drama.links.map(\.name) == ["第1集-第10集", "第11集-第20集", "主线路"])
+    #expect(drama.links.last?.url == "https://bit.ly/example")
+    #expect(drama.links[0].url == "https://t.me/RMDJ33/1175?comment=38825")
+    let clip = posts[1]
+    #expect(clip.id == 1176)
+    #expect(clip.video == "https://cdn.example.com/movie.mp4")
+}
+
+@Test func telegramPostDetailsListCommentRangesAsEpisodes() throws {
+    let drama = TelegramSource.posts(in: telegramPreview, channel: "RMDJ33")[0]
+    let fields = try TelegramSource.details(drama, channel: "RMDJ33")
+    #expect(fields["vod_play_from"]?.string == "Telegram")
+    let episodes = fields["vod_play_url"]?.string ?? ""
+    #expect(episodes.contains("第1集-第10集$https://t.me/RMDJ33/1175?comment=38825&embed=1"))
+    #expect(episodes.contains("第11集-第20集$https://t.me/RMDJ33/1175?comment=38826&embed=1"))
+    #expect(episodes.contains("https://bit.ly/example"))
+}
+
+@Test func telegramEmbedPagesGiveTheirDirectVideo() {
+    let embed = #"<div class="tgme_widget_message" data-post="RMDJ33/1175"><video src="https://cdn.example.com/ep1.mp4" controls></video></div>"#
+    #expect(TelegramSource.video(in: embed) == "https://cdn.example.com/ep1.mp4")
+    #expect(TelegramSource.embedAddress("https://t.me/RMDJ33/1175?comment=38825") == "https://t.me/RMDJ33/1175?comment=38825&embed=1")
+    #expect(TelegramSource.embedAddress("https://bit.ly/example") == "https://bit.ly/example")
+}
+
+private let telegramPreview = """
+<div class="tgme_widget_message_wrap js-widget_message_wrap"><div class="tgme_widget_message text_not_supported_wrap js-widget_message" data-post="RMDJ33/1175">
+<div class="tgme_widget_message_user"><a href="https://t.me/RMDJ33"><i class="tgme_widget_message_user_photo"><img src="https://cdn.example.com/avatar.jpg"></i></a></div>
+<div class="tgme_widget_message_bubble">
+<a class="tgme_widget_message_photo_wrap" href="https://t.me/RMDJ33/1175" style="background-image:url('https://cdn.example.com/poster.jpg')"></a>
+<div class="tgme_widget_message_text js-message_text" dir="auto">测试短剧<br>简介内容<br>剧集选择：<a href="https://t.me/RMDJ33/1175?comment=38825">第1集-第10集</a> <a href="https://t.me/RMDJ33/1175?comment=38826">第11集-第20集</a><br>主线路： <a href="https://bit.ly/example" target="_blank">https://bit.ly/example</a></div>
+<div class="tgme_widget_message_footer"><a class="tgme_widget_message_date" href="https://t.me/RMDJ33/1175"><time datetime="2026-11-20T12:00:00+00:00" class="time">12:00</time></a></div>
+</div></div></div>
+<div class="tgme_widget_message_wrap js-widget_message_wrap"><div class="tgme_widget_message js-widget_message" data-post="RMDJ33/1176">
+<div class="tgme_widget_message_video_player"><video src="https://cdn.example.com/movie.mp4" poster="https://cdn.example.com/p.jpg"></video></div>
+<div class="tgme_widget_message_text js-message_text" dir="auto">直发视频</div>
+<time datetime="2026-11-21T08:30:00+00:00" class="time">08:30</time>
+</div></div>
+"""
+
+@Test func telegramWebMirrorAddressNamesItsChannelAndHost() {
+    let mirror = URL(string: "https://tg.gendago.cc/s/RMDJ33")!
+    #expect(TelegramSource.channel(mirror) == "RMDJ33")
+    #expect(TelegramSource.origin(of: mirror) == "tg.gendago.cc")
+    // Only the preview's own address shape counts for a host that is not Telegram's.
+    #expect(TelegramSource.channel(URL(string: "https://tg.gendago.cc/RMDJ33")!) == nil)
+    #expect(TelegramSource.channel(URL(string: "http://tg.gendago.cc/s/RMDJ33")!) == nil)
+    let site = TelegramSource.subscription("RMDJ33", origin: mirror).sites[0]
+    #expect(TelegramSource.host(of: site) == "tg.gendago.cc")
+    let official = TelegramSource.subscription("RMDJ33", origin: URL(string: "https://t.me/RMDJ33")!).sites[0]
+    #expect(TelegramSource.host(of: official) == "t.me")
+}
+
+@Test func telegramPromotionPostsAreRecognised() {
+    func post(_ text: String, video: String? = nil, links: [TelegramSource.Link] = []) -> TelegramSource.Post {
+        TelegramSource.Post(id: 1, title: text, text: text, poster: nil, date: "", video: video, links: links)
+    }
+    #expect(TelegramSource.isPromo(post("广告位招租 联系 @someone")))
+    #expect(TelegramSource.isPromo(post("加入我们 https://example.com/join")))
+    #expect(TelegramSource.isPromo(post("【N1国际】U投首选平台 USDT平台 全网最高返水 每日返水3%")))
+    #expect(TelegramSource.isPromo(post("新人注册即送体验金 大额秒出款")))
+    #expect(TelegramSource.isPromo(post("官方网址 6G.com 专属客服 @kf")))
+    #expect(TelegramSource.isPromo(post("😀😀😀😀😀😀")))
+    #expect(!TelegramSource.isPromo(post("片名：侦战 【香港电影】 地区：香港 类型：剧情 / 悬疑 简介：一名嫌疑犯在警署羁押室内离奇消失")))
+    #expect(!TelegramSource.isPromo(post("第1集 https://example.com/x", video: "https://v.example/1.mp4")))
+    #expect(!TelegramSource.isPromo(post("某某剧 全集", links: [.init(name: "1-10", url: "https://t.me/RMDJ33/5?comment=1")])))
+}
+
+@Test func quarkShareAddressesNameTheirShareAndFile() {
+    let plain = QuarkShare.address("https://pan.quark.cn/s/abc123def456")
+    #expect(plain?.id == "abc123def456")
+    #expect(plain?.fid == nil)
+    let coded = QuarkShare.address("https://pan.quark.cn/s/abc123def456?pwd=Xy12#/list/share")
+    #expect(coded?.passcode == "Xy12")
+    #expect(QuarkShare.address("https://pan.quark.cn/list")  == nil)
+    #expect(QuarkShare.address("https://example.com/s/abc123def456") == nil)
+    let share = QuarkShare.Address(id: "abc123", passcode: "", fid: nil)
+    let file = QuarkShare.fileAddress(share, fid: "f00d")
+    #expect(QuarkShare.address(file)?.fid == "f00d")
+    #expect(QuarkShare.address(file)?.id == "abc123")
+}
+
+@Test func telegramPagesTryProxiesBeforeTheOfficialSite() {
+    let urls = TelegramSource.candidates("s/ucquark", host: "t.me", proxies: ["https://tg.example"]).map(\.absoluteString)
+    #expect(urls == ["https://tg.example/https://t.me/s/ucquark", "https://tg.example/s/ucquark", "https://t.me/s/ucquark"])
+    let post = TelegramSource.candidates("ucquark/5", query: [URLQueryItem(name: "embed", value: "1")], host: "t.me", proxies: ["https://tg.example"]).map(\.absoluteString)
+    #expect(post == ["https://tg.example/https://t.me/ucquark/5?embed=1", "https://t.me/ucquark/5?embed=1"])
+    #expect(TelegramSource.candidates("s/ucquark", host: "mirror.example", proxies: ["https://tg.example"]).map(\.absoluteString) == ["https://mirror.example/s/ucquark"])
+    #expect(TelegramSource.proxies("https://a.example/\nhttp://bad.example, https://b.example") == ["https://a.example", "https://b.example"])
+    #expect(TelegramSource.migrated("https://tg.gendago.cc") == TelegramSource.defaultProxy)
+    #expect(TelegramSource.migrated("https://tg.gendago.cc/") == TelegramSource.defaultProxy)
+    #expect(TelegramSource.migrated("https://a.example\nhttps://tg.gendago.cc/") == "https://a.example\n" + TelegramSource.defaultProxy)
+    #expect(TelegramSource.migrated("https://tg.gendago.cc.evil.example") == "https://tg.gendago.cc.evil.example")
+    #expect(TelegramSource.migrated("https://a.example") == "https://a.example")
+    #expect(TelegramSource.migrated("") == "")
+}
+
+@Test func ucDriveSharesAreRecognisedAlongsideQuarks() throws {
+    let uc = try #require(QuarkShare.address("https://drive.uc.cn/s/abc123?pwd=ab12"))
+    #expect(uc.uc && uc.id == "abc123" && uc.passcode == "ab12")
+    #expect(try #require(QuarkShare.address("https://fast.uc.cn/s/abc123")).uc)
+    #expect(try #require(QuarkShare.address("https://pan.quark.cn/s/abc123")).uc == false)
+    #expect(QuarkShare.fileAddress(uc, fid: "f1") == "https://drive.uc.cn/s/abc123?fid=f1&pwd=ab12")
+    #expect(QuarkShare.address("https://uc.cn.evil.example/s/abc123") == nil)
+}
+
+@Test func progressStallFiresAfterLimitAtOnePosition() {
+    var stall = ProgressStall()
+    // #expect wraps its expression in a closure: a mutating call on the captured var cannot live inside it.
+    var fired = stall.update(active: true, position: 100, limit: 45, now: 0)
+    #expect(!fired)
+    fired = stall.update(active: true, position: 100.2, limit: 45, now: 44)
+    #expect(!fired)
+    fired = stall.update(active: true, position: 100.4, limit: 45, now: 46)
+    #expect(fired)
+    // Moving on starts the count again.
+    fired = stall.update(active: true, position: 101.0, limit: 45, now: 47)
+    #expect(!fired)
+    fired = stall.update(active: true, position: 101.2, limit: 45, now: 91)
+    #expect(!fired)
+    fired = stall.update(active: true, position: 101.4, limit: 45, now: 93)
+    #expect(fired)
+    // Paused or loading never fires.
+    fired = stall.update(active: false, position: 101.4, limit: 45, now: 200)
+    #expect(!fired)
+    fired = stall.update(active: false, position: 101.4, limit: 45, now: 300)
+    #expect(!fired)
+    // A custom limit applies; an unknown stored value falls back to 45.
+    #expect(ProgressStallLimit.seconds(30) == 30)
+    #expect(ProgressStallLimit.seconds(7) == ProgressStallLimit.standard)
+}
+
+@Test func typedChannelListsNameEveryChannel() {
+    #expect(TelegramSource.channels(typed: "Aliyun_4K_Movies,baicaoZY,xvth5") == ["Aliyun_4K_Movies", "baicaoZY", "xvth5"])
+    #expect(TelegramSource.channels(typed: "https://t.me/Aliyun_4K_Movies,baicaoZY,xvth5") == ["Aliyun_4K_Movies", "baicaoZY", "xvth5"])
+    #expect(TelegramSource.channels(typed: "https://t.me/s/Aliyun_4K_Movies,baicaoZY") == ["Aliyun_4K_Movies", "baicaoZY"])
+    #expect(TelegramSource.channels(typed: "@kuyupan, ucquark\nkuyupan，t.me/RMDJ33") == ["kuyupan", "ucquark", "RMDJ33"])
+    #expect(TelegramSource.channels(typed: "baicaoZY") == ["baicaoZY"])
+    // One full address, or anything that is not a channel, is left to the usual import.
+    #expect(TelegramSource.channels(typed: "https://t.me/RMDJ33") == nil)
+    #expect(TelegramSource.channels(typed: "https://example.com/a.json") == nil)
+    #expect(TelegramSource.channels(typed: "baicaoZY,https://example.com/a.json") == nil)
+    #expect(TelegramSource.channels(typed: "  ") == nil)
+}
+
+@Test func mirrorWrappedTelegramLinksAreUnwrapped() {
+    #expect(TelegramSource.unwrapMirror("https://tg.paobei.dpdns.org/https://t.me/djya5") == "https://t.me/djya5")
+    #expect(TelegramSource.unwrapMirror("https://tg.paobei.dpdns.org/https://t.me/RMDJ33/5?comment=1") == "https://t.me/RMDJ33/5?comment=1")
+    #expect(TelegramSource.unwrapMirror("https://pan.baidu.com/s/1abc") == "https://pan.baidu.com/s/1abc")
+    #expect(TelegramSource.unwrapMirror("https://t.me/djya5") == "https://t.me/djya5")
+}
+
+@Test func telegramMentionsBehindAMirrorAreNotEpisodes() throws {
+    let html = """
+    <div class="tgme_widget_message" data-post="RMDJ33/7"><div class="tgme_widget_message_text">疾风劲草 <a href="https://tg.paobei.dpdns.org/https://t.me/djya5">@djya5</a> <a href="https://pan.baidu.com/s/1abcdEF">https://pan.baidu.com/s/1abcdEF</a></div></div>
+    """
+    let post = try #require(TelegramSource.posts(in: html, channel: "RMDJ33").first)
+    #expect(post.links.map(\.url) == ["https://pan.baidu.com/s/1abcdEF"])
+    #expect(TelegramSource.linkLabel("https://pan.baidu.com/s/1abcdEF") == "Baidu Netdisk")
+}
+
+@Test func extractionCodesTypedBesideALinkJoinIt() {
+    let bare = TelegramSource.Link(name: "百度链接", url: "https://pan.baidu.com/s/1abcdEF")
+    let withCode = TelegramSource.Link(name: "夸克", url: "https://pan.quark.cn/s/abc123?pwd=zzzz")
+    let other = TelegramSource.Link(name: "x", url: "https://example.com/a")
+    let out = TelegramSource.withTypedCodes([bare, withCode, other], text: "疾风劲草 提取码：ab12")
+    #expect(out[0].url == "https://pan.baidu.com/s/1abcdEF?pwd=ab12")
+    #expect(out[0].name == "百度链接")
+    #expect(out[1] == withCode)
+    #expect(out[2] == other)
+    #expect(TelegramSource.withTypedCodes([bare], text: "没有码").first == bare)
+    #expect(TelegramSource.withTypedCodes([bare], text: "密码: toolongcode").first == bare)
+}
+
+@Test func aliyunDriveLinksAreNotListedAsEpisodes() throws {
+    let html = """
+    <div class="tgme_widget_message" data-post="RMDJ33/8"><div class="tgme_widget_message_text">某剧 <a href="https://www.alipan.com/s/oLrUvM2P8r1">阿里云盘</a> <a href="https://pan.quark.cn/s/abc123">夸克链接</a></div></div>
+    """
+    let post = try #require(TelegramSource.posts(in: html, channel: "RMDJ33").first)
+    #expect(post.links.map(\.name) == ["夸克链接"])
+}
+
+@Test func subscriptionsWithoutACopyAreCategorisedByAddress() {
+    #expect(SubscriptionCategory.of(address: "https://t.me/RMDJ33", document: nil) == .telegram)
+    #expect(SubscriptionCategory.of(address: "https://example.com/a/0___555.py", document: nil) == .python)
+    #expect(SubscriptionCategory.of(address: "https://example.com/live.m3u", document: nil) == .live)
+    #expect(SubscriptionCategory.of(address: "https://example.com/tang.json", document: nil) == .tvbox)
+}
+
+@Test func keyValuePostsGiveTheirTitleAndDescription() {
+    let text = """
+    名称：炼气十万年 4K臻彩MAX [更新至401话]
+    描述：十万年前，天岚宗叱咤修真界。
+    谁知出关时，修真界已经没落！
+    夸克：https://pan.quark.cn/s/52ea7f110396
+    迅雷：https://pan.xunlei.com/s/VOr33Xvxhq9c1mG2hZqdzFy2A1?pwd=kurp#
+    📁 大小：0.7 G
+    🏷 标签：#国漫
+    """
+    let layout = TelegramSource.structured(text)
+    #expect(layout.title == "炼气十万年 4K臻彩MAX [更新至401话]")
+    #expect(layout.description == "十万年前，天岚宗叱咤修真界。\n谁知出关时，修真界已经没落！")
+    let free = TelegramSource.structured("某某剧 全集\n他说：你好")
+    #expect(free.title == nil)
+    #expect(free.description == nil)
+}
+
+@Test func labelledLinkLinesNameTheirEpisodes() {
+    let html = "名称：炼气十万年<br/>夸克：<a href=\"https://pan.quark.cn/s/52ea7f110396\">https://pan.quark.cn/s/52ea7f110396</a><br/>迅雷：<a href=\"https://pan.xunlei.com/s/VOr33X?pwd=kurp#\">https://pan.xunlei.com/s/VOr33X?pwd=kurp#</a><br/>📁 大小：0.7 G"
+    let labels = TelegramSource.lineLabels(in: html)
+    #expect(labels["https://pan.quark.cn/s/52ea7f110396"] == "夸克")
+    #expect(labels["https://pan.xunlei.com/s/VOr33X?pwd=kurp#"] == "迅雷")
+    #expect(labels.count == 2)
+}
+
+@Test func botStartAdsAreHiddenButResourcePostsStay() {
+    func post(_ text: String, video: String? = nil, links: [TelegramSource.Link] = []) -> TelegramSource.Post {
+        TelegramSource.Post(id: 1, title: text, text: text, poster: nil, date: "", video: video, links: links)
+    }
+    #expect(TelegramSource.isPromo(post("TG必备的搜索引擎，快搜kuai帮你发现有趣群组 机器人：@kuai https://t.me/kuai?start=a_2PGM2OR")))
+    #expect(!TelegramSource.isPromo(post("名称：炼气十万年 夸克：https://pan.quark.cn/s/52ea7f110396", links: [.init(name: "夸克", url: "https://pan.quark.cn/s/52ea7f110396")])))
+}
+
+@Test func yun139AddressesKeepTheLinkOutOfTheFragment() {
+    // The share's own spelling carries the id in the fragment.
+    let raw = Yun139Share.address("https://yun.139.com/shareweb/#/w/i/2zwSff3ZaDYj2")
+    #expect(raw?.id == "2zwSff3ZaDYj2")
+    #expect(raw?.passcode == "")
+    #expect(Yun139Share.address("https://yun.139.com/shareweb/?pwd=abc1#/w/i/2zwSff3ZaDYj2")?.passcode == "abc1")
+    #expect(Yun139Share.address("https://yun.139.com/m") == nil)
+    #expect(Yun139Share.address("https://example.com/#/w/i/2zwSff3ZaDYj2") == nil)
+    // Ours carries it in the query: a `#` would split the episode list (T584).
+    let line = Yun139Share.lineAddress("https://yun.139.com/shareweb/#/w/i/2zwSff3ZaDYj2")
+    #expect(line == "https://yun.139.com/shareweb/?link=2zwSff3ZaDYj2")
+    #expect(line?.contains("#") == false)
+    #expect(Yun139Share.address(line ?? "")?.id == "2zwSff3ZaDYj2")
+    #expect(Yun139Share.lineAddress("https://pan.quark.cn/s/abc123") == nil)
+    let share = Yun139Share.Address(id: "2zwSff3ZaDYj2", passcode: "abc1")
+    let file = Yun139Share.fileAddress(share, file: .init(coID: "co1", name: "e1.mp4", size: 1, folder: "root", presentURL: "https://x"))
+    #expect(!file.contains("#"))
+    let parsed = Yun139Share.address(file)
+    #expect(parsed?.id == "2zwSff3ZaDYj2")
+    #expect(parsed?.coID == "co1")
+    #expect(parsed?.folder == "root")
+    #expect(parsed?.passcode == "abc1")
+}
+
+@Test func telegramDetailsStoreYun139LinksWithoutAFragment() throws {
+    let post = TelegramSource.Post(id: 1, title: "信号", text: "名称：信号", poster: nil, date: "", video: nil,
+                                   links: [.init(name: "139云盘", url: "https://yun.139.com/shareweb/#/w/i/2zwSff3ZaDYj2")])
+    let fields = try TelegramSource.details(post, channel: "RMDJ33")
+    let list = fields["vod_play_url"]?.string ?? ""
+    // One episode, and the only safe separator count: a fragment here made two broken episodes (T584).
+    #expect(list.components(separatedBy: "#").count == 1)
+    #expect(list.contains("link=2zwSff3ZaDYj2"))
+    let two = try TelegramSource.details(TelegramSource.Post(id: 1, title: "信号", text: "名称：信号", poster: nil, date: "",
+        video: "https://cdn4.telesco.pe/file/x.mp4",
+        links: [.init(name: "139云盘", url: "https://yun.139.com/shareweb/#/w/i/2zwSff3ZaDYj2")]), channel: "RMDJ33")
+    let pair = two["vod_play_url"]?.string ?? ""
+    #expect(pair.components(separatedBy: "#").count == 2)
+}

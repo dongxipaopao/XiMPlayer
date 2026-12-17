@@ -1,0 +1,202 @@
+name: XiMPlayer R52 private device-test IPA (Apple TV)
+'on':
+  workflow_dispatch: {}
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: ximplayer-r52-private-test-tvos
+  cancel-in-progress: false
+jobs:
+  paired-release-tvos:
+    if: github.repository == 'dongxipaopao/XiMPlayer' && github.ref == 'refs/heads/r52-ios-validation' && github.event_name == 'workflow_dispatch'
+    runs-on: xcode-27
+    timeout-minutes: 90
+    environment: r50-release
+    steps:
+    - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      with:
+        ref: 054837054a30dc40a5fd11f99f764f175ff697bb
+        persist-credentials: false
+    - name: Check release ref and exact validated source
+      env:
+        RUN_REF: ${{ github.ref }}
+      run: |-
+        set -euo pipefail
+        test "$RUN_REF" = refs/heads/r52-ios-validation
+        test "$(git rev-parse HEAD)" = 054837054a30dc40a5fd11f99f764f175ff697bb
+        test "$(git rev-parse HEAD^{tree})" = c4d90ea8889034b2b586b1914dffb20d870769ce
+    - name: Apply and verify exact R52 source-list patch, bump build to 122
+      env:
+        BRANCH_TIP: ${{ github.sha }}
+      run: |-
+        set -euo pipefail
+        PATCH="$RUNNER_TEMP/r51-source-list-validation.diff"
+        git fetch --depth 1 origin "$BRANCH_TIP"
+        git show "$BRANCH_TIP:r51-source-list-validation.diff" > "$PATCH"
+        printf '%s  %s\n' 'e9049a649e9397246d5db4fabe536909774e5fcb0baae13a911a1ce0a551cf98' "$PATCH" | shasum -a 256 -c -
+        git apply --check "$PATCH"
+        git apply --index "$PATCH"
+        test "$(git write-tree)" = 67e2bd54b4d03e741ea6e4efa813197fa2eec72b
+        sed -i '' "s/CURRENT_PROJECT_VERSION: '121'/CURRENT_PROJECT_VERSION: '122'/" project.yml
+        grep -q "CURRENT_PROJECT_VERSION: '122'" project.yml
+        echo 'Verified R52 source tree 67e2bd54 and build 122'
+    - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+      with:
+        name: runtime-tvos
+        run-id: '48658859327'
+        github-token: ${{ secrets.GITHUB_TOKEN }}
+        path: build/download-tvos
+    - run: mkdir -p build && tar -C build -xf build/download-tvos/runtime.tar && rm -f build/download-tvos/runtime.tar
+    - name: Select newest Xcode (27 beta on the xcode-27 image)
+      run: |
+        ls -d /Applications/Xcode_*.app || true
+        best=$(ls -d /Applications/Xcode_*.app | sort -V | tail -1)
+        echo "Using $best"
+        sudo xcode-select -s "$best/Contents/Developer"
+        xcodebuild -version
+        swift --version
+    - name: Tools
+      run: brew install xcodegen meson ninja 2>&1 | tail -2 || true
+    - name: Restore FFmpeg cache
+      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+      with:
+        path: |
+          ~/Library/Caches/tvbox-ffmpeg
+          ~/Library/Caches/tvbox-libass
+        key: ffmpeg-v1-${{ hashFiles('Scripts/build-apple-ffmpeg.sh', 'Scripts/build-apple-libass.sh') }}
+    - name: FFmpeg and libass
+      run: |
+        Scripts/build-apple-ffmpeg.sh
+        Scripts/build-apple-libass.sh
+    - name: Restore Python cache
+      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+      with:
+        path: build/apple-python
+        key: python-tvos-v1-${{ hashFiles('Scripts/build-apple-python.sh', 'Scripts/build-apple-python-wheels.sh', 'Runtime/PythonHost/requirements.txt') }}
+    - name: Python runtime (tvOS device)
+      run: |
+        set -o pipefail
+        brew install python@3.14 2>&1 | tail -3 || true
+        export HOST_PYTHON="$(brew --prefix python@3.14)/bin/python3.14"
+        Scripts/build-apple-python.sh tvos 2>&1 | tee python-tvos.log | tail -80
+        ls build/ApplePython/appletvos | head
+    - name: XiMPlayer icons
+      run: |
+        rm -rf /tmp/xi && mkdir /tmp/xi && unzip -qo Design/XiMPlayer-icons.zip -d /tmp/xi
+        cp /tmp/xi/ios/AppIcon.png Config/iOS/Assets.xcassets/AppIcon.appiconset/AppIcon.png
+        rm -rf "Config/tvOS/Assets.xcassets/App Icon & Top Shelf Image.brandassets"
+        cp -R "/tmp/xi/tvos/App Icon & Top Shelf Image.brandassets" Config/tvOS/Assets.xcassets/
+        git status --short | head
+    - name: Generate project
+      run: |
+        mkdir -p build/ScriptHost build/PythonHost
+        xcodegen generate
+    - name: Compile tvOS scheme (App)
+      run: |
+        set -o pipefail
+        xcodebuild -project XiMPlayer.xcodeproj -scheme XiMPlayer-tvOS -configuration Release \
+          -destination 'generic/platform=tvOS' -derivedDataPath build/DD-tvos \
+          CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build 2>&1 | tee xcodebuild-tvos.log | tail -60
+    - name: Show compile errors
+      if: failure()
+      run: grep -E 'error:' xcodebuild-tvos.log | sort -u | head -600 || true
+    - name: Verify tvos IPA structure and package locally
+      run: |-
+        set -euo pipefail
+        OUT="$RUNNER_TEMP/xi-r52-release"
+        STAGE="$RUNNER_TEMP/xi-r52-tvos"
+        mkdir -p "$OUT" "$STAGE/Payload"
+        shopt -s nullglob
+        apps=(build/DD-tvos/Build/Products/Release-appletvos/*.app)
+        test "${#apps[@]}" = 1
+        A="${apps[0]}"
+        P=/usr/libexec/PlistBuddy
+        test "$("$P" -c 'Print :CFBundleIdentifier' "$A/Info.plist")" = 'com.dongxipaopao.ximplayer.tv'
+        test "$("$P" -c 'Print :DTPlatformName' "$A/Info.plist")" = 'appletvos'
+        test "$("$P" -c 'Print :CFBundleShortVersionString' "$A/Info.plist")" = 1.8.32
+        test "$("$P" -c 'Print :CFBundleVersion' "$A/Info.plist")" = 122
+        python3 - "$A" <<'PYREV'
+        import json, plistlib, sys
+        from pathlib import Path
+        app = Path(sys.argv[1])
+        info = plistlib.loads((app / "Info.plist").read_bytes())
+        changelogs = list(app.rglob("ximplayer-changelog.json"))
+        assert len(changelogs) == 1, changelogs
+        feed = json.loads(changelogs[0].read_text())
+        fallback = min(x["build"] for x in feed["releases"] if x["version"] == info["CFBundleShortVersionString"] and x.get("build"))
+        raw = info.get("XiRevisionBaseBuild")
+        base = int(raw) if isinstance(raw, str) else fallback
+        build = int(info["CFBundleVersion"])
+        revision = build - base + 1
+        assert (base, build, revision) == (71, 122, 52), f"Expected base 71, build 122, R52; got base {base}, build {build}, R{revision}"
+        print("Verified bundled revision: 1.8.32 R52")
+        PYREV
+        EXE=$("$P" -c 'Print :CFBundleExecutable' "$A/Info.plist")
+        lipo -archs "$A/$EXE" | grep -qw arm64
+        test -s "$A/JavaHost/host.jar"
+        test -d "$A/Frameworks/Python.framework"
+        test -d "$A/PythonHost"
+        appexs=("$A"/PlugIns/*.appex)
+        test "${#appexs[@]}" -ge 1
+        test "$("$P" -c 'Print :CFBundleIdentifier' "${appexs[0]}/Info.plist")" = 'com.dongxipaopao.ximplayer.tv.TopShelf'
+        echo "Verified Top Shelf extension: ${appexs[0]}"
+        /usr/bin/ditto "$A" "$STAGE/Payload/$(basename "$A")"
+        IPA="$OUT/XiMPlayer-1.8.32-R52-tvos.ipa"
+        (cd "$STAGE" && /usr/bin/zip -qry "$IPA" Payload)
+        /usr/bin/unzip -tq "$IPA"
+        /usr/bin/shasum -a 256 "$IPA" | /usr/bin/awk '{print $1, "tvos"}'
+    - name: Publish the Apple TV IPA into the existing R52 private prerelease
+      env:
+        GH_TOKEN: ${{ secrets.BACKUP_RELEASE_TOKEN }}
+        GH_PROMPT_DISABLED: '1'
+        GH_NO_UPDATE_NOTIFIER: '1'
+      shell: bash --noprofile --norc {0}
+      run: |
+        set +x
+        set -euo pipefail
+        unset GH_DEBUG GH_HOST BASH_ENV ENV
+        export PATH=/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin
+        export GH_CONFIG_DIR="$(/usr/bin/mktemp -d "$RUNNER_TEMP/xi-gh.XXXXXX")"
+        [[ -n "${GH_TOKEN:-}" ]] || { echo 'Release environment secret is unavailable'; exit 1; }
+        cd "$RUNNER_TEMP/xi-r52-release"
+        repo=dongxipaopao/tvbox-ipa-backup
+        tag=ximplayer-1.8.32-r52-test
+        name=XiMPlayer-1.8.32-R52
+        [[ "$(gh repo view "$repo" --json nameWithOwner,isPrivate --jq 'select(.isPrivate) | .nameWithOwner')" == "$repo" ]]
+        ios="$name-ios.ipa"
+        tvos="$name-tvos.ipa"
+        existing_release=$(gh api --paginate "repos/$repo/releases?per_page=100" --jq ".[] | select(.tag_name==\"$tag\") | .id")
+        [[ -n "$existing_release" ]]
+        [[ "$(gh release view "$tag" -R "$repo" --json assets --jq '.assets | length')" == 1 ]]
+        [[ "$(gh release view "$tag" -R "$repo" --json assets --jq '.assets[0].name')" == "$ios" ]]
+        test -f "$tvos" && test ! -L "$tvos"
+        printf '%s  %s\n' '7687b31f611a376710a7244bb60caa3755a6152962674236d110a374d8fc8168' "$ios" > checksums.txt
+        /usr/bin/shasum -a 256 "$tvos" >> checksums.txt
+        cat > notes.md <<'NOTES'
+        ## XiMPlayer 1.8.32 R52 真机测试包（iPhone + Apple TV）
+
+        这是测试包，不是正式版。IPA 未签名，需要自行签名安装。
+
+        - Telegram 封面与简介先显示，网盘分集另行加载；保留三层下探。百度展开失败时提示原因，不把原始合集自动当作单集起播，仍可手动重试。
+        - 百度、夸克和 UC 分集按集数排序。多剧合集可在线路下切剧。每分享 200 条上限未改。
+        - 源列表：夸克/百度/迅雷等来源与剧集分行展示，点来源只加载其真实文件，不会自动起播。
+
+        已验证：同一源码 iOS 与 Apple TV Release 编译通过；iOS 全部 TVCore 测试与 9 项 SourceFailover 专项通过；双端包结构校验（arm64、build 122、R52 修订号，Apple TV 含 Top Shelf 扩展）。私有附件通过回读校验后才提供。
+        待验证：iPhone 与 Apple TV 真机安装与实际使用、获授权的真实网盘播放；Apple TV 的 Top Shelf 与焦点表现以真机为准。
+
+        源码：`054837054a30dc40a5fd11f99f764f175ff697bb` + R52 源列表补丁（树 `67e2bd54b4d03e741ea6e4efa813197fa2eec72b`，build 122）。iPhone 验证：https://github.com/dongxipaopao/tvbox-silicon/actions/runs/49304691241 ；Apple TV 构建：https://github.com/dongxipaopao/tvbox-silicon/actions/runs/RUN_ID_PLACEHOLDER
+
+        SHA-256：
+        NOTES
+        sed -i '' "s|RUN_ID_PLACEHOLDER|${{ github.run_id }}|" notes.md
+        printf '\n```text\n' >> notes.md
+        cat checksums.txt >> notes.md
+        printf '```\n' >> notes.md
+        gh release upload "$tag" "$tvos" -R "$repo"
+        mkdir downloaded
+        gh release download "$tag" -R "$repo" -p "$ios" -p "$tvos" -D downloaded --clobber
+        (cd downloaded && /usr/bin/shasum -a 256 -c ../checksums.txt)
+        [[ "$(gh release view "$tag" -R "$repo" --json assets --jq '.assets | length')" == 2 ]]
+        gh release edit "$tag" -R "$repo" --prerelease --latest=false --title 'XiMPlayer 1.8.32 R52（iPhone + Apple TV 真机测试）' --notes-file notes.md
+        gh api "repos/$repo/releases/tags/$tag" --jq '{tag_name,draft,html_url,assets:[.assets[]|{name,browser_download_url,size,digest}]}'

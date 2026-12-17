@@ -1,0 +1,490 @@
+{
+  "releases": [
+    {
+      "version": "1.8.32",
+      "build": 84,
+      "date": "2026-11-29",
+      "links": {},
+      "features": [
+        {
+          "symbol": "heart",
+          "title": {
+            "en": "Apple TV: heart replaces Overview",
+            "zh-Hans": "Apple TV：爱心替换简介按钮"
+          },
+          "detail": {
+            "en": "On a title page the heart is the first round button and saves to Favorites. The synopsis text itself opens the full text. Checked in the Apple TV simulator only.",
+            "zh-Hans": "影视详情页的爱心成为第一个圆形按钮，收藏到“收藏”页；点击简介文字展开全文。仅在 Apple TV 模拟器验证。"
+          }
+        },
+        {
+          "symbol": "list.bullet",
+          "title": {
+            "en": "Apple TV: episode source chips",
+            "zh-Hans": "Apple TV：选集线路按钮"
+          },
+          "detail": {
+            "en": "With a long title, Up from an episode now reaches the line chips, Left/Right picks a line, and the episode list changes. Checked in the simulator only.",
+            "zh-Hans": "标题很长时，从剧集向上可选中线路按钮，左右切换并确认后剧集列表随之变化。仅在模拟器验证。"
+          }
+        },
+        {
+          "symbol": "speedometer",
+          "title": {
+            "en": "Apple TV: fixed-width speed badge",
+            "zh-Hans": "Apple TV：网速标签定宽"
+          },
+          "detail": {
+            "en": "The speed badge keeps one width for KB/s and MB/s. Measured in the simulator with test values; not yet seen on a real TV.",
+            "zh-Hans": "网速标签在 KB/s 与 MB/s 之间保持同一宽度。已用测试数值在模拟器测量，尚未在真机查看。"
+          }
+        },
+        {
+          "symbol": "music.note",
+          "title": {
+            "en": "Music: Up/Down song change paused",
+            "zh-Hans": "音乐：上下键切歌暂停"
+          },
+          "detail": {
+            "en": "The new Up/Down song-change keys are switched off in this build because they were not verified. The code stays for later.",
+            "zh-Hans": "新增的上下键切歌因未验证而在本版关闭，代码保留。"
+          }
+        },
+        {
+          "symbol": "ellipsis",
+          "title": {
+            "en": "Player menu: order and Subtitle Files",
+            "zh-Hans": "播放菜单：顺序与字幕文件"
+          },
+          "detail": {
+            "en": "Episodes, Picture, Speed and “…” come first; Subtitle Files moved into “…”. The system subtitle button still sits after them.",
+            "zh-Hans": "选集、画面比例、调速、“…”排在前面，字幕文件移入“…”。系统字幕按钮仍在其后。"
+          }
+        }
+      ]
+    },
+    {
+      "version": "1.8.32",
+      "build": 83,
+      "date": "2026-11-29",
+      "links": {},
+      "features": [
+        {
+          "symbol": "tv",
+          "title": {
+            "en": "Apple TV: Live TV",
+            "zh-Hans": "Apple TV：直播"
+          },
+          "detail": {
+            "en": "A Live entry plays TXT, M3U and TVBox live sources. Channels open on the first channel and search opens only from the magnifier. No program guide yet.",
+            "zh-Hans": "新增“直播”入口，支持 TXT、M3U 和 TVBox 直播源。进入后默认停在第一个频道，搜索只在按下放大镜后出现。暂不含节目单。"
+          }
+        },
+        {
+          "symbol": "magnifyingglass",
+          "title": {
+            "en": "Apple TV: Sources page layout",
+            "zh-Hans": "Apple TV：点播源页布局"
+          },
+          "detail": {
+            "en": "The source name and the magnifier share one row, and focus starts on the source name.",
+            "zh-Hans": "源名称与放大镜在同一行，默认焦点在源名称上。"
+          }
+        }
+      ]
+    },
+    {
+      "version": "1.8.32",
+      "build": 82,
+      "date": "2026-11-28",
+      "links": {},
+      "features": [
+        {
+          "symbol": "iphone.and.arrow.forward",
+          "title": {
+            "en": "Apple TV: add a music extension from your phone",
+            "zh-Hans": "Apple TV：用手机上传添加音乐扩展"
+          },
+          "detail": {
+            "en": "In Music Settings, Add from Phone shows an address. Open it in a browser on the same network, pick the extension file, and confirm on the TV. The page is only open while that screen is.",
+            "zh-Hans": "在音乐设置里选择“从手机添加”，电视会显示一个地址。用同一网络下的手机或电脑浏览器打开，选择扩展文件，再在电视上确认添加。该页面只在这个界面打开时可用。"
+          }
+        }
+      ]
+    },
+    {
+      "version": "1.8.32",
+      "build": 81,
+      "date": "2026-11-28",
+      "links": {},
+      "features": [
+        {
+          "symbol": "magnifyingglass",
+          "title": {
+            "en": "Apple TV: Music and Sources open on content",
+            "zh-Hans": "Apple TV：音乐和点播源直接显示内容"
+          },
+          "detail": {
+            "en": "Music and Sources no longer open on the search keyboard. Music starts on its first playlist cover and Sources on the first source. A magnifier at the top right opens the search, and only then does the keyboard appear.",
+            "zh-Hans": "音乐和点播源打开后不再直接弹出搜索键盘。音乐默认停在第一个歌单封面，点播源默认停在第一个源。右上角的放大镜按下后才进入搜索输入。"
+          }
+        },
+        {
+          "symbol": "trash",
+          "title": {
+            "en": "Apple TV Settings: Account, Send Feedback and Telegram Group removed",
+            "zh-Hans": "Apple TV 设置：已移除账号、反馈问题和 Telegram 群组"
+          },
+          "detail": {
+            "en": "The three rows are gone from Settings on Apple TV. Cloud Drive Accounts stays.",
+            "zh-Hans": "Apple TV 设置里的这三项已移除。网盘账号保留。"
+          }
+        },
+        {
+          "symbol": "play.fill",
+          "title": {
+            "en": "Apple TV: Play button and sources on the title page",
+            "zh-Hans": "Apple TV：详情页播放按钮和页内片源"
+          },
+          "detail": {
+            "en": "The title page now has Play like iPhone. Choosing an episode lists the sources that have it, and picking one plays it.",
+            "zh-Hans": "详情页的“搜索片源”改成和 iPhone 一致的“播放”。点选集会列出有这一集的片源，点一个就播放。"
+          }
+        },
+        {
+          "symbol": "chevron.down",
+          "title": {
+            "en": "Apple TV: switch source from its page",
+            "zh-Hans": "Apple TV：源页面下拉换源"
+          },
+          "detail": {
+            "en": "On a source's page, select its name to open a list: subscriptions on top, that subscription's sources below. Select one to switch.",
+            "zh-Hans": "在某个源的页面，选中源名字打开列表：上面是订阅分组，下面是该订阅的源，选一个直接换源。"
+          }
+        }
+      ]
+    },
+    {
+      "version": "1.8.32",
+      "build": 80,
+      "date": "2026-11-28",
+      "links": {},
+      "features": [
+        {
+          "symbol": "magnifyingglass",
+          "title": {
+            "en": "Apple TV: Music and Sources open on content",
+            "zh-Hans": "Apple TV：音乐和点播源直接显示内容"
+          },
+          "detail": {
+            "en": "Music and Sources no longer open on the search keyboard. Music starts on its first playlist cover and Sources on the first source. A magnifier at the top right opens the search, and only then does the keyboard appear.",
+            "zh-Hans": "音乐和点播源打开后不再直接弹出搜索键盘。音乐默认停在第一个歌单封面，点播源默认停在第一个源。右上角的放大镜按下后才进入搜索输入。"
+          }
+        },
+        {
+          "symbol": "trash",
+          "title": {
+            "en": "Apple TV Settings: Account, Send Feedback and Telegram Group removed",
+            "zh-Hans": "Apple TV 设置：已移除账号、反馈问题和 Telegram 群组"
+          },
+          "detail": {
+            "en": "The three rows are gone from Settings on Apple TV. Cloud Drive Accounts stays.",
+            "zh-Hans": "Apple TV 设置里的这三项已移除。网盘账号保留。"
+          }
+        }
+      ]
+    },
+    {
+      "version": "1.8.32",
+      "build": 79,
+      "date": "2026-11-28",
+      "links": {},
+      "features": [
+        {
+          "symbol": "play.rectangle",
+          "title": {
+            "en": "Fewer early repackages of 4K streams",
+            "zh-Hans": "减少 4K 流过早重新封装"
+          },
+          "detail": {
+            "en": "A streamed video that plays sound but has not drawn a frame is now given 6 seconds before the app repackages it, not 2. A first frame that arrives a little late is no longer thrown away. A stream that never draws a picture is still repackaged.",
+            "zh-Hans": "有声音但还没出画面的在线视频，现在等 6 秒再重新封装，之前是 2 秒。稍晚出现的首帧不会再被丢掉。始终不出画面的视频仍会重新封装。"
+          }
+        }
+      ]
+    },
+    {
+      "version": "1.8.32",
+      "build": 78,
+      "date": "2026-11-27",
+      "links": {},
+      "features": [
+        {
+          "symbol": "trash",
+          "title": {
+            "en": "Rex removed",
+            "zh-Hans": "已移除 Rex"
+          },
+          "detail": {
+            "en": "The Rex Modules row on Discover, the Import Rex Subscription row in Settings and the code behind them are removed. A Rex subscription saved earlier is cleared from this app.",
+            "zh-Hans": "发现页的 Rex 模块一行、设置里的“导入 Rex 订阅”以及相关功能代码已移除。此前在应用里保存的 Rex 订阅会被清除。"
+          }
+        }
+      ]
+    },
+    {
+      "version": "1.8.32",
+      "build": 77,
+      "date": "2026-11-27",
+      "links": {},
+      "features": [
+        {
+          "symbol": "trash",
+          "title": {
+            "en": "Danmaku, Sharper Picture and Smooth Motion removed",
+            "zh-Hans": "弹幕、画质增强、补帧已移除"
+          },
+          "detail": {
+            "en": "The danmaku, Sharper Picture and Smooth Motion features, their settings and their code are gone from iPhone, iPad, Mac and Apple TV. Bilibili's danmaku count in video details stays.",
+            "zh-Hans": "弹幕、画质增强、补帧功能及其设置、代码已从 iPhone、iPad、Mac 和 Apple TV 版移除。视频详情里 B 站的弹幕数仍保留。"
+          }
+        },
+        {
+          "symbol": "app.badge",
+          "title": {
+            "en": "App icons: Pocket, Seal and Shiba only",
+            "zh-Hans": "应用图标只保留口袋、海豹、柴犬"
+          },
+          "detail": {
+            "en": "The other app icon choices are removed. A previously chosen icon that no longer exists falls back to Pocket.",
+            "zh-Hans": "其余应用图标选项已移除。之前选过的已删除图标会回到口袋。"
+          }
+        },
+        {
+          "symbol": "plus.circle",
+          "title": {
+            "en": "Rex import is easier to find",
+            "zh-Hans": "Rex 导入入口更好找"
+          },
+          "detail": {
+            "en": "The Rex Modules row now sits right under the featured titles on Discover, also after a subscription is imported or when Featured Titles is hidden. Settings has an Import Rex Subscription row, and the import list shows each subscription's module count. Only module collections can be imported; a whole Rex home layout cannot. Checked in the simulator with the offline sample only.",
+            "zh-Hans": "发现页的 Rex 模块一行固定放在推荐区下方，导入后或隐藏推荐区时也一样；设置里新增“导入 Rex 订阅”，导入列表显示每个订阅的模块数。目前只能导入模块合集，不能导入整套 Rex 首页布局。只在模拟器里用离线样例检查过。"
+          }
+        }
+      ]
+    },
+    {
+      "version": "1.8.32",
+      "build": 76,
+      "date": "2026-11-27",
+      "links": {},
+      "features": [
+        {
+          "symbol": "square.grid.2x2",
+          "title": {
+            "en": "Rex list modules (experimental)",
+            "zh-Hans": "Rex 列表模块（实验性）"
+          },
+          "detail": {
+            "en": "Discover has a Rex Modules row. Import a Rex subscription address, and modules that are plain JavaScript list modules open as a browsable grid. Encrypted modules and modules that need an HTML loader or TMDB lookup are shown as not supported. Only the built-in offline sample has been checked in the simulator; importing a real address over the network, video-source modules and Apple TV are not done.",
+            "zh-Hans": "发现页新增“Rex 模块”一行。导入 Rex 订阅地址后，未加密的纯 JavaScript 列表模块可在应用内以网格浏览；加密模块、需要 HTML 加载或 TMDB 查询的模块会标为暂不支持。目前只在模拟器里用内置离线样例检查过；真实网络导入、视频源模块和 Apple TV 尚未完成。"
+          }
+        }
+      ]
+    },
+    {
+      "version": "1.8.32",
+      "build": 75,
+      "date": "2026-11-27",
+      "links": {},
+      "features": [
+        {
+          "symbol": "arrow.left.arrow.right",
+          "title": {
+            "en": "Switch source in place",
+            "zh-Hans": "在源页面直接换源"
+          },
+          "detail": {
+            "en": "Tap the source name at the top of a source page to open a half sheet: subscription groups as chips on top, sources below. Pick one and the page switches without going back.",
+            "zh-Hans": "点源页面顶部的源名称，弹出半屏面板：订阅分组芯片在上、源列表在下，选一个即可就地切换，无需返回。"
+          }
+        },
+        {
+          "symbol": "rectangle.on.rectangle",
+          "title": {
+            "en": "Discover opens with the title card",
+            "zh-Hans": "发现页先显示标题卡"
+          },
+          "detail": {
+            "en": "Opening a Douban title now shows its cover and name at once while it is matched, instead of a blank spinner. Matches are cached for the session. This helps how the wait looks; it does not make the network faster.",
+            "zh-Hans": "打开豆瓣条目时先显示封面和标题，再在后台匹配，不再是空白转圈；匹配结果在本次使用中缓存。这改善等待时的观感，并不会让网络变快。"
+          }
+        },
+        {
+          "symbol": "magnifyingglass",
+          "title": {
+            "en": "Source search runs more in parallel",
+            "zh-Hans": "找片源并行度调整"
+          },
+          "detail": {
+            "en": "Native sources are searched up to 8 at a time (scripts stay at 4). Play still stays grey until a real playable target is ready. Speed-up is not measured yet.",
+            "zh-Hans": "原生片源最多同时搜索 8 个（脚本源仍为 4）。播放键仍须等到真实可播目标就绪才亮。提速效果尚未实测。"
+          }
+        },
+        {
+          "symbol": "play.circle",
+          "title": {
+            "en": "Top Play goes through the cancellable path",
+            "zh-Hans": "顶部播放键走可取消流程"
+          },
+          "detail": {
+            "en": "The top Play button on a source page now starts playback through the same cancellable request as other entries. Verified by code and build only; real touch and on-device behavior are not yet verified.",
+            "zh-Hans": "源页面顶部播放键改为与其他入口相同的可取消请求。仅经代码与编译验证；真实触摸与真机表现尚未验证。"
+          }
+        }
+      ]
+    },
+    {
+      "version": "1.8.32",
+      "build": 74,
+      "date": "2026-11-27",
+      "links": {},
+      "features": [
+        {
+          "symbol": "display",
+          "title": {
+            "en": "Waits for the real first frame",
+            "zh-Hans": "等待真实首帧"
+          },
+          "detail": {
+            "en": "The player no longer drops the loading screen on a timer: it holds until video frames are actually drawing. A stream that plays sound with no picture (6s) or buffers without a picture (20s) now names the failure and tries the next line; audio-only playback is unaffected. Not yet verified end to end: the 6s and 20s branches have no simulator scene evidence. Playback issues with specific sources are still being investigated.",
+            "zh-Hans": "播放器不再按固定时间收起加载界面，而是等到视频真正开始绘制。遇有声无画（6 秒）或长时间缓冲无画面（20 秒）会明确提示并自动尝试下一条线路；纯音频播放不受影响。6 秒、20 秒两个分支尚无模拟器场景证据，未完整验证；个别片源的播放问题仍在排查中。"
+          }
+        },
+        {
+          "symbol": "doc.text",
+          "title": {
+            "en": "What's New covers every revision",
+            "zh-Hans": "「版本新功能」覆盖每个修订"
+          },
+          "detail": {
+            "en": "Fixed: for a new revision the sheet could stay empty or never open when the package lacked the revision marker; it now falls back to the bundled notes.",
+            "zh-Hans": "修复：安装包缺少修订标记时，新修订的「版本新功能」可能空白或不弹出；现在回退到随包内置的说明。"
+          }
+        }
+      ]
+    },
+    {
+      "version": "1.8.32",
+      "build": 73,
+      "date": "2026-11-27",
+      "links": {},
+      "features": [
+        {
+          "symbol": "doc.text",
+          "title": {
+            "en": "Changelog bundled with the app",
+            "zh-Hans": "更新日志随包内置"
+          },
+          "detail": {
+            "en": "What's New ships inside the package now, so it opens without a network connection.",
+            "zh-Hans": "「版本新功能」内容随安装包提供，没有网络也能打开查看。"
+          }
+        },
+        {
+          "symbol": "number",
+          "title": {
+            "en": "Notes per revision",
+            "zh-Hans": "按修订号展示"
+          },
+          "detail": {
+            "en": "Each 1.8.32 revision (R1, R2, R3) lists its own real changes instead of one shared list.",
+            "zh-Hans": "1.8.32 各修订（R1、R2、R3）分别展示本修订的真实改动，不再共用同一份说明。"
+          }
+        }
+      ]
+    },
+    {
+      "version": "1.8.32",
+      "build": 72,
+      "date": "2026-11-27",
+      "links": {},
+      "features": [
+        {
+          "symbol": "music.note",
+          "title": {
+            "en": "Music stays in the tab bar",
+            "zh-Hans": "音乐模块固定到导航栏"
+          },
+          "detail": {
+            "en": "Music no longer disappears when a subscription is removed; it uses the sources in your music source list.",
+            "zh-Hans": "删除订阅后音乐模块不再消失，改为使用音乐源列表中的音源。"
+          }
+        },
+        {
+          "symbol": "shippingbox",
+          "title": {
+            "en": "Bundled 独家音源 v8",
+            "zh-Hans": "内置「独家音源 v8」"
+          },
+          "detail": {
+            "en": "A managed LX music source added once on first launch. Disable or delete it anytime; it is never re-added.",
+            "zh-Hans": "受管理的 LX 音乐源，仅首次启动时添加一次。可随时停用或删除，不会再次自动添加。"
+          }
+        },
+        {
+          "symbol": "person.2",
+          "title": {
+            "en": "Contributors section removed",
+            "zh-Hans": "设置页移除「贡献者」区块"
+          },
+          "detail": {
+            "en": "The contributors list and its sort note are gone from Settings on every platform; open-source licenses stay.",
+            "zh-Hans": "设置中的贡献者列表及排序说明已在各平台移除，开源许可保留。"
+          }
+        },
+        {
+          "symbol": "sparkles",
+          "title": {
+            "en": "What's New entry restored",
+            "zh-Hans": "恢复「版本新功能」入口"
+          },
+          "detail": {
+            "en": "The version number carries an R revision label (like 1.8.32 R2), and Settings again links to these notes.",
+            "zh-Hans": "版本号加入 R 修订号（如 1.8.32 R2），设置页恢复「版本新功能」入口。"
+          }
+        }
+      ]
+    },
+    {
+      "version": "1.8.32",
+      "build": 71,
+      "date": "2026-11-26",
+      "links": {},
+      "features": [
+        {
+          "symbol": "play.circle",
+          "title": {
+            "en": "Playback chain changes",
+            "zh-Hans": "播放链改动"
+          },
+          "detail": {
+            "en": "Failover gating, keeping failed sources on record, and loading-state work. Code and tests are in place; real-source playback verification is still in progress.",
+            "zh-Hans": "换源门禁、保留失败线路记录与加载状态等改动。代码与测试已就绪，真实源播放验证仍在进行中。"
+          }
+        },
+        {
+          "symbol": "wand.and.stars",
+          "title": {
+            "en": "Inline episode sources",
+            "zh-Hans": "剧集行内线路"
+          },
+          "detail": {
+            "en": "Discover detail lists playable sources under each episode, so one tap starts playback.",
+            "zh-Hans": "发现页详情在剧集下方直接列出可播线路，点选即可播放。"
+          }
+        }
+      ]
+    }
+  ]
+}

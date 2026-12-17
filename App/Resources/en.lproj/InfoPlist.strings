@@ -1,0 +1,4 @@
+"CFBundleDisplayName" = "XiMPlayer";
+"CFBundleName" = "XiMPlayer";
+"NSLocalNetworkUsageDescription" = "Connect to the local media and subscription services you configure, and find XiMPlayer on your other devices.";
+"NSPhotoLibraryAddUsageDescription" = "Adds frames you save from videos, and sign-in codes, to Photos.";

@@ -1,0 +1,111 @@
+name: smoke-tvos-python
+on:
+  workflow_dispatch:
+jobs:
+  smoke:
+    runs-on: xcode-27
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - name: Select newest Xcode
+        run: |
+          best=$(ls -d /Applications/Xcode_*.app | sort -V | tail -1)
+          sudo xcode-select -s "$best/Contents/Developer"
+          xcodebuild -version
+      - name: Python runtime (tvOS simulator)
+        run: |
+          brew install python@3.14 2>&1 | tail -3 || true
+          export HOST_PYTHON="$(brew --prefix python@3.14)/bin/python3.14"
+          Scripts/build-apple-python.sh tvos-simulator 2>&1 | tee python-tvsim.log | tail -60
+          ls build/ApplePython/appletvsimulator
+          ls build/ApplePython/appletvsimulator/PythonHost | head
+      - name: Boot an Apple TV simulator
+        run: |
+          xcrun simctl list runtimes | grep -i tvos || true
+          # A crashed run can leave a reused device wedged so xcodebuild reports its runtime as (null).
+          # Use a fresh QA device each run and remove only devices we created.
+          xcrun simctl list devices -j | python3 -c "
+          import json,sys
+          d=json.load(sys.stdin)['devices']
+          print(chr(10).join(x['udid'] for k,v in d.items() for x in v if x['name']=='Apple TV 4K QA'))" | while read -r old; do
+            if [ -n "$old" ]; then xcrun simctl delete "$old" || true; fi
+          done
+          RT=$(xcrun simctl list runtimes -j | python3 -c "
+          import json,sys
+          r=[x['identifier'] for x in json.load(sys.stdin)['runtimes'] if x.get('isAvailable') and 'tvOS' in x['identifier']]
+          assert r, 'No tvOS simulator runtime is installed on this runner'
+          print(sorted(r)[-1])")
+          UDID=$(xcrun simctl create "Apple TV 4K QA" com.apple.CoreSimulator.SimDeviceType.Apple-TV-4K-3rd-generation-1080p "$RT")
+          echo "UDID=$UDID" | tee -a "$GITHUB_ENV"
+          xcrun simctl boot "$UDID"
+          xcrun simctl bootstatus "$UDID" -b
+      - name: Build the bridge smoke binary (tvOS simulator, arm64)
+        run: |
+          mkdir -p build/smoke
+          cat > build/smoke/main.c <<'C'
+          #include <stdio.h>
+          #include <stdlib.h>
+          char *TVPythonRequest(const char *resources, const char *request);
+          int main(int argc, char **argv) {
+              for (int i = 2; i < argc; i++) { char *r = TVPythonRequest(argv[1], argv[i]); printf("RESPONSE %d %s\n", i - 1, r); fflush(stdout); free(r); }
+              return 0;
+          }
+          C
+          SDK=$(xcrun --sdk appletvsimulator --show-sdk-path)
+          xcrun clang -target arm64-apple-tvos17.0-simulator -isysroot "$SDK" -o build/smoke/smoke build/smoke/main.c Runtime/AppleRuntime/Native/ApplePython.c
+          cp build/smoke/smoke build/ApplePython/appletvsimulator/smoke
+          file build/smoke/smoke
+          vtool -show-build build/smoke/smoke | head -8
+          vtool -show-build build/ApplePython/appletvsimulator/Frameworks/Python.framework/Python | head -8
+      - name: Run the real C bridge and host.py in the tvOS simulator
+        run: |
+          set -o pipefail
+          R="$PWD/build/ApplePython/appletvsimulator"
+          J=/tmp/smokejob; rm -rf $J; mkdir -p $J
+          cat > $J/fixture.py <<'PY'
+          import sys
+          sys.path.append('..')
+          from base.spider import Spider
+          import hmac, hashlib, ssl, json, base64
+          import requests, urllib3, certifi
+          from Crypto.Cipher import AES
+          from bs4 import BeautifulSoup
+          from pyquery import PyQuery
+          from lxml import etree
+
+          class Spider(Spider):
+              def init(self, extend=''):
+                  self.ext = extend
+              def homeContent(self, filter):
+                  sig = hmac.new(b'k', b'm', hashlib.sha256).hexdigest()[:8]
+                  facts = {
+                      'python': sys.version.split()[0], 'platform': sys.platform, 'ssl': ssl.OPENSSL_VERSION,
+                      'requests': requests.__version__, 'urllib3': urllib3.__version__, 'bs4': BeautifulSoup('<a>1</a>', 'html.parser').a.text,
+                      'pyquery': PyQuery('<b>t</b>')('b').text(), 'lxml': etree.fromstring('<x>y</x>').text,
+                      'aes_block': str(AES.block_size), 'hmac': sig,
+                  }
+                  return {'class': [{'type_id': k, 'type_name': v} for k, v in facts.items()], 'list': []}
+          PY
+          mk() { python3 -c "import json,sys; print(json.dumps(dict(session=sys.argv[2], script=sys.argv[1], cache='$J/'+sys.argv[2], profile='$J/'+sys.argv[2]+'/profile', api='https://fixture.invalid/spider.py', key=sys.argv[2], ext='e', params={})))" "$1" "$2"; }
+          xcrun simctl spawn "$UDID" "$R/smoke" "$R" "$(mk $J/fixture.py s1)" "$(mk $J/missing.py s2)" 2>&1 | tee build/smoke/out.txt
+          echo '--- facts'
+          grep -c '^RESPONSE 1 ' build/smoke/out.txt
+          python3 - <<'PY'
+          import json,re
+          t=open('build/smoke/out.txt').read()
+          r1=re.search(r'^RESPONSE 1 (.*)$',t,re.M); r2=re.search(r'^RESPONSE 2 (.*)$',t,re.M)
+          a=json.loads(r1.group(1)); print('r1 keys',list(a))
+          home=json.loads(a['result']); print({c['type_id']:c['type_name'] for c in home['class']})
+          b=json.loads(r2.group(1)); print('missing script ->',b.get('errorCode'))
+          assert home['class'] and b.get('errorCode')=='script_error'
+          print('missing-script response:', b)
+          print('SMOKE OK (tvOS simulator slice, no network, error path exercised with its own session)')
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: smoke-tvos-python
+          path: |
+            build/smoke/out.txt
+            python-tvsim.log
+          if-no-files-found: ignore

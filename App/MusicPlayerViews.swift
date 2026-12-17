@@ -1,0 +1,1276 @@
+import AVKit
+import SwiftUI
+import TVCore
+import UniformTypeIdentifiers
+
+extension View {
+    /// The music player panel under a page, while a song is loaded.
+    func musicPlayerInset() -> some View { modifier(MusicPlayerInset()) }
+}
+
+private struct MusicPlayerInset: ViewModifier {
+    @Environment(Store.self) private var store
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    func body(content: Content) -> some View {
+        #if os(tvOS) || os(macOS)
+        // The remote could only reach a bottom panel through every result above it; Apple TV has
+        // the Now Playing card at the top of the page and the full-screen player instead. The Mac's
+        // bar floats over every page (`MusicMacBar`, in RootView).
+        content
+        #else
+        content.safeAreaInset(edge: .bottom, spacing: 0) {
+            if store.music.showsStrip(videoPlaying: store.playing != nil) {
+                #if os(iOS)
+                if sizeClass == .compact {
+                    // A phone has Music's strip: in the tab bar's accessory slot where the system has
+                    // one (it is drawn there, not here), otherwise floating just above the bar.
+                    if !MusicAccessory.used(compact: true) {
+                        MusicMiniPlayer().frame(height: 56)
+                            .glassSurface(.regular.interactive(), in: Capsule())
+                            .padding(.horizontal, Layout.gutter).padding(.bottom, 8)
+                    } else {
+                        // iOS 26's tab bar draws the strip in its accessory slot: keep the same room
+                        // free, or the page's last row sits under it.
+                        Color.clear.frame(height: 56).padding(.bottom, 8)
+                    }
+                } else {
+                    MusicNowPlaying().padding(.horizontal, Layout.gutter).padding(.bottom, 10)
+                }
+                #else
+                MusicNowPlaying().padding(.horizontal, Layout.gutter).padding(.bottom, 10)
+                #endif
+            }
+        }
+        #endif
+    }
+}
+
+/// A spinner while a channel is found, bars while sound plays.
+/// In a fixed square: the symbols differ in width, and a row would shift as they change.
+struct MusicActivityMark: View {
+    @Environment(Store.self) private var store
+    var body: some View {
+        Group {
+            if store.music.busy { ProgressView().appControlSize(.small) }
+            else if store.music.phase == .playing { Image(systemName: "waveform").foregroundStyle(Brand.accent).symbolEffect(.variableColor.iterative) }
+            else if store.music.failure != nil { Image(systemName: "exclamationmark.circle").foregroundStyle(Brand.amber) }
+            else { Image(systemName: "speaker.wave.2.fill").foregroundStyle(.secondary) }
+        }
+        .frame(width: 24, height: 24)
+    }
+}
+
+enum MusicTime {
+    static func text(_ seconds: Double) -> String {
+        guard seconds.isFinite else { return "--:--" }
+        let total = Int(max(0, seconds).rounded(.down))
+        return String(format: "%d:%02d", total / 60, total % 60)
+    }
+}
+
+/// The player panel: the song, the line being sung, progress, the format actually read, controls.
+struct MusicNowPlaying: View {
+    @Environment(Store.self) private var store
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    @State private var showsChannels = false
+    @State private var showsLyrics = false
+    @State private var showsSkip = false
+    @State private var scrubbing: Double?
+    #if os(tvOS)
+    private let art: CGFloat = 96
+    #else
+    private let art: CGFloat = 52
+    #endif
+
+    var body: some View {
+        let music = store.music
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 14) {
+                Button {
+                    #if os(macOS)
+                    showsLyrics = true
+                    #else
+                    // Apple TV's full-screen player; the Now Playing screen on iPad.
+                    music.presentsPlayer = true
+                    #endif
+                } label: {
+                    HStack(spacing: 14) {
+                        MusicArtwork(url: music.track?.artwork, size: art)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(music.track?.title ?? "").font(.headline).lineLimit(1)
+                            Text([music.track?.artistLine, music.queue.flatMap(queueLine)].compactMap { $0 }.joined(separator: " · "))
+                                .font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
+                        }
+                    }
+                    .contentShape(Rectangle())
+                }
+                #if os(tvOS)
+                .buttonStyle(.plain)
+                #else
+                .buttonStyle(.plain)
+                #endif
+                .accessibilityHint(L10n.text("Lyrics"))
+                Spacer(minLength: 8)
+                if compact { extras(music) } else { controls(music) }
+            }
+            lyricLine(music)
+            progress(music)
+            // A phone gives the title its width and the playback controls a row of their own.
+            if compact { controls(music).frame(maxWidth: .infinity) }
+            // Its own full-width line, so the format is never cut short beside the controls.
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 12) { status(music); Spacer(minLength: 0); source(music) }
+                VStack(alignment: .leading, spacing: 4) { status(music); source(music) }
+            }
+        }
+        .padding(14)
+        .contentPanel(cornerRadius: 20)
+        .frame(maxWidth: Layout.maxWidth)
+        .frame(maxWidth: .infinity)
+        .tvFocusSection()
+        .sheet(isPresented: $showsChannels) { MusicChannelsView() }
+        .sheet(isPresented: $showsLyrics) { MusicLyricsView() }
+        #if !os(tvOS)
+        .sheet(isPresented: $showsSkip) { EpisodeSkipSettingsView(session: music, book: true) }
+        #endif
+        #if DEBUG
+        // `-qaMusicLyrics 1` opens the lyrics once they load, for screenshots.
+        .onChange(of: music.lyrics) { _, lyrics in
+            if lyrics != nil, UserDefaults.standard.bool(forKey: "qaMusicLyrics") { showsLyrics = true }
+        }
+        #endif
+    }
+
+    private func queueLine(_ queue: MusicQueue) -> String? {
+        queue.tracks.count > 1 ? "\(queue.index + 1)/\(queue.tracks.count)" : nil
+    }
+
+    /// The line being sung, shown as it changes.
+    @ViewBuilder private func lyricLine(_ music: MusicPlaybackSession) -> some View {
+        if let lyrics = music.lyrics, lyrics.synced, let index = music.currentLyric, !lyrics.lines[index].text.isEmpty {
+            Button { showsLyrics = true } label: {
+                Text(lyrics.lines[index].text)
+                    .font(.subheadline.weight(.medium)).lineLimit(1)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .id(index)
+                    .transition(.opacity)
+            }
+            .buttonStyle(.plain)
+            .animation(.easeInOut(duration: 0.25), value: index)
+        }
+    }
+
+    @ViewBuilder private func status(_ music: MusicPlaybackSession) -> some View {
+        Group {
+            if let notice = music.notice, music.busy {
+                Text(notice).foregroundStyle(Brand.amber)
+            } else {
+                switch music.phase {
+                case .resolving: Text(L10n.text("Finding the best channel…")).foregroundStyle(.secondary)
+                case .failed(let message): Text(message).foregroundStyle(Brand.amber)
+                default:
+                    if let selection = music.selection {
+                        HStack(spacing: 6) {
+                            Text(selection.probe.format.codec == .unknown ? L10n.text("Quality to be confirmed") : selection.probe.format.label)
+                            if selection.degraded { Text("· " + L10n.text("Lossy quality")).foregroundStyle(Brand.amber) }
+                            if selection.probe.completeness == .unknown { Text("· " + L10n.text("Length unconfirmed")) }
+                        }
+                        .foregroundStyle(.secondary)
+                    } else {
+                        Text(L10n.text("Quality to be confirmed")).foregroundStyle(.secondary)
+                    }
+                }
+            }
+        }
+        .font(.caption.weight(.medium)).monospacedDigit().lineLimit(2)
+    }
+
+    @ViewBuilder private func source(_ music: MusicPlaybackSession) -> some View {
+        // Some services ask to be named when their audio plays.
+        if music.failure == nil, let provider = music.selection?.candidate.provider, let credit = CloudMusic.current?.channel(provider)?.credit {
+            Text(credit).font(.caption2).foregroundStyle(.tertiary).lineLimit(1)
+        }
+    }
+
+    private var compact: Bool {
+        #if os(iOS)
+        sizeClass == .compact
+        #else
+        false
+        #endif
+    }
+
+    @ViewBuilder private func controls(_ music: MusicPlaybackSession) -> some View {
+        let inQueue = (music.queue?.tracks.count ?? 0) > 1
+        HStack(spacing: 8) {
+            if inQueue {
+                Button { music.previous() } label: { Image(systemName: "backward.fill") }
+                    .controlButton().accessibilityLabel(L10n.text("Previous"))
+            }
+            #if os(tvOS)
+            if !inQueue {
+                Button { music.skip(by: -15) } label: { Image(systemName: "gobackward.15") }
+                    .controlButton().accessibilityLabel(L10n.text("Back 15 Seconds"))
+            }
+            #endif
+            if music.failure != nil {
+                Button { music.retry() } label: { Image(systemName: "arrow.clockwise").frame(width: 22) }
+                    .controlButton(prominent: true).accessibilityLabel(L10n.text("Retry"))
+            } else {
+                Button { music.toggle() } label: { Image(systemName: music.isPlaying ? "pause.fill" : "play.fill").frame(width: 22) }
+                    .controlButton(prominent: true).disabled(music.phase == .resolving)
+                    .accessibilityLabel(L10n.text(music.isPlaying ? "Pause" : "Play"))
+            }
+            if inQueue {
+                Button { music.next() } label: { Image(systemName: "forward.fill") }
+                    .controlButton().disabled(!music.canAdvance).accessibilityLabel(L10n.text("Next"))
+            }
+            #if os(tvOS)
+            if !inQueue {
+                Button { music.skip(by: 15) } label: { Image(systemName: "goforward.15") }
+                    .controlButton().accessibilityLabel(L10n.text("Forward 15 Seconds"))
+            }
+            #endif
+            if !compact {
+                Button { showsLyrics = true } label: { Image(systemName: "quote.bubble") }
+                    .controlButton().accessibilityLabel(L10n.text("Lyrics"))
+                if music.sourceStream != nil {
+                    Button { music.openInVideoPlayer() } label: { Image(systemName: "play.rectangle") }
+                        .controlButton().accessibilityLabel(L10n.text("Open in Video Player"))
+                } else {
+                    Button { showsChannels = true } label: { Image(systemName: "antenna.radiowaves.left.and.right") }
+                        .controlButton().accessibilityLabel(L10n.text("Channels"))
+                }
+                Button { music.stop() } label: { Image(systemName: "xmark") }
+                    .controlButton().accessibilityLabel(L10n.text("Stop"))
+            }
+        }
+        .labelStyle(.iconOnly)
+    }
+
+    /// On a phone: lyrics, channels and Stop behind one button beside the title.
+    private func extras(_ music: MusicPlaybackSession) -> some View {
+        Menu {
+            Button { showsLyrics = true } label: { Label(L10n.text("Lyrics"), systemImage: "quote.bubble") }
+            if music.sourceStream != nil {
+                Button { music.openInVideoPlayer() } label: { Label(L10n.text("Open in Video Player"), systemImage: "play.rectangle") }
+            } else {
+                Button { showsChannels = true } label: { Label(L10n.text("Channels"), systemImage: "antenna.radiowaves.left.and.right") }
+            }
+            #if !os(tvOS)
+            // A book's intro and outro, for all its chapters (#1486); never a song's.
+            if music.canSkip { SkipTimesMenuButton(session: music) { showsSkip = true } }
+            #endif
+            if let track = music.track { MusicDownloadMenuItems(tracks: [track]) }
+            Button(role: .destructive) { music.stop() } label: { Label(L10n.text("Stop"), systemImage: "xmark") }
+        } label: { Image(systemName: "ellipsis") }
+            .controlButton().accessibilityLabel(L10n.text("More"))
+    }
+
+    @ViewBuilder private func progress(_ music: MusicPlaybackSession) -> some View {
+        let total = max(music.duration ?? 0, 1)
+        HStack(spacing: 10) {
+            Text(MusicTime.text(scrubbing ?? music.seekingTo ?? music.position)).font(.caption).monospacedDigit().foregroundStyle(.secondary)
+            #if os(tvOS)
+            ProgressView(value: min(music.seekingTo ?? music.position, total), total: total).tint(Brand.accent)
+            #else
+            // While dragging the thumb follows the pointer; on release it stays at the target, since
+            // the session holds its position there until the seek lands.
+            Slider(value: Binding(get: { scrubbing ?? min(music.seekingTo ?? music.position, total) }, set: { scrubbing = $0 }), in: 0...total) { editing in
+                if !editing, let target = scrubbing { music.seek(to: target); scrubbing = nil }
+            }
+            .tint(Brand.accent)
+            .transaction { $0.animation = nil }
+            .disabled(!music.hasStream || music.duration == nil)
+            #endif
+            Text(music.duration.map(MusicTime.text) ?? "--:--").font(.caption).monospacedDigit().foregroundStyle(.secondary)
+        }
+    }
+}
+
+/// The song's lyrics, following playback: the line being sung is highlighted and kept in view,
+/// with its translation under it. Tapping a line plays from there.
+struct MusicLyricsView: View {
+    @Environment(Store.self) private var store
+    #if os(tvOS)
+    private let size: CGFloat = 38, translationSize: CGFloat = 26
+    #else
+    private let size: CGFloat = 22, translationSize: CGFloat = 15
+    #endif
+
+    var body: some View {
+        let music = store.music
+        MusicSheet(title: music.track?.title ?? L10n.text("Lyrics"), symbol: "quote.bubble") {
+            VStack(spacing: 0) {
+            Group {
+                if let lyrics = music.lyrics {
+                    lines(lyrics, current: music.currentLyric)
+                } else if music.lyricsLoading || music.busy {
+                    ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    EmptyResults(symbol: "quote.bubble", title: L10n.text("No Lyrics"), message: L10n.text("Neither catalog has lyrics for this song."), fills: true)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                if music.lyrics?.synced == true {
+                    Divider()
+                    MusicLyricsTiming().padding(.vertical, 10)
+                }
+            }
+        }
+    }
+
+    private func lines(_ lyrics: MusicLyrics, current: Int?) -> some View {
+        MusicLyricLines(lyrics: lyrics, current: current, size: size, translationSize: translationSize)
+    }
+}
+
+/// The lines themselves. The line being sung is kept in the middle through the scroll view's
+/// own position binding; scrolling by hand works, and the next line brings the view back.
+struct MusicLyricLines: View {
+    @Environment(Store.self) private var store
+    let lyrics: MusicLyrics
+    let current: Int?
+    let size: CGFloat
+    let translationSize: CGFloat
+    @State private var scrolled: Int?
+
+    var body: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: size * 0.8) {
+                ForEach(Array(lyrics.lines.enumerated()), id: \.offset) { index, line in
+                    let active = lyrics.synced && index == current
+                    VStack(alignment: .leading, spacing: 4) {
+                        #if os(tvOS)
+                        // As Music on Apple TV: every line bold and white, the others faded.
+                        Text(line.text.isEmpty ? "♪" : line.text)
+                            .font(.system(size: size, weight: .bold))
+                            .foregroundStyle(.white.opacity(active || !lyrics.synced ? 1 : 0.32))
+                        if let translation = line.translation {
+                            Text(translation).font(.system(size: translationSize, weight: .semibold)).foregroundStyle(.white.opacity(active ? 0.7 : 0.25))
+                        }
+                        #else
+                        Text(line.text.isEmpty ? "♪" : line.text)
+                            .font(.system(size: size, weight: active ? .bold : .semibold))
+                            .foregroundStyle(active ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary.opacity(lyrics.synced ? 0.6 : 1)))
+                        if let translation = line.translation {
+                            Text(translation).font(.system(size: translationSize)).foregroundStyle(active ? AnyShapeStyle(.secondary) : AnyShapeStyle(.tertiary))
+                        }
+                        #endif
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .scaleEffect(active ? 1.03 : 1, anchor: .leading)
+                    .animation(.easeOut(duration: 0.25), value: active)
+                    .contentShape(Rectangle())
+                    #if !os(tvOS)
+                    .onTapGesture { if lyrics.synced { store.music.seek(toLyric: line) } }
+                    #endif
+                    .id(index)
+                }
+                Text(L10n.text("Lyrics from %@", lyrics.platform.name)).font(.caption).foregroundStyle(.tertiary).padding(.top, 12)
+            }
+            .scrollTargetLayout()
+            .padding(.horizontal, Layout.gutter * 1.5).padding(.vertical, 40)
+        }
+        .scrollPosition(id: $scrolled, anchor: .center)
+        // Once the lines are laid out: set as the view appeared, the position was dropped, and
+        // reopening the player left the lyrics at the top until the next line.
+        .task { try? await Task.sleep(for: .milliseconds(60)); scrolled = current }
+        .onChange(of: current) { _, index in
+            guard let index else { return }
+            withAnimation(.smooth(duration: 0.45)) { scrolled = index }
+        }
+    }
+}
+
+/// Every channel tried for the song, what each served, and a way to switch.
+struct MusicChannelsView: View {
+    @Environment(Store.self) private var store
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        let music = store.music
+        MusicSheet(title: L10n.text("Channels"), symbol: "antenna.radiowaves.left.and.right") {
+            List {
+                Section {
+                    ForEach(Self.rows(music), id: \.candidate.id) { row in
+                        let current = row.candidate == music.selection?.candidate && music.failure == nil
+                        Button {
+                            music.choose(row.candidate); dismiss()
+                        } label: {
+                            HStack(spacing: 12) {
+                                Image(systemName: current ? "speaker.wave.2.fill" : row.symbol)
+                                    .font(.body.weight(.semibold))
+                                    .foregroundStyle(current ? Brand.accent : row.tint)
+                                    .frame(width: 26)
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(row.candidate.name).font(.body.weight(.medium))
+                                    Text(row.detail).font(.caption).foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                if current { Image(systemName: "checkmark").foregroundStyle(Brand.accent) }
+                            }
+                            .padding(.vertical, 4)
+                            .contentShape(Rectangle())
+                        }
+                        .glassRow()
+                        .disabled(current)
+                    }
+                } footer: {
+                    Text(L10n.text("The quality shown is read from the audio itself, not taken from what a channel claims."))
+                }
+            }
+        }
+    }
+
+    struct Row {
+        var candidate: MusicCandidate
+        var detail: String
+        var symbol: String
+        var tint: Color
+    }
+
+    static func rows(_ music: MusicPlaybackSession) -> [Row] {
+        var rows = music.attempts.map { attempt in
+            switch attempt.outcome {
+            case .playable(let probe):
+                var detail = probe.format.label
+                if probe.completeness == .unknown { detail += " · " + L10n.text("Length unconfirmed") }
+                return Row(candidate: attempt.candidate, detail: detail, symbol: probe.format.isLossless ? "waveform" : "waveform.badge.minus", tint: .secondary)
+            case .failed(let error):
+                return Row(candidate: attempt.candidate, detail: error.localizedDescription, symbol: "exclamationmark.triangle.fill", tint: Brand.amber)
+            case .skipped:
+                return Row(candidate: attempt.candidate, detail: L10n.text("Not tried yet"), symbol: "circle.dashed", tint: .secondary)
+            }
+        }
+        for candidate in music.selection?.untried ?? [] where !rows.contains(where: { $0.candidate == candidate }) {
+            rows.append(Row(candidate: candidate, detail: L10n.text("Not tried yet"), symbol: "circle.dashed", tint: .secondary))
+        }
+        return rows
+    }
+}
+
+/// Quality preference and the channels to use.
+struct MusicSettingsView: View {
+    @Environment(Store.self) private var store
+
+    /// The channels the recommended sources list, each with the services it plays from; none are part of the app.
+    private static var channels: [CloudMusic.Channel] { CloudMusic.current?.channels ?? [] }
+    /// The channels that stay off until the listener enters a key.
+    private static var keyed: [CloudMusic.Channel] { channels.filter { $0.keyLabel != nil } }
+    private static var qualityNote: String {
+        L10n.text("Lossless first plays the best lossy stream, marked as such, when no channel has lossless audio. Lossless only stops instead.")
+    }
+    private static var channelNotes: [String] { CloudMusic.current?.notes ?? [] }
+
+    var body: some View {
+        @Bindable var music = store.music
+        #if os(tvOS)
+        // A page like Settings' own, over the whole screen: a tvOS sheet is a small card that cut the
+        // channels off. Quality steps through its choices; Menu closes the page.
+        TVSettingsWideSubpage(title: L10n.text("Music Settings")) {
+            TVSettingsSection(footer: Self.qualityNote) {
+                TVSettingsAction(title: L10n.text("Audio Quality"), value: music.preferences.quality.name) {
+                    let choices = MusicQualityPreference.allCases
+                    music.preferences.quality = choices[((choices.firstIndex(of: music.preferences.quality) ?? 0) + 1) % choices.count]
+                }
+            }
+            if !Self.channels.isEmpty {
+                TVSettingsSection(title: L10n.text("Channels"), footer: Self.channelNotes.joined(separator: "\n\n")) {
+                    ForEach(Self.channels) { channel in
+                        TVSettingsToggle(title: channel.name, detail: channel.detail, isOn: enabled(channel.id, music: music))
+                    }
+                    ForEach(Self.keyed) { channel in
+                        TVSettingsField(title: channel.keyLabel ?? channel.name, text: key(channel.id, music: music))
+                    }
+                }
+            }
+            MusicLXSourcesSection()
+            MusicExtensionsSection()
+        }
+        #else
+        MusicSheet(title: L10n.text("Music Settings"), symbol: "slider.horizontal.3") {
+            Form {
+                Section {
+                    Picker(L10n.text("Audio Quality"), selection: $music.preferences.quality) {
+                        ForEach(MusicQualityPreference.allCases, id: \.self) { Text($0.name).tag($0) }
+                    }
+                } footer: {
+                    Text(Self.qualityNote)
+                }
+                if !Self.channels.isEmpty {
+                    Section {
+                        ForEach(Self.channels) { channel in
+                            Toggle(isOn: enabled(channel.id, music: music)) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(channel.name)
+                                    Text(channel.detail).font(.caption).foregroundStyle(.secondary)
+                                }
+                            }
+                            .settingsSwitch()
+                        }
+                        ForEach(Self.keyed) { channel in
+                            TextField(channel.keyLabel ?? channel.name, text: key(channel.id, music: music))
+                                .autocorrectionDisabled()
+                                #if os(iOS)
+                                .textInputAutocapitalization(.never)
+                                #endif
+                        }
+                    } header: {
+                        Text(L10n.text("Channels"))
+                    } footer: {
+                        VStack(alignment: .leading, spacing: 6) {
+                            ForEach(Self.channelNotes, id: \.self) { Text($0) }
+                        }
+                    }
+                }
+                MusicLXSourcesSection()
+                MusicExtensionsSection()
+            }
+            #if os(macOS)
+            .formStyle(.grouped)
+            #endif
+        }
+        #endif
+    }
+
+    private func key(_ provider: MusicProviderID, music: MusicPlaybackSession) -> Binding<String> {
+        Binding(get: { music.preferences.keys[provider.rawValue] ?? "" }, set: { music.preferences.keys[provider.rawValue] = $0 })
+    }
+
+    private func enabled(_ provider: MusicProviderID, music: MusicPlaybackSession) -> Binding<Bool> {
+        Binding(get: { !music.preferences.disabled.contains(provider) }, set: { on in
+            if on { music.preferences.disabled.remove(provider) } else { music.preferences.disabled.insert(provider) }
+        })
+    }
+}
+
+/// A sheet's frame: on the Mac a header with the sheet's symbol, title and Done, since a navigation
+/// bar in a Mac sheet is an empty strip; elsewhere a titled navigation stack.
+private struct MusicSheet<Content: View>: View {
+    let title: String
+    let symbol: String
+    @ViewBuilder var content: Content
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        #if os(macOS)
+        VStack(spacing: 0) {
+            HStack(spacing: 12) {
+                IconTile(symbol: symbol, tint: Brand.accent, size: 32)
+                Text(title).font(.title3.weight(.semibold)).lineLimit(1)
+                Spacer()
+                Button(L10n.text("Done")) { dismiss() }.keyboardShortcut(.defaultAction)
+            }
+            .padding(.horizontal, 20).padding(.vertical, 14)
+            Divider()
+            content
+        }
+        .frame(minWidth: 480, minHeight: 420)
+        #else
+        NavigationStack {
+            content
+                .navigationTitle(title)
+                #if os(iOS)
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar { ToolbarItem(placement: .confirmationAction) { Button(L10n.text("Done")) { dismiss() } } }
+                #endif
+        }
+        #endif
+    }
+}
+
+/// Moves the lyrics earlier or later against the audio, in half seconds, remembered per song.
+struct MusicLyricsTiming: View {
+    @Environment(Store.self) private var store
+    var body: some View {
+        let music = store.music
+        HStack(spacing: 12) {
+            Button { music.adjustLyrics(by: -0.5) } label: { Label(L10n.text("Lyrics Later"), systemImage: "minus") }
+                .controlButton()
+            Text(music.lyricsOffset == 0 ? L10n.text("Lyrics in sync") : String(format: "%+.1f s", music.lyricsOffset))
+                .font(.callout.weight(.medium)).monospacedDigit().foregroundStyle(.secondary)
+                .frame(minWidth: 110)
+            Button { music.adjustLyrics(by: 0.5) } label: { Label(L10n.text("Lyrics Earlier"), systemImage: "plus") }
+                .controlButton()
+            if music.lyricsOffset != 0 {
+                Button(L10n.text("Reset")) { music.resetLyricsOffset() }.controlButton()
+            }
+        }
+        .labelStyle(.titleAndIcon)
+        .frame(maxWidth: .infinity)
+    }
+}
+
+#if !os(tvOS)
+/// A thin bar that thickens while dragged, with elapsed and remaining time under it, as in Music.
+/// The position follows the finger and holds at the target until the seek lands.
+struct MusicScrubber: View {
+    @Environment(Store.self) private var store
+    @State private var dragging: Double?
+
+    var body: some View {
+        let music = store.music
+        let total = music.duration ?? 0
+        let position = dragging.map { $0 * total } ?? min(music.seekingTo ?? music.position, total)
+        let fraction = total > 0 ? min(1, max(0, position / total)) : 0
+        VStack(spacing: 6) {
+            GeometryReader { proxy in
+                ZStack(alignment: .leading) {
+                    Capsule().fill(.white.opacity(0.22))
+                    Capsule().fill(.white.opacity(dragging == nil ? 0.78 : 1)).frame(width: max(0, proxy.size.width * fraction))
+                }
+                .frame(height: dragging == nil ? 7 : 12)
+                .frame(maxHeight: .infinity)
+                .contentShape(.rect)
+                .gesture(DragGesture(minimumDistance: 0)
+                    .onChanged { value in if total > 0 { dragging = min(1, max(0, value.location.x / proxy.size.width)) } }
+                    .onEnded { _ in
+                        if let dragging { music.seek(to: dragging * total) }
+                        dragging = nil
+                    })
+                .animation(.easeOut(duration: 0.15), value: dragging == nil)
+            }
+            .frame(height: 22)
+            HStack {
+                Text(MusicTime.text(position))
+                Spacer()
+                Text(total > 0 ? "-" + MusicTime.text(total - position) : "--:--")
+            }
+            .font(.caption2.weight(.semibold)).monospacedDigit().foregroundStyle(.secondary)
+        }
+        .disabled(!music.hasStream || total == 0)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(L10n.text("Playback Position"))
+        .accessibilityValue(MusicTime.text(position) + " / " + MusicTime.text(total))
+        .accessibilityAdjustableAction { direction in
+            music.skip(by: direction == .increment ? 10 : -10)
+        }
+    }
+}
+#endif
+
+/// The LX Music custom sources in Music Settings: add one by address (or from a file on iPhone, iPad and
+/// Mac), turn each on or off, remove it. Adding runs the script once to read which catalogs it covers.
+@MainActor @Observable final class MusicLXSourcesModel {
+    private(set) var sources: [LXSource] = LXSourceLibrary.shared.sources
+    private(set) var busy = false
+    var message: String?
+    var failed = false
+
+    static var note: String {
+        L10n.text("Scripts made for LX Music's custom sources. They are asked for a song's audio after the channels above, for QQ Music, NetEase Cloud Music, Kuwo and Migu songs. Some are built in; add others only if you trust them.")
+    }
+
+    func add(address text: String) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        guard let url = URL(string: trimmed), url.host() != nil, ["http", "https"].contains(url.scheme?.lowercased() ?? "") else {
+            report(TVError.invalidURL); return
+        }
+        run { try await LXSourceLibrary.shared.add(script: LXSourceLibrary.download(url), origin: url) }
+    }
+
+    func add(file: URL) {
+        run {
+            let scoped = file.startAccessingSecurityScopedResource()
+            defer { if scoped { file.stopAccessingSecurityScopedResource() } }
+            let data = try ImportedFiles.read(file)
+            guard let script = String(data: data, encoding: .utf8) else { throw TVError.unsupported(L10n.text("This file is not an LX Music source.")) }
+            return try await LXSourceLibrary.shared.add(script: script, origin: nil)
+        }
+    }
+
+    func enabled(_ source: LXSource) -> Binding<Bool> {
+        Binding(get: { self.sources.first { $0.id == source.id }?.enabled ?? false }, set: { on in
+            LXSourceLibrary.shared.setEnabled(source.id, on)
+            self.sources = LXSourceLibrary.shared.sources
+        })
+    }
+
+    func remove(_ source: LXSource) {
+        LXSourceLibrary.shared.remove(source.id)
+        sources = LXSourceLibrary.shared.sources
+        message = nil
+    }
+
+    /// Sources are asked in the list's order; this one first from the next song on (#1537).
+    func moveToTop(_ source: LXSource) {
+        LXSourceLibrary.shared.moveToTop(source.id)
+        withAnimation(.smooth) { sources = LXSourceLibrary.shared.sources }
+    }
+
+    func moveToBottom(_ source: LXSource) {
+        LXSourceLibrary.shared.moveToBottom(source.id)
+        withAnimation(.smooth) { sources = LXSourceLibrary.shared.sources }
+    }
+
+    /// The list's order is the playback priority: drag a source to where it should be asked.
+    func move(fromOffsets: IndexSet, toOffset: Int) {
+        LXSourceLibrary.shared.move(fromOffsets: fromOffsets, toOffset: toOffset)
+        withAnimation(.smooth) { sources = LXSourceLibrary.shared.sources }
+    }
+
+    /// One step up or down, where a remote has no drag: Apple TV's settings rows.
+    func move(_ source: LXSource, by offset: Int) {
+        LXSourceLibrary.shared.move(source.id, by: offset)
+        withAnimation(.smooth) { sources = LXSourceLibrary.shared.sources }
+    }
+
+    /// Fetches the script again from its address (through the mirrors when GitHub is out of reach), keeping its place and switch.
+    func refresh(_ source: LXSource) {
+        guard !busy, source.origin != nil else { return }
+        busy = true; message = nil; failed = false
+        Task {
+            do {
+                let changed = try await LXSourceLibrary.shared.refresh(source.id)
+                sources = LXSourceLibrary.shared.sources
+                message = changed ? L10n.text("Refreshed “%@”.", source.info.name) : L10n.text("“%@” is already the latest.", source.info.name)
+            } catch { report(error) }
+            busy = false
+        }
+    }
+
+    func isFirst(_ source: LXSource) -> Bool { sources.first?.id == source.id }
+    func isLast(_ source: LXSource) -> Bool { sources.last?.id == source.id }
+
+    static func detail(_ source: LXSource) -> String {
+        ([source.info.version] + [source.platforms.map(\.name).joined(separator: ", ")]).filter { !$0.isEmpty }.joined(separator: " · ")
+    }
+
+    private func run(_ work: @escaping @MainActor () async throws -> LXSource) {
+        guard !busy else { return }
+        busy = true; message = nil; failed = false
+        Task {
+            do {
+                let added = Set(sources.map(\.id))
+                let source = try await work()
+                sources = LXSourceLibrary.shared.sources
+                message = added.contains(source.id) ? L10n.text("“%@” is already added.", source.info.name) : L10n.text("Added “%@”.", source.info.name)
+            } catch { report(error) }
+            busy = false
+        }
+    }
+
+    private func report(_ error: Error) {
+        failed = true
+        message = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+    }
+}
+
+#if os(tvOS)
+struct MusicLXSourcesSection: View {
+    @State private var model = MusicLXSourcesModel()
+    @State private var address = ""
+    /// The list starts folded, behind an arrow after the title; the choice is kept (T421).
+    @AppStorage("music.lxSourcesFolded") private var folded = true
+    var body: some View {
+        TVSettingsSection(title: L10n.text("LX Music Sources"),
+                          footer: folded ? nil : [model.message, MusicLXSourcesModel.note].compactMap { $0 }.joined(separator: "\n\n"),
+                          folded: $folded) {
+            if !folded {
+                ForEach(model.sources) { source in
+                    TVLXSourceRow(model: model, source: source)
+                }
+                // Apple TV has no files to pick: sources come from an address.
+                TVSettingsField(title: L10n.text("Add from Address"), text: $address)
+                    .disabled(model.busy)
+                    .onChange(of: address) { _, text in
+                        guard !text.isEmpty else { return }
+                        model.add(address: text)
+                        address = ""
+                    }
+            }
+        }
+    }
+}
+
+/// One source on Apple TV: the name first, then, to the right, the switch, refresh, delete, top and bottom as icon buttons.
+private struct TVLXSourceRow: View {
+    let model: MusicLXSourcesModel
+    let source: LXSource
+    @State private var confirmingRemove = false
+    private var isOn: Bool { model.enabled(source).wrappedValue }
+    var body: some View {
+        HStack(spacing: 14) {
+            Button {} label: {
+                TVSettingsRowLabel(title: source.info.name, detail: MusicLXSourcesModel.detail(source))
+            }
+            .glassRow()
+            .accessibilityValue(L10n.text(isOn ? "On" : "Off"))
+            // The system capsule switch, as on any Apple TV settings page: its own text, alignment and focus (T501).
+            // Green while on, white while off: tinting it one colour paints the capsule in both states (T606).
+            Toggle(isOn: model.enabled(source)) { Text(source.info.name) }
+                .labelsHidden()
+                .tint(isOn ? Color.green : Color.white)
+                .fixedSize()
+                .padding(.horizontal, 6)
+                .accessibilityLabel(source.info.name).accessibilityValue(L10n.text(isOn ? "On" : "Off"))
+            icon("arrow.triangle.2.circlepath", label: L10n.text("Refresh “%@”", source.info.name), spinning: model.busy) { model.refresh(source) }
+                .disabled(source.origin == nil || model.busy)
+            icon("trash", label: L10n.text("Remove “%@”", source.info.name), tint: Brand.rose) { confirmingRemove = true }
+            icon("arrow.up.to.line", label: L10n.text("Move “%@” to Top", source.info.name)) { model.moveToTop(source) }
+                .disabled(model.isFirst(source))
+            icon("arrow.down.to.line", label: L10n.text("Move to Bottom")) { model.moveToBottom(source) }
+                .disabled(model.isLast(source))
+        }
+        .confirmationDialog(L10n.text("Remove “%@”", source.info.name), isPresented: $confirmingRemove, titleVisibility: .visible) {
+            Button(L10n.text("Remove"), role: .destructive) { model.remove(source) }
+            Button(L10n.text("Cancel"), role: .cancel) {}
+        }
+    }
+
+    private func icon(_ symbol: String, label: String, tint: Color = .primary, spinning: Bool = false, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol).font(.system(size: 30, weight: .semibold)).foregroundStyle(tint)
+                .symbolEffect(.pulse, isActive: spinning)
+                .frame(width: 58, height: 58)
+                .padding(.horizontal, 6).padding(.vertical, 8)
+        }
+        .glassRow()
+        .accessibilityLabel(label)
+    }
+}
+#else
+struct MusicLXSourcesSection: View {
+    @State private var model = MusicLXSourcesModel()
+    @State private var address = ""
+    @State private var importing = false
+    @State private var removing: LXSource?
+    var body: some View {
+        Section {
+            ForEach(model.sources) { source in
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(source.info.name)
+                            Text(MusicLXSourcesModel.detail(source)).font(.caption).foregroundStyle(.secondary)
+                        }
+                        Spacer(minLength: 8)
+                        Toggle("", isOn: model.enabled(source)).labelsHidden().tint(.green)
+                            .accessibilityLabel(source.info.name)
+                    }
+                    HStack(spacing: 26) {
+                        Button { model.refresh(source) } label: { Image(systemName: "arrow.triangle.2.circlepath") }
+                            .disabled(source.origin == nil || model.busy)
+                            .accessibilityLabel(L10n.text("Refresh"))
+                        Button(role: .destructive) { removing = source } label: { Image(systemName: "trash") }
+                            .accessibilityLabel(L10n.text("Remove “%@”", source.info.name))
+                        Button { model.moveToTop(source) } label: { Image(systemName: "arrow.up.to.line") }
+                            .disabled(model.isFirst(source))
+                            .accessibilityLabel(L10n.text("Move to Top"))
+                        Button { model.moveToBottom(source) } label: { Image(systemName: "arrow.down.to.line") }
+                            .disabled(model.isLast(source))
+                            .accessibilityLabel(L10n.text("Move to Bottom"))
+                    }
+                    .buttonStyle(.borderless).font(.system(size: 19))
+                }
+                .padding(.vertical, 4)
+                .contextMenu {
+                    if !model.isFirst(source) {
+                        Button { model.moveToTop(source) } label: { Label(L10n.text("Move to Top"), systemImage: "pin") }
+                    }
+                    if source.origin != nil {
+                        Button { model.refresh(source) } label: { Label(L10n.text("Refresh"), systemImage: "arrow.clockwise") }
+                            .disabled(model.busy)
+                    }
+                    if !model.isLast(source) {
+                        Button { model.moveToBottom(source) } label: { Label(L10n.text("Move to Bottom"), systemImage: "arrow.down.to.line") }
+                    }
+                    Button(role: .destructive) { removing = source } label: { Label(L10n.text("Remove"), systemImage: "trash") }
+                }
+                .accessibilityAction(named: L10n.text("Remove “%@”", source.info.name)) { model.remove(source) }
+                .accessibilityAction(named: L10n.text("Move to Top")) { model.moveToTop(source) }
+                .accessibilityAction(named: L10n.text("Refresh")) { model.refresh(source) }
+            }
+            #if os(iOS)
+            .onMove { model.move(fromOffsets: $0, toOffset: $1) }
+            #endif
+            HStack {
+                TextField(L10n.text("Source address"), text: $address)
+                    .autocorrectionDisabled()
+                    #if os(iOS)
+                    .textInputAutocapitalization(.never).keyboardType(.URL)
+                    #endif
+                    .onSubmit(add)
+                if model.busy { ProgressView().appControlSize(.small) }
+                else { Button(L10n.text("Add"), action: add).disabled(address.trimmingCharacters(in: .whitespaces).isEmpty) }
+            }
+            Button(L10n.text("Add from File…")) { importing = true }.disabled(model.busy)
+            if let message = model.message {
+                Text(message).font(.caption).foregroundStyle(model.failed ? Brand.amber : Color.secondary)
+            }
+        } header: {
+            Text(L10n.text("LX Music Sources"))
+        } footer: {
+            VStack(alignment: .leading, spacing: 6) {
+                Text(MusicLXSourcesModel.note)
+                if model.sources.count > 1 {
+                    #if os(macOS)
+                    Text(L10n.text("They are asked from the top down. Control-click one to move it to the top."))
+                    #else
+                    Text(L10n.text("They are asked from the top down. Drag one to change the order."))
+                    #endif
+                }
+            }
+        }
+        .fileImporter(isPresented: $importing, allowedContentTypes: [.javaScript, .plainText, .data]) { result in
+            if case .success(let file) = result { model.add(file: file) }
+        }
+        .confirmationDialog(removing.map { L10n.text("Remove “%@”", $0.info.name) } ?? "", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }), titleVisibility: .visible) {
+            Button(L10n.text("Remove"), role: .destructive) { if let source = removing { model.remove(source) }; removing = nil }
+            Button(L10n.text("Cancel"), role: .cancel) { removing = nil }
+        }
+        #if os(iOS)
+        // Drag to reorder needs edit mode; the section is always in it, so the handles stay visible.
+        .environment(\.editMode, .constant(.active))
+        #endif
+    }
+
+    private func add() {
+        model.add(address: address)
+        address = ""
+    }
+}
+#endif
+
+/// The music extensions in Music Settings (Listenify-format scripts such as allfm.js): add one by address (or
+/// from a file on iPhone, iPad and Mac), turn each on or off, remove it. Their lists show on the Music page,
+/// which reloads their shelves after a change; their songs show in Music search.
+@MainActor @Observable final class MusicExtensionsModel {
+    private(set) var items: [MusicExtension] = MusicExtensionLibrary.shared.extensions
+    private(set) var busy = false
+    var message: String?
+    var failed = false
+    /// Called after a change, to refresh the Music page's shelves.
+    var changed: () -> Void = {}
+
+    static var note: String {
+        L10n.text("Scripts in the Listenify music extension format. Their charts and playlists show on the Music page and their songs in Music search; songs play from what the extension gives, or through your LX Music sources when it asks for one. Yingxia includes none: add only extensions you trust.")
+    }
+
+    func add(address text: String) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        guard let url = URL(string: trimmed), url.host() != nil, ["http", "https"].contains(url.scheme?.lowercased() ?? "") else {
+            report(TVError.invalidURL); return
+        }
+        run { try await MusicExtensionLibrary.shared.add(script: MusicExtensionLibrary.download(url), origin: url) }
+    }
+
+    func add(script: String) {
+        run { try await MusicExtensionLibrary.shared.add(script: script, origin: nil) }
+    }
+
+    func add(file: URL) {
+        run {
+            let scoped = file.startAccessingSecurityScopedResource()
+            defer { if scoped { file.stopAccessingSecurityScopedResource() } }
+            let data = try ImportedFiles.read(file)
+            guard let script = String(data: data, encoding: .utf8) else { throw TVError.unsupported(L10n.text("This file is not a music extension.")) }
+            return try await MusicExtensionLibrary.shared.add(script: script, origin: nil)
+        }
+    }
+
+    func enabled(_ item: MusicExtension) -> Binding<Bool> {
+        Binding(get: { self.items.first { $0.id == item.id }?.enabled ?? false }, set: { on in
+            MusicExtensionLibrary.shared.setEnabled(item.id, on)
+            self.items = MusicExtensionLibrary.shared.extensions
+            self.changed()
+        })
+    }
+
+    func remove(_ item: MusicExtension) {
+        MusicExtensionLibrary.shared.remove(item.id)
+        items = MusicExtensionLibrary.shared.extensions
+        message = nil
+        changed()
+    }
+
+    static func detail(_ item: MusicExtension) -> String {
+        [item.version, item.summary].filter { !$0.isEmpty }.joined(separator: " · ")
+    }
+
+    private func run(_ work: @escaping @MainActor () async throws -> MusicExtension) {
+        guard !busy else { return }
+        busy = true; message = nil; failed = false
+        Task {
+            do {
+                let added = Set(items.map(\.id))
+                let item = try await work()
+                items = MusicExtensionLibrary.shared.extensions
+                message = added.contains(item.id) ? L10n.text("“%@” is already added.", item.name) : L10n.text("Added “%@”.", item.name)
+                changed()
+            } catch { report(error) }
+            busy = false
+        }
+    }
+
+    private func report(_ error: Error) {
+        failed = true
+        message = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+    }
+}
+
+#if os(tvOS)
+struct MusicExtensionsSection: View {
+    @Environment(Store.self) private var store
+    @State private var model = MusicExtensionsModel()
+    @State private var address = ""
+    @AppStorage(MusicImmersive.key) private var immersive = false
+    @AppStorage(MusicMergeSections.key) private var mergesSimilar = false
+    var body: some View {
+        TVSettingsSection(title: L10n.text("Music Extensions"), footer: [model.message, MusicExtensionsModel.note].compactMap { $0 }.joined(separator: "\n\n")) {
+            TVSettingsToggle(title: L10n.text("Immersive Display"), detail: L10n.text("Immersive Display Detail"), isOn: $immersive)
+            // No detail here: a long note pushed the on/off status off the row's trailing edge (T606).
+            TVSettingsToggle(title: L10n.text("Merge Similar Sections"), isOn: $mergesSimilar)
+            ForEach(model.items) { item in
+                TVSettingsToggle(title: item.name, detail: MusicExtensionsModel.detail(item), isOn: model.enabled(item))
+                TVSettingsAction(title: L10n.text("Remove “%@”", item.name), destructive: true) { model.remove(item) }
+            }
+            // Apple TV has no files to pick: extensions come from an address.
+            TVSettingsField(title: L10n.text("Add from Address"), text: $address)
+                .disabled(model.busy)
+                .onChange(of: address) { _, text in
+                    guard !text.isEmpty else { return }
+                    model.add(address: text)
+                    address = ""
+                }
+        }
+        .onAppear { model.changed = { [store] in Task { await store.musicBrowse.reload(.ext) } } }
+    }
+}
+#else
+struct MusicExtensionsSection: View {
+    @Environment(Store.self) private var store
+    @State private var model = MusicExtensionsModel()
+    @State private var address = ""
+    @State private var importing = false
+    @AppStorage(MusicImmersive.key) private var immersive = false
+    @AppStorage(MusicMergeSections.key) private var mergesSimilar = false
+    var body: some View {
+        Section {
+            Toggle(isOn: $immersive) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(L10n.text("Immersive Display"))
+                    Text(L10n.text("Immersive Display Detail")).font(.caption).foregroundStyle(.secondary).lineLimit(3)
+                }
+            }
+            .settingsSwitch()
+            Toggle(isOn: $mergesSimilar) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(L10n.text("Merge Similar Sections"))
+                    Text(L10n.text("Merge Similar Sections Detail")).font(.caption).foregroundStyle(.secondary).lineLimit(3)
+                }
+            }
+            .settingsSwitch()
+            ForEach(model.items) { item in
+                // The trash inside the switch's label, as for LX Music sources, so the switches line up.
+                Toggle(isOn: model.enabled(item)) {
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(item.name)
+                            let detail = MusicExtensionsModel.detail(item)
+                            if !detail.isEmpty { Text(detail).font(.caption).foregroundStyle(.secondary).lineLimit(2) }
+                        }
+                        Spacer(minLength: 8)
+                        Button(role: .destructive) { model.remove(item) } label: { Image(systemName: "trash") }
+                            .buttonStyle(.borderless)
+                            .accessibilityLabel(L10n.text("Remove “%@”", item.name))
+                    }
+                }
+                .settingsSwitch()
+                .accessibilityAction(named: L10n.text("Remove “%@”", item.name)) { model.remove(item) }
+            }
+            HStack {
+                TextField(L10n.text("Extension address"), text: $address)
+                    .autocorrectionDisabled()
+                    #if os(iOS)
+                    .textInputAutocapitalization(.never).keyboardType(.URL)
+                    #endif
+                    .onSubmit(add)
+                if model.busy { ProgressView().appControlSize(.small) }
+                else { Button(L10n.text("Add"), action: add).disabled(address.trimmingCharacters(in: .whitespaces).isEmpty) }
+            }
+            Button(L10n.text("Add from File…")) { importing = true }.disabled(model.busy)
+            if let message = model.message {
+                Text(message).font(.caption).foregroundStyle(model.failed ? Brand.amber : Color.secondary)
+            }
+        } header: {
+            Text(L10n.text("Music Extensions"))
+        } footer: {
+            Text(MusicExtensionsModel.note)
+        }
+        .fileImporter(isPresented: $importing, allowedContentTypes: [.javaScript, .plainText, .data]) { result in
+            if case .success(let file) = result { model.add(file: file) }
+        }
+        .onAppear { model.changed = { [store] in Task { await store.musicBrowse.reload(.ext) } } }
+    }
+
+    private func add() {
+        model.add(address: address)
+        address = ""
+    }
+}
+#endif
+
+
+// MARK: - Music video (#T504)
+
+/// A music video ready to play over Now Playing, carrying the way to the song's next platform when this address
+/// will not play (#T587).
+struct MusicMVPlayback: Identifiable {
+    let id = UUID()
+    let url: URL
+    let headers: [String: String]
+    /// The next platform's video readied for play, or nil when the song has no more candidates.
+    let advance: @MainActor () async -> MusicMVPlayback?
+
+    /// Resolves the song's video and pauses the music for it; nil when no address could be had.
+    @MainActor static func start(_ music: MusicPlaybackSession) async -> MusicMVPlayback? {
+        guard let candidate = music.mv, let playback = await make(music, candidate: candidate, tried: []) else { return nil }
+        music.willPlayMV()
+        return playback
+    }
+
+    @MainActor private static func make(_ music: MusicPlaybackSession, candidate: MusicMVSource, tried: [MusicMVSource]) async -> MusicMVPlayback? {
+        guard let stream = await music.mvStream(for: candidate) else { return await next(music, tried: tried + [candidate]) }
+        return MusicMVPlayback(url: stream.url, headers: stream.headers, advance: { await next(music, tried: tried + [candidate]) })
+    }
+
+    @MainActor private static func next(_ music: MusicPlaybackSession, tried: [MusicMVSource]) async -> MusicMVPlayback? {
+        guard let track = music.track else { return nil }
+        var tried = tried
+        while let candidate = await MusicMVResolver().resolve(track, excluding: tried) {
+            tried.append(candidate)
+            if let stream = await music.mvStream(for: candidate) {
+                return MusicMVPlayback(url: stream.url, headers: stream.headers, advance: { await next(music, tried: tried) })
+            }
+        }
+        return nil
+    }
+}
+
+/// The video full screen. Leaving it, by the close button or the remote's Menu button, puts the music back.
+/// A video that will not play moves to the song's next platform; when none play, a message replaces the black
+/// screen (#T587).
+struct MusicMVCover: View {
+    @Environment(Store.self) private var store
+    @Environment(\.dismiss) private var dismiss
+    @State private var playback: MusicMVPlayback
+    @State private var exhausted = false
+
+    init(playback: MusicMVPlayback) { _playback = State(initialValue: playback) }
+
+    var body: some View {
+        Group {
+            if exhausted {
+                Text(L10n.text("No playable music video was found for this song."))
+                    .foregroundStyle(.white).multilineTextAlignment(.center).padding(40)
+            } else {
+                MusicMVPlayerController(playback: playback, onFailure: advance)
+                    .id(playback.id)
+            }
+        }
+        .ignoresSafeArea()
+        .background(Color.black.ignoresSafeArea())
+        // No custom close button on iOS (T609): the system player controls bring their own, and the two
+        // stacked on top of each other.
+        .onDisappear { store.music.didEndMV() }
+    }
+
+    private func advance() {
+        Task { @MainActor in
+            if let next = await playback.advance() { playback = next } else { exhausted = true }
+        }
+    }
+}
+
+private struct MusicMVPlayerController: UIViewControllerRepresentable {
+    let playback: MusicMVPlayback
+    let onFailure: @MainActor () -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(onFailure: onFailure) }
+
+    func makeUIViewController(context: Context) -> AVPlayerViewController {
+        let options: [String: Any]? = playback.headers.isEmpty ? nil : ["AVURLAssetHTTPHeaderFieldsKey": playback.headers]
+        let item = AVPlayerItem(asset: AVURLAsset(url: playback.url, options: options))
+        let player = AVPlayer(playerItem: item)
+        context.coordinator.watch(item: item)
+        #if os(tvOS)
+        // The video player's own controller (T607): without it AVKit laid the transport bar into the TV's overscan
+        // margin, where the progress bar took no focus, and as a child controller it swallowed the Back press, so
+        // Back neither hid the controls nor left. Back now hides the bar first; the next Back puts the music back.
+        let controller = TitleSafePlayerController()
+        controller.backHidesBar = true
+        controller.delegate = context.coordinator
+        controller.barVisible = { [weak coordinator = context.coordinator] in coordinator?.barVisible ?? true }
+        controller.barForcedHidden = { [weak coordinator = context.coordinator] in coordinator?.barVisible = false }
+        #else
+        let controller = AVPlayerViewController()
+        #endif
+        controller.player = player
+        player.play()
+        return controller
+    }
+
+    func updateUIViewController(_ controller: AVPlayerViewController, context: Context) {}
+
+    static func dismantleUIViewController(_ controller: AVPlayerViewController, coordinator: Coordinator) {
+        MainActor.assumeIsolated { coordinator.stop() }
+        controller.player?.pause()
+        controller.player = nil
+    }
+
+    /// Reports a video that will not play, once: a failed item, a failed end, or twelve seconds without playback.
+    @MainActor final class Coordinator: NSObject, @preconcurrency AVPlayerViewControllerDelegate {
+        let onFailure: @MainActor () -> Void
+        /// Whether AVKit's transport bar is on screen (tvOS): the bar shows when the video starts, and Back hides
+        /// it first. Only the next Back leaves the MV (T607).
+        var barVisible = true
+        private var observation: NSKeyValueObservation?
+        private var timeout: DispatchWorkItem?
+        private var item: AVPlayerItem?
+        private var fired = false
+
+        init(onFailure: @escaping @MainActor () -> Void) { self.onFailure = onFailure; super.init() }
+
+        #if os(tvOS)
+        func playerViewController(_ controller: AVPlayerViewController, willTransitionToVisibilityOfTransportBar visible: Bool,
+                                  with coordinator: AVPlayerViewControllerAnimationCoordinator) { barVisible = visible }
+        #endif
+
+        func watch(item: AVPlayerItem) {
+            self.item = item
+            observation = item.observe(\.status, options: [.new]) { [weak self] item, _ in
+                guard item.status == .failed else { return }
+                Task { @MainActor in self?.fire() }
+            }
+            NotificationCenter.default.addObserver(self, selector: #selector(failedToEnd), name: .AVPlayerItemFailedToPlayToEndTime, object: item)
+            let timeout = DispatchWorkItem { [weak self] in
+                Task { @MainActor in
+                    guard let self, let item = self.item, item.status != .readyToPlay else { return }
+                    self.fire()
+                }
+            }
+            self.timeout = timeout
+            DispatchQueue.main.asyncAfter(deadline: .now() + 12, execute: timeout)
+        }
+
+        @objc private func failedToEnd() { fire() }
+
+        private func fire() {
+            guard !fired else { return }
+            fired = true
+            onFailure()
+        }
+
+        func stop() {
+            timeout?.cancel()
+            observation?.invalidate()
+            NotificationCenter.default.removeObserver(self)
+        }
+
+        deinit { NotificationCenter.default.removeObserver(self) }
+    }
+}
