@@ -2139,8 +2139,6 @@ private struct DesktopPlaybackView: View {
     @State private var importsSubtitleFile = false
     @State private var asksSubtitleAddress = false
     @State private var searchesSubtitles = false
-    /// The TV sign-in that plays this Quark or UC file's original instead of the drive's compressed copy.
-    @State private var tvSignIn: CloudDriveQRLogin.Drive?
 
     private var showsChrome: Bool { idle.visible || session.error != nil }
     private var waitContent: PlaybackWaitContent? { .make(session, channel: channel, store: store, linesHint: true) }
@@ -2152,7 +2150,7 @@ private struct DesktopPlaybackView: View {
                 let bare = session.isLive || !session.hasTimeline
                 // A new player view whenever the controls come or go (see DesktopNativePlayer).
                 DesktopNativePlayer(player: session.player, fillsFrame: fillsFrame, live: bare, waiting: waitContent,
-                                    subtitles: session.subtitles)
+                                    subtitles: session.subtitles, allowsPictureInPicture: !session.dolbyVisionFELActive)
                     .id(bare)
                 // The SDR to HDR picture covers AVKit's own, under the overlays (T270c).
                 EnhancedVideoSurface(enhancer: session.enhancer, fills: fillsFrame)
@@ -2222,7 +2220,6 @@ private struct DesktopPlaybackView: View {
         .playerEpisodesSheet(isPresented: $showsEpisodes, channel: channel)
         .playerChannelsSheet(isPresented: $showsChannels, channel: channel, session: session)
         .sheet(isPresented: $showsSkip) { EpisodeSkipSettingsView(session: session).environment(store) }
-        .driveTVSignIn($tvSignIn) {}
         .onDisappear { idle.detach(); tvBrowser.stop(); CastController.shared.detach() }
         .subtitleImport(files: $importsSubtitleFile, address: $asksSubtitleAddress, search: $searchesSubtitles, subtitles: session.externalSubtitles)
         // A subtitle file dropped on the video shows on it (#576).
@@ -2313,7 +2310,7 @@ private struct DesktopPlaybackView: View {
     private var optionsMenu: some View {
         DesktopOptionsMenu(channel: channel, session: session, window: window, frames: frames, fillsFrame: $fillsFrame, floats: $floats,
                            showsSkip: $showsSkip,
-                           importsSubtitleFile: $importsSubtitleFile, asksSubtitleAddress: $asksSubtitleAddress, searchesSubtitles: $searchesSubtitles, tvSignIn: $tvSignIn)
+                           importsSubtitleFile: $importsSubtitleFile, asksSubtitleAddress: $asksSubtitleAddress, searchesSubtitles: $searchesSubtitles)
             .equatable()
     }
 
@@ -2339,7 +2336,6 @@ private struct DesktopOptionsMenu: View, Equatable {
     @Binding var importsSubtitleFile: Bool
     @Binding var asksSubtitleAddress: Bool
     @Binding var searchesSubtitles: Bool
-    @Binding var tvSignIn: CloudDriveQRLogin.Drive?
     @AppStorage(PlaybackInfo.key) private var showsPlaybackInfo = true
 
     /// The bindings and settings reach the menu by themselves; only these decide what it is built from.
@@ -2359,12 +2355,6 @@ private struct DesktopOptionsMenu: View, Equatable {
             Toggle(L10n.text("Show Video Info"), isOn: $showsPlaybackInfo)
             if session.qualities.count > 1 {
                 Menu(L10n.text("Quality")) { QualityPicker(session: session) }
-            }
-            // A Quark or UC file playing as the drive's compressed copy: its TV sign-in plays the original.
-            if session.playsDriveCopy, let drive = DriveTVSignIn.offered(for: channel) {
-                Section(L10n.text("Playing a compressed copy")) {
-                    Button { tvSignIn = drive } label: { Label(L10n.text("Play Original Quality…"), systemImage: "tv") }
-                }
             }
             // SDR to HDR (T270c).
             if VideoEnhancement.canConvertHDR { PlayerHDRMenu() }
@@ -2421,6 +2411,8 @@ private struct DesktopNativePlayer: NSViewRepresentable {
     var live = false
     var waiting: PlaybackWaitContent? = nil
     var subtitles: SubtitleCues? = nil
+    /// Off while a picture composed from both FEL layers plays: it is made on this device, for this display.
+    var allowsPictureInPicture = true
     @MainActor final class Coordinator: NSObject, @preconcurrency AVPlayerViewPictureInPictureDelegate {
         var host: PassthroughHostingView<AnyView>?
         var subtitles: SubtitleCues?
@@ -2451,7 +2443,7 @@ private struct DesktopNativePlayer: NSViewRepresentable {
         // the subtitles drawn over it, the controls above it or the arrow keys' 10 s seek (#750). The
         // window's full screen (the bar's button, F, the green button) keeps them all.
         view.showsFullScreenToggleButton = false
-        view.allowsPictureInPicturePlayback = true
+        view.allowsPictureInPicturePlayback = allowsPictureInPicture
         context.coordinator.subtitles = subtitles
         view.pictureInPictureDelegate = context.coordinator
         view.showsSharingServiceButton = false
@@ -2468,6 +2460,7 @@ private struct DesktopNativePlayer: NSViewRepresentable {
     }
     func updateNSView(_ view: AVPlayerView, context: Context) {
         view.player = player
+        view.allowsPictureInPicturePlayback = allowsPictureInPicture
         view.videoGravity = fillsFrame ? .resizeAspectFill : .resizeAspect
         context.coordinator.host?.rootView = overlay
     }
@@ -2927,9 +2920,7 @@ struct TVPlayerTitleRow: View {
         next.dolbyVisionProfile = picture?.dolbyVisionProfile
         if let asset = item.asset as? AVURLAsset {
             next.droppedDolbyVisionProfile = Remux.droppedDolbyVision(asset.url)
-            next.dolbyVisionLayer = Remux.dolbyVisionSource(asset.url)?.layer
-            next.dolbyVisionComposed = Remux.dolbyVisionComposed(asset.url)
-            next.dolbyVisionComposedToSDR = Remux.dolbyVisionComposedToSDR(asset.url)
+            next.dolbyVisionFELRoute = Remux.dolbyVisionFELRoute(asset.url)
         }
         // The track's own rate; the measured one (a stream that declares none) wanders around it. A streamed MP4 can
         // declare about 1 fps (a 4K drama showed "1FPS"): no video plays that slowly, so then the measured one.

@@ -615,7 +615,7 @@ struct FormSettingsView: View {
     @AppStorage(TMDBMatch.key) private var looksUpTMDB = true
     @AppStorage(MediaBadgeSetting.key) private var showsMediaBadges = true
     @AppStorage(VideoEnhancement.hdrKey) private var convertsToHDR = false
-    @AppStorage(DolbyVisionFEL.key) private var composesDolbyVisionFEL = true
+    @AppStorage(DolbyVisionFELSetting.key) private var fullDolbyVision = true
     @AppStorage(CloudSync.enabledKey) private var syncsWithICloud = true
     #if os(macOS)
     @State private var choosesFile = false
@@ -946,28 +946,28 @@ struct FormSettingsView: View {
                     .settingsAnchor(.subtitleSources)
                 FormLink(symbol: "play.fill", tint: Brand.indigo, title: L10n.text("Play a URL")) { PlayURLView() }
                     .settingsAnchor(.playURL)
-                // Dolby Vision 7 with a full enhancement layer: both layers composed while it plays.
-                Toggle(isOn: $composesDolbyVisionFEL) {
-                    FormLabel(symbol: "rectangle.stack.fill", tint: .indigo, title: L10n.text("Full Dolby Vision (FEL)"),
-                              subtitle: DolbyVisionFEL.note)
-                }
-                .settingsSwitch()
-                .accessibilityIdentifier("settings.dolbyVisionFEL")
             } header: {
                 Text(L10n.text("Playback"))
             }
-            // SDR to HDR (T270c): the fork's only Picture switch.
-            if VideoEnhancement.canConvertHDR {
-                Section {
+            Section {
+                // Full Dolby Vision (FEL): both layers of a profile 7 title composed, degrading in order where
+                // this device can't. SDR to HDR (T270c) beside it where the picture can be converted.
+                Toggle(isOn: $fullDolbyVision) {
+                    FormLabel(symbol: "sparkles.tv", tint: .indigo, title: L10n.text("Full Dolby Vision (FEL)"), subtitle: DolbyVisionFELSetting.note)
+                }
+                .settingsSwitch()
+                .settingsAnchor(.dolbyVisionFEL)
+                .accessibilityIdentifier("settings.dolbyVisionFEL")
+                if VideoEnhancement.canConvertHDR {
                     Toggle(isOn: $convertsToHDR) {
                         FormLabel(symbol: "sun.max", tint: .orange, title: L10n.text("SDR to HDR"), subtitle: VideoEnhancement.hdrNote)
                     }
                     .settingsSwitch()
                     .settingsAnchor(.sdrToHDR)
                     if convertsToHDR { HDRStrengthPicker(note: VideoEnhancement.hdrStrengthNote) }
-                } header: {
-                    Text(L10n.text("Picture"))
                 }
+            } header: {
+                Text(L10n.text("Picture"))
             }
             #endif
 
@@ -1284,6 +1284,7 @@ private enum SettingsSearchTarget: Hashable, Sendable {
     case subtitleStyle
     case subtitleSources
     case sdrToHDR
+    case dolbyVisionFEL
     case localCache
     case jarRuntime
     case diagnostics
@@ -1303,7 +1304,7 @@ private enum SettingsSearchTarget: Hashable, Sendable {
         case .subscription, .hiddenSources, .arrangeSubscriptions, .removeSubscriptions, .addSubscription, .extra: .subscriptions
         case .bilibili, .douyin, .sourceSignIn, .cloudDrive, .profiles, .iCloudSync, .account: .accounts
         case .watchNow, .appIcon, .colorTheme, .editTabBar, .tabBarLabels, .collapseTabBar, .language: .personalization
-        case .playback, .playURL, .bilibiliCast, .playOn, .showVideoInfo, .playerWindowSize, .skipIntroOutro, .subtitleStyle, .subtitleSources, .sdrToHDR: .player
+        case .playback, .playURL, .bilibiliCast, .playOn, .showVideoInfo, .playerWindowSize, .skipIntroOutro, .subtitleStyle, .subtitleSources, .sdrToHDR, .dolbyVisionFEL: .player
         case .localCache, .jarRuntime, .diagnostics, .privacy, .errorReports, .tmdbLookup: .advanced
         case .softwareUpdate, .autoInstallUpdates, .releaseNotes, .licenses, .feedback, .telegram: .about
         }
@@ -1481,6 +1482,8 @@ private extension FormSettingsView {
         #if os(iOS)
         add(.playback, title: L10n.text("Playback"), section: secPlayback,
             keywords: ["playback", "player", "pip", "subtitle", "skip", "intro", "outro", "speed", "播放", "字幕", "画中画", "倍速", "跳过", "片头", "片尾"])
+        add(.dolbyVisionFEL, title: L10n.text("Full Dolby Vision (FEL)"), section: secPlayback, subtitle: DolbyVisionFELSetting.note,
+            keywords: ["dolby", "vision", "fel", "mel", "profile 7", "enhancement", "杜比", "视界", "增强层", "完整"])
         if VideoEnhancement.canConvertHDR {
             add(.sdrToHDR, title: L10n.text("SDR to HDR"), section: secPlayback, subtitle: VideoEnhancement.hdrNote,
                 keywords: ["hdr", "sdr", "hlg", "brightness", "highlight", "高动态", "亮度", "转换"])
@@ -1620,7 +1623,7 @@ private struct PressableStyle: ButtonStyle {
 struct PlaybackSettingsView: View {
     @Environment(Store.self) private var store
     @AppStorage(VideoEnhancement.hdrKey) private var convertsToHDR = false
-    @AppStorage(DolbyVisionFEL.key) private var composesDolbyVisionFEL = true
+    @AppStorage(DolbyVisionFELSetting.key) private var fullDolbyVision = true
     @AppStorage(SpeedBoost.key) private var holdSpeed = SpeedBoost.standard
     @AppStorage(PictureLevel.key) private var slidesLevels = true
     @AppStorage(PictureDoubleTap.key) private var doubleTapSkips = PictureDoubleTap.standard
@@ -1766,17 +1769,16 @@ struct PlaybackSettingsView: View {
                 }
                 .settingsSwitch()
             }
-            // Dolby Vision 7 with a full enhancement layer: both layers composed while it plays.
-            SettingsGroup(title: L10n.text("Picture"), footer: DolbyVisionFEL.note) {
-                Toggle(isOn: $composesDolbyVisionFEL) {
-                    FormLabel(symbol: "rectangle.stack.fill", tint: .indigo, title: L10n.text("Full Dolby Vision (FEL)"))
+            // Full Dolby Vision (FEL), and SDR to HDR (T270c) where the picture can be converted.
+            SettingsGroup(title: L10n.text("Picture"),
+                          footer: DolbyVisionFELSetting.note + (VideoEnhancement.canConvertHDR ? " " + VideoEnhancement.note : "")) {
+                Toggle(isOn: $fullDolbyVision) {
+                    FormLabel(symbol: "sparkles.tv", tint: .indigo, title: L10n.text("Full Dolby Vision (FEL)"))
                 }
                 .settingsSwitch()
+                .settingsAnchor(.dolbyVisionFEL)
                 .accessibilityIdentifier("settings.dolbyVisionFEL")
-            }
-            // SDR to HDR (T270c).
-            if VideoEnhancement.canConvertHDR {
-                SettingsGroup(title: L10n.text("Picture"), footer: VideoEnhancement.note) {
+                if VideoEnhancement.canConvertHDR {
                     Toggle(isOn: $convertsToHDR) {
                         FormLabel(symbol: "sun.max", tint: .orange, title: L10n.text("SDR to HDR"))
                     }
@@ -2596,7 +2598,7 @@ struct TVSettingsView: View {
     @AppStorage(PlaybackInfo.key) private var showsPlaybackInfo = true
     @AppStorage(StartBadgeSetting.key) private var showsStartBadge = true
     @AppStorage(VideoEnhancement.hdrKey) private var convertsToHDR = false
-    @AppStorage(DolbyVisionFEL.key) private var composesDolbyVisionFEL = true
+    @AppStorage(DolbyVisionFELSetting.key) private var fullDolbyVision = true
     @AppStorage(ErrorReports.key) private var sendsErrorReports = true
     @AppStorage(TMDBMatch.key) private var looksUpTMDB = true
     @AppStorage(CloudSync.enabledKey) private var syncsWithICloud = true
@@ -2714,14 +2716,12 @@ struct TVSettingsView: View {
                 TVSettingsLink(title: L10n.text("Play a URL"), symbol: "link", tint: .teal) { TVPlayURLPage() }
                 TVStallLimitRow()
             }
-            // Dolby Vision 7 with a full enhancement layer: both layers composed while it plays.
-            TVSettingsSection(title: L10n.text("Picture"), footer: DolbyVisionFEL.note) {
-                TVSettingsToggle(title: L10n.text("Full Dolby Vision (FEL)"), isOn: $composesDolbyVisionFEL)
-                    .accessibilityIdentifier("settings.dolbyVisionFEL")
-            }
-            // SDR to HDR (T270c): the strength row shows while the switch is on.
-            if VideoEnhancement.canConvertHDR {
-                TVSettingsSection(title: L10n.text("Picture"), footer: VideoEnhancement.note) {
+            // Full Dolby Vision (FEL), and SDR to HDR (T270c) where the picture can be converted: its strength
+            // row shows while that switch is on.
+            TVSettingsSection(title: L10n.text("Picture"),
+                              footer: DolbyVisionFELSetting.note + (VideoEnhancement.canConvertHDR ? " " + VideoEnhancement.note : "")) {
+                TVSettingsToggle(title: L10n.text("Full Dolby Vision (FEL)"), isOn: $fullDolbyVision)
+                if VideoEnhancement.canConvertHDR {
                     TVSettingsToggle(title: L10n.text("SDR to HDR"), isOn: $convertsToHDR)
                     if convertsToHDR { TVHDRStrengthRow() }
                 }

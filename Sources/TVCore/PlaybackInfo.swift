@@ -29,14 +29,9 @@ public struct PlaybackInfo: Equatable, Sendable {
     /// profile 7's two layers, which Apple devices don't decode, play as profile 8.1 (the base layer and Dolby's
     /// metadata), or as their HDR10 base when the picture is converted.
     public var droppedDolbyVisionProfile: Int?
-    /// Dolby Vision 7's enhancement layer, "FEL" (full: a residual the base layer lacks) or "MEL" (minimal), as the
-    /// source's first RPU says; nil for other profiles or when unknown.
-    public var dolbyVisionLayer: String?
-    /// Both of Dolby Vision 7's layers are composed into the picture while it is repackaged (`DolbyVisionFEL`), not
-    /// just its base layer played. Only then may the tags say "DV P7 FEL" without an arrow.
-    public var dolbyVisionComposed = false
-    /// The composed picture is tone mapped to SDR (a screen that shows no HDR): "DV P7 FEL→SDR", not "DV P7 FEL".
-    public var dolbyVisionComposedToSDR = false
+    /// The route a profile 7 full-enhancement-layer title took with full Dolby Vision on: composed from both
+    /// layers, or degraded to profile 8.1, HDR10 or SDR. Nil for everything else, MEL included.
+    public var dolbyVisionFELRoute: DolbyVisionFELRoute?
     /// Whether this device decodes the video's format in hardware; nil when unknown.
     public var hardwareDecoding: Bool?
 
@@ -48,13 +43,14 @@ public struct PlaybackInfo: Equatable, Sendable {
     public var video: String? {
         var parts: [String] = []
         var codec = videoCodec.map(Self.videoName)
-        // Profile 8 rides on an hvc1 entry: its HDR10 base layer plus Dolby Vision's box. Profile 7 says what became
-        // of its two layers: "Dolby Vision 7 FEL (HEVC)" composed, "Dolby Vision 7 FEL→8.1 (HEVC)", "…→HDR10 (HEVC)".
-        if let vision = dolbyVision, let name = codec {
-            let base = name.hasPrefix("Dolby Vision (") ? String(name.dropFirst("Dolby Vision (".count).dropLast()) : name
-            codec = "Dolby Vision \(vision.long) (\(base))"
+        // Profile 8 rides on an hvc1 entry: its HDR10 base layer plus Dolby Vision's box.
+        if let dolbyVisionProfile, let name = codec {
+            codec = name.hasPrefix("Dolby Vision")
+                ? name.replacingOccurrences(of: "Dolby Vision", with: "Dolby Vision \(dolbyVisionProfile)")
+                : "Dolby Vision \(dolbyVisionProfile) (\(name))"
         }
         if let codec { parts.append(codec) }
+        if let dolbyVisionFELRoute { parts.append(dolbyVisionFELRoute.label) }
         if width > 0, height > 0 { parts.append("\(width)×\(height)") }
         if let frameRate, frameRate.isFinite, frameRate > 0 { parts.append(Self.number(frameRate, digits: 2) + " fps") }
         // Dolby Vision names itself; its base layer's transfer function would only repeat it.
@@ -83,8 +79,7 @@ public struct PlaybackInfo: Equatable, Sendable {
 
     /// The tags over the seek bar, in MiraPlay's order: the video's range, its format, its size, its frame
     /// rate and its bitrate. ["DV P8", "H265", "4K", "24FPS", "25Mbps"];
-    /// profile 7 composed from both layers "DV P7 FEL", played as 8.1 "DV P7 FEL→P8.1", as its HDR10 base
-    /// "DV P7 FEL→HDR10", converted to SDR "DV P7 FEL→SDR".
+    /// profile 7 played as 8.1 "DV P7→P8.1", as its HDR10 base "DV P7→HDR10".
     public var badges: [String] { taggedBadges.map(\.text) }
 
     /// What a tag tells, for its colour (the groups of the badge style the user supplied: resolution, HDR / Dolby Vision,
@@ -94,9 +89,15 @@ public struct PlaybackInfo: Equatable, Sendable {
     public var taggedBadges: [(text: String, kind: BadgeKind)] {
         var tags: [(text: String, kind: BadgeKind)] = []
         let code = videoCodec.map(Self.fourCC)
-        if let vision = dolbyVision { tags.append((vision.short, .range)) }
+        // An FEL title names its actual route first: composed, or the fallback it degraded to.
+        if let dolbyVisionFELRoute { tags.append((dolbyVisionFELRoute.label, .range)) }
+        else if let dolbyVisionProfile, let source = droppedDolbyVisionProfile, source != dolbyVisionProfile {
+            tags.append(("DV P\(source)→P\(dolbyVisionProfile).1", .range))
+        } else if let dolbyVisionProfile { tags.append(("DV P\(dolbyVisionProfile)", .range)) }
         else if let code, Self.dolbyVision.contains(code) { tags.append(("DV", .range)) }
-        else if let range = transferFunction.flatMap(Self.dynamicRange) { tags.append((range, .range)) }
+        else if let range = transferFunction.flatMap(Self.dynamicRange) {
+            tags.append((droppedDolbyVisionProfile.map { "DV P\($0)→" + range } ?? range, .range))
+        }
         if let code, let short = Self.shortVideoName(code) { tags.append((short, .codec)) }
         if let size = Self.sizeName(width: width, height: height) { tags.append((size, .size)) }
         if let frameRate, frameRate.isFinite, frameRate > 0 {
@@ -107,34 +108,6 @@ public struct PlaybackInfo: Equatable, Sendable {
         // (bits, Mbps). Only a measured, positive transfer shows; nothing otherwise.
         if let speed = speedBadge { tags.append((speed, .speed)) }
         return tags
-    }
-
-    /// What the tags (`short`) and the panel (`long`, after "Dolby Vision ") say of the picture's Dolby Vision: the
-    /// profile it plays as, and for profile 7 its enhancement layer and what became of it. Both layers composed and
-    /// shown in HDR: "DV P7 FEL"; composed and tone mapped for an SDR screen, or the base layer alone converted:
-    /// "DV P7 FEL→SDR"; made 8.1 (the base layer and the converted RPU): "DV P7 FEL→P8.1"; the base layer alone in
-    /// HDR: "DV P7 FEL→HDR10". The arrow is the truth of the path: no arrow only where both layers are in the
-    /// picture as HDR. Nil without Dolby Vision, or with a Dolby Vision entry that names no profile ("DV").
-    var dolbyVision: (short: String, long: String)? {
-        let layer = dolbyVisionLayer.map { " " + $0 } ?? ""
-        let range = transferFunction.flatMap(Self.dynamicRange)
-        if dolbyVisionComposed, let source = droppedDolbyVisionProfile ?? dolbyVisionProfile {
-            // Composed, then tone mapped to SDR: the layers are in the picture, the range is not Dolby Vision's.
-            if dolbyVisionComposedToSDR { return ("DV P\(source)\(layer)→SDR", "\(source)\(layer)→SDR") }
-            return ("DV P\(source)\(layer)", "\(source)\(layer)")
-        }
-        if let dolbyVisionProfile, let source = droppedDolbyVisionProfile, source != dolbyVisionProfile {
-            return ("DV P\(source)\(layer)→P\(dolbyVisionProfile).1", "\(source)\(layer)→\(dolbyVisionProfile).1")
-        }
-        if let dolbyVisionProfile { return ("DV P\(dolbyVisionProfile)\(layer)", "\(dolbyVisionProfile)\(layer)") }
-        if let source = droppedDolbyVisionProfile, let range {
-            return ("DV P\(source)\(layer)→" + range, "\(source)\(layer)→" + range)
-        }
-        // Its base layer converted to SDR (a screen without HDR).
-        if let source = droppedDolbyVisionProfile, videoCodec != nil {
-            return ("DV P\(source)\(layer)→SDR", "\(source)\(layer)→SDR")
-        }
-        return nil
     }
 
     /// The id of the user's badge set (badges-mono.json) whose picture shows this tag, by the tag's name: 4K, HEVC,
@@ -150,10 +123,6 @@ public struct PlaybackInfo: Equatable, Sendable {
             "50FPS": "fps-50", "60FPS": "fps-60", "120FPS": "fps-120",
         ]
         if let id = fixed[tag] { return id }
-        // "DV P7 FEL", "DV P7 FEL→P8.1" and the rest of profile 7's tags take its picture, as do profile 8's and 5's.
-        if tag.hasPrefix("DV P7") { return fixed["DV P7"] }
-        if tag.hasPrefix("DV P8") { return fixed["DV P8"] }
-        if tag.hasPrefix("DV P5") { return fixed["DV P5"] }
         // 480P, 576P and the smaller sizes are the set's one SD badge.
         if tag.hasSuffix("P"), let lines = Int(tag.dropLast()), lines > 0, lines <= 576 { return "res-sd" }
         return nil
@@ -284,10 +253,8 @@ public struct PlaybackInfo: Equatable, Sendable {
         guard let size = Self.sizeName(width: width, height: height) else { return nil }
         let code = videoCodec.map(Self.fourCC)
         let range: String, kind: String
-        // Dolby Vision only where it is in the picture as such: composed from both layers, or a profile the picture
-        // itself carries (8.1 included). A base layer alone shows as the HDR10 or SDR it is.
-        if (dolbyVisionComposed && !dolbyVisionComposedToSDR) || dolbyVisionProfile != nil
-            || (code.map { Self.dolbyVision.contains($0) } ?? false) { range = "Dolby Vision"; kind = "dv" }
+        if let dolbyVisionFELRoute { range = dolbyVisionFELRoute.label; kind = dolbyVisionFELRoute == .sdr ? "sdr" : "dv" }
+        else if dolbyVisionProfile != nil || (code.map { Self.dolbyVision.contains($0) } ?? false) { range = "Dolby Vision"; kind = "dv" }
         else if let hdr = transferFunction.flatMap(Self.dynamicRange) { range = hdr; kind = hdr == "HLG" ? "hlg" : "hdr" }
         else { range = "SDR"; kind = "sdr" }
         let resolution = size.hasSuffix("P") ? String(size.dropLast()) + "p" : size

@@ -6,43 +6,55 @@ import TVCore
 /// after the one chosen.
 struct CloudFilesView: View {
     @State private var drives: [CloudFilesDrive] = []
-    @State private var accounts = CloudDriveAccounts()
-    /// A drive's TV sign-in being shown, or signed out of (Original Quality, under the drives).
-    @State private var tvSignIn: CloudDriveQRLogin.Drive?
-    @State private var tvSigningOut: QuarkTV.Service?
-    @State private var tvRevision = 0
     /// The server being added (a blank one) or edited.
     @State private var editing: AListServer?
     @State private var removing: AListServer?
     @State private var error: String?
 
     private var signedIn: [CloudFilesDrive] { drives.filter { if case .alist = $0 { false } else { true } } }
+    /// How a signed-out Quark or UC cell signs in here: on Apple TV the code to scan, elsewhere the drive's page.
+    private static var signInSubtitle: String {
+        #if os(tvOS)
+        return L10n.text("TV sign-in (scan the code)")
+        #else
+        return L10n.text("Not Signed In")
+        #endif
+    }
     private var servers: [AListServer] { drives.compactMap { if case .alist(let server) = $0 { server } else { nil } } }
 
     var body: some View {
         FilesList {
             FilesSection(title: L10n.text("Cloud Drives"),
                          footer: signedIn.count < 4 ? L10n.text("Sign in to Quark, UC, 115 or Baidu Netdisk under Cloud Drive Accounts to browse their files here.") : nil) {
-                ForEach(signedIn) { drive in
+                // Quark and UC always have their cell: signed in it browses the drive for original-quality
+                // playback, signed out it is the way in (on Apple TV, the code to scan with the phone app).
+                ForEach([CloudFilesDrive.quark, .uc]) { drive in
+                    if signedIn.contains(drive) {
+                        FolderLink(drive: drive, folder: drive.root, name: drive.name) {
+                            FileRowLabel(symbol: drive.symbol, tint: drive.tint, title: drive.name,
+                                         subtitle: L10n.text("Original-quality playback"), chevron: true)
+                        }
+                    } else {
+                        RouteLink { CloudDriveView() } label: {
+                            FileRowLabel(symbol: drive.symbol, tint: drive.tint, title: drive.name,
+                                         subtitle: Self.signInSubtitle, chevron: true)
+                        }
+                        .glassRow()
+                        .accessibilityIdentifier("files.signIn." + drive.key)
+                    }
+                }
+                ForEach(signedIn.filter { $0 != .quark && $0 != .uc }) { drive in
                     FolderLink(drive: drive, folder: drive.root, name: drive.name) {
                         FileRowLabel(symbol: drive.symbol, tint: drive.tint, title: drive.name, chevron: true)
                     }
-                    .contextMenu {
-                        if let service = drive.tvService, !QuarkTV.isSignedIn(service) {
-                            Button { tvSignIn = DriveTVSignIn.drive(service) } label: {
-                                Label(DriveTVSignIn.title(DriveTVSignIn.drive(service)), systemImage: "tv")
-                            }
-                        }
-                    }
                 }
-                if signedIn.count < 4 {
+                if !signedIn.contains(.pan115) || !signedIn.contains(.baidu) {
                     RouteLink { CloudDriveView() } label: {
                         FileRowLabel(symbol: "person.crop.circle.badge.plus", tint: .gray, title: L10n.text("Cloud Drive Accounts"), chevron: true)
                     }
                     .glassRow()
                 }
             }
-            driveTVSection
             FilesSection(title: "AList · WebDAV · Emby", footer: L10n.text("Add an AList or OpenList server, a NAS's WebDAV share, an Emby or Jellyfin server, or an fnOS NAS's media library, by the address you open it at. Pasting an AList address, or a TVBox AList configuration, in Add Subscription adds servers too.")) {
                 ForEach(servers) { server in
                     FolderLink(drive: .alist(server), folder: server.root, name: server.name) {
@@ -71,7 +83,6 @@ struct CloudFilesView: View {
         .screenBackdrop()
         .tabTitle(L10n.text("Cloud Files"))
         .onAppear(perform: reload)
-        .driveTVSignIn($tvSignIn) { tvRevision += 1; reload() }
         .filesModal(item: $editing) { AListServerForm(server: $0, saved: reload) }
         .confirmationDialog(L10n.text("Remove %@ from Cloud Files?", removing?.name ?? ""),
                             isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }), titleVisibility: .visible) {
@@ -85,49 +96,7 @@ struct CloudFilesView: View {
         }
     }
 
-    private func reload() {
-        drives = CloudFiles.drives()
-        accounts = (try? CloudDriveAccounts.load()) ?? CloudDriveAccounts()
-    }
-
-    /// Original Quality: the TV sign-ins of Quark and UC, which play originals the web sign-in refuses free
-    /// accounts — here, and for Quark/UC share links played from anywhere. Under the drives once one of them is
-    /// signed in, as rows like theirs. (Upstream #7303 puts these as tiles in its sources library, which this
-    /// fork doesn't have; Cloud Files is where its drives are listed.)
-    @ViewBuilder private var driveTVSection: some View {
-        let _ = tvRevision
-        let shown = DriveTVSignIn.shown(accounts)
-        if !shown.isEmpty {
-            FilesSection(title: L10n.text("Original Quality"), footer: L10n.text(DriveTVSignIn.footer)) {
-                ForEach(shown, id: \.self) { service in
-                    let on = QuarkTV.isSignedIn(service)
-                    Button { if on { tvSigningOut = service } else { tvSignIn = DriveTVSignIn.drive(service) } } label: {
-                        FileRowLabel(symbol: "4k.tv.fill", tint: .orange, title: DriveTVSignIn.row(service),
-                                     subtitle: L10n.text(on ? "Signed In" : "Not Signed In"), chevron: !on)
-                    }
-                    .glassRow()
-                    .contextMenu {
-                        if on {
-                            Button(role: .destructive) { tvSigningOut = service } label: {
-                                Label(L10n.text("Sign Out"), systemImage: "rectangle.portrait.and.arrow.right")
-                            }
-                        } else {
-                            Button { tvSignIn = DriveTVSignIn.drive(service) } label: {
-                                Label(L10n.text("Sign In"), systemImage: "person.crop.circle.badge.plus")
-                            }
-                        }
-                    }
-                    .accessibilityIdentifier("sources.driveTV." + service.rawValue)
-                    .confirmationDialog(L10n.text("Sign Out of %@", DriveTVSignIn.row(service)),
-                                        isPresented: Binding(get: { tvSigningOut == service }, set: { if !$0 { tvSigningOut = nil } }),
-                                        titleVisibility: .visible) {
-                        Button(L10n.text("Sign Out"), role: .destructive) { try? QuarkTV.signOut(service); tvRevision += 1 }
-                        Button(L10n.text("Cancel"), role: .cancel) {}
-                    }
-                }
-            }
-        }
-    }
+    private func reload() { drives = CloudFiles.drives() }
 }
 
 /// One folder of a drive: its folders, then its files. Videos and songs play; the others are listed
@@ -559,8 +528,6 @@ extension FilesMessage where Actions == EmptyView {
 
 extension CloudFilesDrive {
     var isAList: Bool { if case .alist = self { true } else { false } }
-    /// The drive's TV sign-in (`QuarkTV`), for Quark and UC.
-    var tvService: QuarkTV.Service? { self == .quark ? .quark : self == .uc ? .uc : nil }
     var symbol: String {
         switch self {
         case .quark: CloudProvider.quark.symbol

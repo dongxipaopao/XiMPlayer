@@ -123,34 +123,34 @@ public enum Remux {
                           transfer: plan.videoRange == "HLG" ? 18 : 16, dolbyVision: plan.isDolbyVision)
     }
 
-    /// The source's Dolby Vision, whatever plays it: its profile, and for profile 7 whether its enhancement layer is
-    /// full (FEL) or minimal (MEL), as its first RPU says. Nil when the picture behind `url` has none, or the
-    /// repackager doesn't serve it.
-    public static func dolbyVisionSource(_ url: URL) -> DolbyVisionSource? {
-        guard let track = session(url)?.plan.tracks.first, track.kind == .video, track.stream.dolbyVisionProfile > 0 else { return nil }
-        return DolbyVisionSource(profile: track.stream.dolbyVisionProfile, enhancement: track.stream.doviEnhancement)
-    }
-
-    /// Whether the picture behind `url` is Dolby Vision 7 FEL composed from both layers while it is repackaged
-    /// (`DolbyVisionFEL`): what the tags may call `DV P7 FEL`. False for every other path, the base layer alone
-    /// included, however it is served.
-    public static func dolbyVisionComposed(_ url: URL) -> Bool {
-        session(url)?.plan.tracks.first?.composeFEL ?? false
-    }
-
-    /// Whether that composed picture is tone mapped to SDR for this screen.
-    public static func dolbyVisionComposedToSDR(_ url: URL) -> Bool {
-        guard let track = session(url)?.plan.tracks.first else { return false }
-        return track.composeFEL && track.toneMap
-    }
-
     /// The source's Dolby Vision profile when the picture behind `url` is served without it or as another profile
-    /// (profile 7 as 8.1, as its HDR10 base, composed from both layers, or converted to SDR).
+    /// (profile 7 as 8.1).
     public static func droppedDolbyVision(_ url: URL) -> Int? {
-        guard let track = session(url)?.plan.tracks.first, track.kind == .video,
-              track.composeFEL || [.drop, .profile81].contains(track.dolbyVision),
-              track.stream.dolbyVisionProfile > 0 else { return nil }
-        return track.stream.dolbyVisionProfile
+        guard let track = session(url)?.plan.tracks.first, track.kind == .video, [.drop, .profile81, .baseLayer].contains(track.dolbyVision),
+              track.stream.doviProfile > 0 else { return nil }
+        return track.stream.doviProfile
+    }
+
+    /// The route the picture behind `url` took when it is a profile 7 FEL title with full Dolby Vision on:
+    /// composed from both layers, or degraded to profile 8.1, HDR10 or SDR. Nil otherwise.
+    public static func dolbyVisionFELRoute(_ url: URL) -> DolbyVisionFELRoute? { session(url)?.plan.felRoute }
+
+    /// Whether the picture behind `url` is being composed from both layers right now. While it is, picture in
+    /// picture and AirPlay are unavailable: the composed stream is made on this device, for this display.
+    public static func isComposingDolbyVisionFEL(_ url: URL) -> Bool { session(url)?.plan.isFELComposing ?? false }
+
+    /// Whether composing the picture behind `url` failed while a segment was being made (the enhancement layer
+    /// could not be decoded, the GPU could not compose): the file opens again on the next route down.
+    public static func dolbyVisionFELFailed(_ url: URL) -> Bool {
+        guard let session = session(url), session.plan.isFELComposing else { return false }
+        return session.felFailed
+    }
+
+    /// Set once FEL composition, or the composed stream, failed this launch: FEL titles opened after that take
+    /// the next route down (profile 8.1, then HDR10, then SDR) instead of failing the same way again.
+    public static var refusesDolbyVisionFEL: Bool {
+        get { hdrLock.withLock { felRefused } }
+        set { hdrLock.withLock { felRefused = newValue } }
     }
 
     /// Set once AVPlayer refused an HDR stream although the device reported HDR playback (an Apple TV can):
@@ -186,6 +186,7 @@ public enum Remux {
     nonisolated(unsafe) private static var hdrRefused = false
     nonisolated(unsafe) private static var dolbyVisionRefused = false
     nonisolated(unsafe) private static var captured = false
+    nonisolated(unsafe) private static var felRefused = false
 
     /// The address of the file behind `url` once the loopback server listens again, on a new port: iOS and tvOS
     /// take back a suspended app's listening sockets, and AVPlayer then finds `url` refusing (-1004). Nil when

@@ -2575,17 +2575,11 @@
 /* 网易云分享歌单 */
 "Reading the link" = "正在读取链接";
 "This link is no longer valid" = "链接失效";
-"Original Quality (Quark TV Sign-In)" = "原画播放（夸克 TV 登录）";
-"Original Quality (UC TV Sign-In)" = "原画播放（UC TV 登录）";
-"Yingxia signs in as the drive's TV app, which plays original files for free accounts too." = "映匣会以网盘 TV 版的身份登录，免费账号也能播放原画文件。";
-"Original Quality" = "原画播放";
-"Free Quark and UC accounts get only a compressed copy of large videos through the web sign-in: lower resolution, without HDR, extra sound tracks or subtitles. Sign in as the drive's TV app too, and Cloud Files and Quark/UC share links play the original file. That sign-in goes through the TV app's partner service." = "夸克和 UC 的免费账号通过网页登录只能播放大视频的压缩版：清晰度更低，没有 HDR、其他音轨和字幕。再以网盘 TV 版登录，网盘文件和夸克/UC 分享链接就会播放原画文件。TV 版登录会经过 TV 应用合作方的服务。";
-"Playing a compressed copy" = "正在播放压缩版";
-"Play Original Quality…" = "播放原画…";
-"Quark TV Sign-In" = "夸克 TV 登录";
-"UC TV Sign-In" = "UC TV 登录";
-"Couldn't save the sign-in. Try again." = "登录保存失败，请重试。";
-"With the drive's TV sign-in, a Quark or UC share plays in original quality; the video may be saved into the “%@” folder of your drive first, and deleted again after 24 hours." = "已登录网盘 TV 版时，夸克/UC 分享会以原画播放；视频可能先转存到你网盘的“%@”文件夹，24 小时后自动删除。";
+/* 夸克/UC 原画与转码提示 */
+"Playing the drive's transcoded copy" = "网盘转码版播放中";
+"Original-quality playback" = "原画播放";
+"TV sign-in (scan the code)" = "TV 登录（扫码）";
+"A UC share plays straight from the share. Only when the original can't play does the drive's transcoded copy play instead." = "UC 分享直接从分享播放；只有原画无法播放时，才播放网盘的转码版。";
 
-"Full Dolby Vision (FEL)" = "完整杜比视界（FEL）";
-"Dolby Vision profile 7 with a full enhancement layer (FEL, the two-layer format of UHD Blu-ray discs) is composed from both layers while it plays, as it was graded, and re-encoded as HDR10 (or SDR on a screen without HDR). Off, or where this device can't compose it in real time, only its base layer plays, as Dolby Vision 8.1." = "杜比视界 Profile 7 的完整增强层（FEL，UHD 蓝光原盘的双层格式）会在播放时合成两层，呈现原本的调色，并重新编码为 HDR10（无 HDR 的屏幕上为 SDR）。关闭后，或本机无法实时合成时，只播放基础层，即杜比视界 8.1。";
+"Full Dolby Vision (FEL)" = "完整杜比视界 (FEL)";
+"Profile 7 titles with a full enhancement layer (FEL, as on UHD Blu-ray) are composed from both layers, keeping the detail the enhancement layer carries. Picture in Picture and AirPlay are unavailable while one plays. When this device cannot compose it, playback falls back to profile 8.1, then HDR10, then SDR." = "带完整增强层（FEL，如 UHD 蓝光）的 Profile 7 影片会将双层合成播放，保留增强层携带的细节。合成播放时画中画和 AirPlay 不可用。此设备无法合成时，播放会依次降级为 Profile 8.1、HDR10、SDR。";

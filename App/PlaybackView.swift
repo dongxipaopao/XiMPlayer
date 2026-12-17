@@ -38,6 +38,9 @@ import IOKit.pwr_mgt
     private(set) var requestedResumePosition: Double?
     private(set) var skipSettings = EpisodeSkipSettings()
     private(set) var position: Double = 0
+    /// Whether the picture playing is composed from both layers of a Dolby Vision FEL title. While it is,
+    /// picture in picture and AirPlay are unavailable (`MobilePlayerView` hides them, external playback is off).
+    private(set) var dolbyVisionFELActive = false
     private(set) var duration: Double = 0
     private var skipScope: String?
     /// The title whose speed the player keeps: another title starts at the speed set in Settings › Playback.
@@ -339,6 +342,25 @@ import IOKit.pwr_mgt
     private var automatic: URL?
     /// The drive plays its transcoded copy, which has none of the file's subtitles (#1343).
     var playsDriveCopy: Bool { automatic.map(CloudStreams.isDriveCopy) ?? false }
+    /// The few seconds at the start of a transcoded copy in which the player says so; the original never does.
+    private(set) var driveCopyNotice = false
+    private var driveCopyNoticeTask: Task<Void, Never>?
+    static let driveCopyNoticeLength: TimeInterval = 5
+    /// What the notice and the wait's caption say while a drive's transcoded copy plays.
+    static var driveCopyNoticeText: String { L10n.text("Playing the drive's transcoded copy") }
+    private func showDriveCopyNoticeIfNeeded() {
+        driveCopyNoticeTask?.cancel(); driveCopyNoticeTask = nil
+        guard playsDriveCopy else { driveCopyNotice = false; return }
+        driveCopyNotice = true
+        driveCopyNoticeTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(Self.driveCopyNoticeLength))
+            guard !Task.isCancelled else { return }
+            self?.driveCopyNotice = false
+        }
+    }
+    private func clearDriveCopyNotice() {
+        driveCopyNoticeTask?.cancel(); driveCopyNoticeTask = nil; driveCopyNotice = false
+    }
     /// When the stream last became ready.
     private var liveReadyAt: ContinuousClock.Instant?
     /// The episode was already asked for again after its server ignored AVPlayer's byte range.
@@ -643,17 +665,40 @@ import IOKit.pwr_mgt
     private func retryHDR(after failure: Error?, channel: Channel, url: URL, generation active: UUID) -> Bool {
         // A repackaged HLS stream's HDR variant is refused before any segment loads: -1002 or -12927 (#345).
         let refused = Self.refusedContent(failure) || Remux.isSegmented(url) && Self.refusedVariant(failure)
-        guard Remux.isHDR(url), refused else { return false }
+        // A full Dolby Vision (FEL) title degrades one route at a time, never to a black picture: composition
+        // refused or failed opens again as profile 8.1, that refused as the HDR10 base alone, that as SDR.
+        let route = Remux.dolbyVisionFELRoute(url)
+        guard Remux.isHDR(url), refused || Remux.dolbyVisionFELFailed(url) else { return false }
         let captured = Self.screenCaptured, vision = Remux.isDolbyVision(url)
-        guard captured ? !Remux.screenCaptured : vision ? !Remux.refusesDolbyVision : !Remux.refusesHDR else { return false }
-        if captured { Remux.screenCaptured = true } else if vision { Remux.refusesDolbyVision = true } else { Remux.refusesHDR = true }
+        if captured {
+            guard !Remux.screenCaptured else { return false }
+            Remux.screenCaptured = true
+        } else if route == .composed {
+            guard !Remux.refusesDolbyVisionFEL else { return false }
+            Remux.refusesDolbyVisionFEL = true
+        } else if route == .profile81 {
+            guard !Remux.refusesDolbyVision else { return false }
+            Remux.refusesDolbyVision = true
+        } else if route == .hdr10 {
+            guard !Remux.refusesHDR else { return false }
+            Remux.refusesHDR = true
+        } else if vision {
+            guard !Remux.refusesDolbyVision else { return false }
+            Remux.refusesDolbyVision = true
+        } else {
+            guard !Remux.refusesHDR else { return false }
+            Remux.refusesHDR = true
+        }
+        // A composition that failed mid-title reopens where it was, not at the start.
+        let at = player.currentTime().seconds
+        if at.isFinite, at > 1 { pendingResume = at }
         #if os(tvOS)
         Self.refusedMatching = HDRDisplay.matching
         // Back to the mode chosen in Settings: the SDR picture needs no switch.
         HDRDisplay.reset()
         #endif
         detachItem(); observation = nil
-        Diagnostics.shared.record(.warning, "player", "hdr refused captured=\(captured) dv=\(vision); converting to sdr \(failure.map(Self.describe) ?? "-")")
+        Diagnostics.shared.record(.warning, "player", "hdr refused captured=\(captured) dv=\(vision) fel=\(route?.label ?? "-"); degrading \(failure.map(Self.describe) ?? "-")")
         Remux.stop(url)
         preparation = Task { [weak self] in
             guard let self else { return }
@@ -1103,6 +1148,7 @@ import IOKit.pwr_mgt
     private func open(_ channel: Channel) {
         savedDownload = channel.url.scheme == DownloadLibrary.scheme
         stop(); error = nil; errorSymbol = "play.slash.fill"; loading = true; showsPicture = false; openedAt = .now; qualities = []; quality = nil; switchNotice = nil
+        clearDriveCopyNotice()
         // The previous stream's cache bar must not show for this one (a source that isn't read through the cache has none).
         StreamCacheProgress.active = nil
         let live = false
@@ -1220,8 +1266,10 @@ import IOKit.pwr_mgt
     private func attach(_ channel: Channel, url: URL, generation activeGeneration: UUID) {
         let item = makeItem(channel, url: url)
         watch(item, channel: channel, url: url, generation: activeGeneration)
-        // A repackaged file is served on this device's loopback, which an AirPlay receiver can't reach.
-        player.allowsExternalPlayback = !Remux.isRemuxed(url)
+        // A repackaged file is served on this device's loopback, which an AirPlay receiver can't reach. A
+        // picture composed from both FEL layers is made on this device, for this display: no AirPlay either.
+        dolbyVisionFELActive = Remux.isComposingDolbyVisionFEL(url)
+        player.allowsExternalPlayback = !Remux.isRemuxed(url) && !dolbyVisionFELActive
         player.preventsDisplaySleepDuringVideoPlayback = true
         player.replaceCurrentItem(with: item)
         #if DEBUG
@@ -1462,6 +1510,7 @@ import IOKit.pwr_mgt
     private func revealPicture() {
         guard !showsPicture else { return }
         showsPicture = true
+        showDriveCopyNoticeIfNeeded()
         // How long the viewer waited, and from where it plays: a slow resume shows up in a report (#1455).
         let seconds = player.currentTime().seconds
         Diagnostics.shared.record(.info, "player", "picture after=\(String(format: "%.2f", Date().timeIntervalSince(openedAt)))s at=\(seconds.isFinite ? Int(seconds) : -1)s")
@@ -1591,6 +1640,7 @@ import IOKit.pwr_mgt
             let message = failure?.localizedDescription
             Task { @MainActor [weak self] in
                 guard let self, self.generation == activeGeneration else { return }
+                if self.retryHDR(after: failure, channel: channel, url: url, generation: activeGeneration) { return }
                 if self.recoverLoopback(Self.urlErrorCode(failure), channel: channel, url: url, generation: activeGeneration) { return }
                 let interrupted: @MainActor () -> Void = { [weak self] in
                     guard let self else { return }
@@ -1808,6 +1858,7 @@ import IOKit.pwr_mgt
         discardUpcoming()
         upcomingAttempted = false; skipsToUpcoming = false; advanced = nil
         upcomingEpisode = nil; onAdvance = nil; playsOn = { false }; clearBoost()
+        dolbyVisionFELActive = false
         if let url = playing?.url { CENCStreams.stop(url) }
         if let automatic { CloudStreams.stop(automatic); Remux.stop(automatic) }
         #if os(tvOS)
@@ -1822,6 +1873,7 @@ import IOKit.pwr_mgt
         requestedResumePosition = nil; restoredPosition = nil
         skipScope = nil; skipSettings = EpisodeSkipSettings(); skipPass = EpisodeSkipPass()
         skipNotice = nil; introNoticeUntil = nil
+        clearDriveCopyNotice()
         position = 0; duration = 0; editingSkip = false; resumeAfterEditing = false; seekingSegment = false
         sourceSkips = []; skipOffer = nil; skippedSource = []; chapters = []; bilibiliPart = nil
         onPlaybackEnded = nil; onUnplayableFile = nil; onSourceExhausted = nil; renewLink = nil
@@ -1985,9 +2037,10 @@ extension PlaybackSession {
     fileprivate func prepare(_ channel: Channel) async throws -> Prepared {
         #if os(tvOS)
         // An HDR refusal while the TV stayed in SDR says nothing once Match Dynamic Range is switched (and back).
-        if Remux.refusesHDR || Remux.refusesDolbyVision, Self.refusedMatching != HDRDisplay.matching {
+        if Remux.refusesHDR || Remux.refusesDolbyVision || Remux.refusesDolbyVisionFEL, Self.refusedMatching != HDRDisplay.matching {
             Remux.refusesHDR = false
             Remux.refusesDolbyVision = false
+            Remux.refusesDolbyVisionFEL = false
         }
         #endif
         var address = channel.url
@@ -2287,9 +2340,11 @@ extension PlaybackSession {
         begin(channel, live: false)
         loading = upcoming.item.status != .readyToPlay
         playing = channel; automatic = upcoming.prepared.url
+        showDriveCopyNoticeIfNeeded()
         externalSubtitles.begin(channel, playing: upcoming.prepared.url)
         loadPartExtras(channel, generation: activeGeneration)
-        player.allowsExternalPlayback = !Remux.isRemuxed(upcoming.prepared.url)
+        dolbyVisionFELActive = Remux.isComposingDolbyVisionFEL(upcoming.prepared.url)
+        player.allowsExternalPlayback = !Remux.isRemuxed(upcoming.prepared.url) && !dolbyVisionFELActive
         qualities = DashStreams.qualities(for: upcoming.prepared.url)
         watch(upcoming.item, channel: channel, url: upcoming.prepared.url, generation: activeGeneration)
         if upcomingSkippedIntro { showIntroSkipped(from: 0) }
@@ -2441,6 +2496,9 @@ extension PlaybackSession {
     /// The one calm line, and a second one suggesting another line only once the wait has run long.
     private func message(elapsed: TimeInterval, resume: Double?, linesHint: Bool) -> PlaybackWait {
         if let switchNotice { return PlaybackWait(message: Self.preparing(resume), caption: switchNotice) }
+        // A drive's transcoded copy says so while it loads (on Apple TV this caption is the start notice);
+        // the original plays without a word.
+        if playsDriveCopy { return PlaybackWait(message: Self.preparing(resume), caption: Self.driveCopyNoticeText) }
         // A saved download waits only on this device (making its MP4, say): no server, line or connection to blame.
         if savedDownload { return PlaybackWait(message: loading ? Self.preparing(resume) : L10n.text("Buffering…")) }
         // AVFoundation retries a failed request by itself; give it a moment before saying so.

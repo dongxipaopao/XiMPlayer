@@ -264,12 +264,13 @@ public enum TelegramSource {
     static func expandQuarkShares(_ fields: [String: JSONValue]) async -> [String: JSONValue] {
         guard let list = fields["vod_play_url"]?.string, (list.contains("pan.quark.cn") || list.contains("uc.cn")) else { return fields }
         var result: [String] = []
-        var expanded = false
+        var expanded = false, expandedQuark = false
         for entry in list.split(separator: "#", omittingEmptySubsequences: true) {
             let pieces = entry.components(separatedBy: "$")
             guard pieces.count == 2, let share = QuarkShare.address(pieces[1]), share.fid == nil,
                   let videos = try? await QuarkShare.videos(of: share), !videos.isEmpty else { result.append(String(entry)); continue }
             expanded = true
+            if !share.uc { expandedQuark = true }
             for video in videos {
                 // A share with a single video keeps the post's own line name ("夸克"), not the file name (T556).
                 let name = videos.count == 1 && !pieces[0].isEmpty ? pieces[0] : lineName((video.name as NSString).deletingPathExtension)
@@ -279,9 +280,10 @@ public enum TelegramSource {
         guard expanded else { return fields }
         var out = fields
         out["vod_play_url"] = .string(result.joined(separator: "#"))
-        let note = QuarkTV.isSignedIn(.quark) || QuarkTV.isSignedIn(.uc)
-            ? L10n.text("With the drive's TV sign-in, a Quark or UC share plays in original quality; the video may be saved into the “%@” folder of your drive first, and deleted again after 24 hours.", QuarkShare.transferFolderName)
-            : L10n.text("A Quark share plays straight from the share. Only when that fails is the video saved into the “%@” folder of your Quark drive, and deleted again after 24 hours.", QuarkShare.transferFolderName)
+        // Only a Quark share can fall back to saving a copy; a UC share plays from the share alone.
+        let note = expandedQuark
+            ? L10n.text("A Quark share plays straight from the share. Only when that fails is the video saved into the “%@” folder of your Quark drive, and deleted again after 24 hours.", QuarkShare.transferFolderName)
+            : L10n.text("A UC share plays straight from the share. Only when the original can't play does the drive's transcoded copy play instead.")
         out["vod_content"] = .string(note + "\n\n" + (fields["vod_content"]?.string ?? ""))
         return out
     }

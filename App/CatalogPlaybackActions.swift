@@ -15,7 +15,7 @@ struct CatalogPlaybackActions: View {
     var body: some View {
         // Nothing to offer (a drive's file has no next episode to play on, and no chapters): no empty menu.
         if channel.historyContext != nil,
-           offersSkip || store.catalog(for: channel) != nil || !session.chapters.isEmpty || store.episodeError != nil {
+           offersSkip || store.catalog(for: channel) != nil || !session.chapters.isEmpty || store.episodeError != nil || session.playsDriveCopy {
             Menu {
                 if store.catalog(for: channel) != nil {
                     Toggle(L10n.text("Auto-play next episode"), isOn: Binding(
@@ -24,6 +24,8 @@ struct CatalogPlaybackActions: View {
                 // The players with a settings menu have Skip Intro / Outro there (#1488); a lone switch here, on with no
                 // times set, skipped nothing and looked broken (#1405).
                 if offersSkip { SkipTimesMenuButton(session: session) { showsSkip = true } }
+                // A drive's transcoded copy, noted here as in the Subtitles menu: it isn't the original file.
+                if session.playsDriveCopy { Text(PlaybackSession.driveCopyNoticeText) }
                 if !session.chapters.isEmpty {
                     Menu {
                         ForEach(Array(session.chapters.enumerated()), id: \.offset) { _, chapter in
@@ -82,11 +84,23 @@ struct SourceSkipButton: View {
 }
 
 /// The viewer's own intro and outro times at work (#1003): the intro just skipped, with Undo, and a countdown before
-/// the outro is skipped, with Cancel, so a wrong time can be put right on the spot.
+/// the outro is skipped, with Cancel, so a wrong time can be put right on the spot. A drive's transcoded copy
+/// says so in the same place for its first few seconds; the original never does.
 struct SkipNoticeView: View {
     let session: PlaybackSession
     var body: some View {
-        if let notice = session.skipNotice {
+        if session.driveCopyNotice {
+            Text(PlaybackSession.driveCopyNoticeText)
+                .font(.subheadline.weight(.semibold))
+                .padding(.horizontal, 14).padding(.vertical, 9)
+                .glassSurface(.regular.interactive(), in: Capsule())
+                .foregroundStyle(.white)
+                .padding(.leading, 20).padding(.bottom, 96)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
+                .transition(.opacity)
+                .allowsHitTesting(false)
+                .accessibilityIdentifier("player.driveCopyNotice")
+        } else if let notice = session.skipNotice {
             HStack(spacing: 12) {
                 switch notice {
                 case .introSkipped:

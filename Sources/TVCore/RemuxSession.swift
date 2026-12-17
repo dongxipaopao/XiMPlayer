@@ -97,6 +97,10 @@ final class RemuxSession: @unchecked Sendable {
     /// Whether a segment couldn't be made because its Dolby Vision 5 picture couldn't be reshaped to SDR.
     var dolbyVisionFailed: Bool { condition.withLock { reshapeFailed } }
     private var reshapeFailed = false
+    /// Whether a segment couldn't be made because its FEL picture couldn't be composed (the enhancement layer
+    /// would not decode, the GPU would not compose): the title opens again as profile 8.1.
+    var felFailed: Bool { condition.withLock { felComposeFailed } }
+    private var felComposeFailed = false
 
     private struct Key: Hashable { var track: Int, segment: Int }
 
@@ -367,8 +371,7 @@ final class RemuxSession: @unchecked Sendable {
         var tracks = plan.tracks.map { track in
             TVMTrack(stream: Int32(track.stream.index), mode: track.mode.rawValue, bitRate: Int32(track.bitRate),
                      channels: Int32(track.channels), dolbyVision: track.dolbyVision.rawValue, toneMap: track.toneMap ? 1 : 0,
-                     width: Int32(track.width), height: Int32(track.height), deinterlace: 0,
-                     composeFEL: track.composeFEL ? 1 : 0)
+                     width: Int32(track.width), height: Int32(track.height), deinterlace: 0)
         }
         guard let cursor = tvm_cursor_create(input, &tracks, Int32(tracks.count), Self.offset) else { throw TVError.unsupported("remux cursor") }
         self.cursor = cursor
@@ -389,12 +392,7 @@ final class RemuxSession: @unchecked Sendable {
         // The Dolby Vision choices, for green-picture reports (#T506): the source's profile and compatibility, the
         // plan's serving mode (drop, hvc1, dvh1, profile81) and whether this device takes Dolby Vision at all.
         let videoTrack = plan.tracks[0]
-        let dv = videoTrack.stream.dolbyVisionProfile > 0
-            ? " dv=\(videoTrack.stream.dolbyVisionProfile).\(videoTrack.stream.doviCompatibility)"
-                + "\([0: "", 1: " mel", 2: " fel"][videoTrack.stream.doviEnhancement] ?? "")"
-                + "\(videoTrack.stream.doviSeparateLayer ? " separate" : "")>\(videoTrack.composeFEL ? "fel" : "\(videoTrack.dolbyVision)")"
-                + " devdv=\(device.dolbyVision) felflag=\(device.dolbyVisionFEL)"
-            : ""
+        let dv = videoTrack.stream.doviProfile > 0 ? " dv=\(videoTrack.stream.doviProfile).\(videoTrack.stream.doviCompatibility)>\(videoTrack.dolbyVision) layer=\(videoTrack.stream.doviLayer) route=\(plan.felRoute?.label ?? "-") devdv=\(device.dolbyVision)" : ""
         Diagnostics.shared.record(.info, "remux", "open format=\(format) tracks=\(summary) segments=\(plan.segments) keyframes=\(keyframes.count) size=\(source.length) transfer=\(plan.tracks[0].stream.colorTransfer) hdr=\(device.hdr)\(dv) ms=\(Int(Date().timeIntervalSince(began) * 1000))")
     }
 
@@ -477,6 +475,7 @@ final class RemuxSession: @unchecked Sendable {
         let gaveWay = abandon || closed
         if status < 0, abandon, !closed { abandoned += 1 }
         if status == TVM_ERROR_DOLBY_VISION { reshapeFailed = true }
+        if status == TVM_ERROR_DOLBY_VISION_FEL { felComposeFailed = true }
         producing = nil
         for (track, segment) in writing {
             let key = Key(track: track, segment: index)
@@ -617,7 +616,12 @@ final class RemuxSession: @unchecked Sendable {
                                       hevcEncoder: VTIsHardwareDecodeSupported(kCMVideoCodecType_HEVC),
                                       hdr: AVPlayer.eligibleForHDRPlayback && !Remux.refusesHDR && !Remux.screenCaptured)
         device.dolbyVision = device.hdr && !Remux.refusesDolbyVision
-        device.dolbyVisionFEL = DolbyVisionFEL.isOn() && device.hevc && device.hevcEncoder
+        // Full Dolby Vision (FEL): the Settings switch, this launch's refusal, and whether composition can run
+        // here — HEVC hardware decode and encode and the Metal composer. Without any of them an FEL title
+        // degrades in order (profile 8.1, HDR10, SDR) instead of failing.
+        device.felEnabled = DolbyVisionFELSetting.isEnabled()
+        device.felRefused = Remux.refusesDolbyVisionFEL
+        device.felCapable = device.hevc && device.hevcEncoder && tvm_fel_available() != 0
         device.bitmapSubtitles = tvm_bitmap_available("hdmv_pgs_subtitle") != 0
         #if !os(macOS)
         device.deinterlace = true
@@ -641,8 +645,8 @@ final class RemuxSession: @unchecked Sendable {
         return RemuxPlan.Stream(index: index, kind: kind, codec: text(raw.codec), profile: Int(raw.profile), level: Int(raw.level),
                                 width: Int(raw.width), height: Int(raw.height), bitDepth: Int(raw.bitDepth), chroma: Int(raw.chroma),
                                 frameRate: raw.frameRate, colorTransfer: Int(raw.colorTransfer), doviProfile: Int(raw.doviProfile),
-                                doviCompatibility: Int(raw.doviCompatibility), doviEnhancement: Int(raw.doviEnhancement),
-                                doviSeparateLayer: raw.doviSeparateLayer != 0, doviLayerOnly: raw.doviLayerOnly != 0,
+                                doviCompatibility: Int(raw.doviCompatibility), doviELPresent: raw.doviELPresent != 0,
+                                doviLayer: DolbyVisionLayer(rawValue: Int(raw.doviLayer)) ?? .unknown,
                                 intraRefresh: raw.intraRefresh != 0, interlaced: raw.interlaced != 0,
                                 sampleRate: Int(raw.sampleRate), channels: Int(raw.channels),
                                 bitRate: raw.bitRate, language: text(raw.language), title: text(raw.title),

@@ -20,17 +20,10 @@ struct RemuxPlan: Sendable, Equatable {
         /// FFmpeg's AVColorTransferCharacteristic: 16 is PQ, 18 is HLG.
         var colorTransfer = 2
         var doviProfile = -1, doviCompatibility = -1
-        /// Dolby Vision 7's enhancement layer, as its first RPU says (`TVMStream.doviEnhancement`): 2 full (FEL), 1
-        /// minimal (MEL), 0 unknown.
-        var doviEnhancement = 0
-        /// Dolby Vision 7 whose enhancement layer is a stream of its own (`TVMStream.doviSeparateLayer`): a UHD
-        /// Blu-ray's PID 0x1015, a second track. This stream is the base layer, with no RPUs of its own.
-        var doviSeparateLayer = false
-        /// This stream is the enhancement layer alone: never the picture to play by itself.
-        var doviLayerOnly = false
-        /// The Dolby Vision profile of the source the picture comes from: the stream's record, or 7 for a base layer
-        /// whose enhancement layer is a stream of its own; -1 when none.
-        var dolbyVisionProfile: Int { doviProfile > 0 ? doviProfile : doviSeparateLayer ? 7 : -1 }
+        /// The configuration record says an enhancement layer is present (profile 7), and which kind the probe of
+        /// the first access units found (`DolbyVisionLayer`): full is FEL, minimal is MEL.
+        var doviELPresent = false
+        var doviLayer: DolbyVisionLayer = .unknown
         /// x264's intra refresh: its keyframes are recovery points, where AVPlayer can't start a segment.
         var intraRefresh = false
         /// Two fields to each frame, a moment apart (broadcast 1080i).
@@ -46,23 +39,35 @@ struct RemuxPlan: Sendable, Equatable {
         var isAtmos: Bool { kind == .audio && codec == "eac3" && profile == 30 }
     }
     enum Mode: Int32, Sendable { case copy = 0, aac = 1, h264 = 2, hevc = 3 }
-    /// How copied HEVC keeps its Dolby Vision configuration. `profile81`: profile 7 rewritten as 8.1, on an hvc1 entry
-    /// as profile 8 is (`tvm_dovi_unit_p81`).
-    enum DolbyVision: Int32, Sendable { case drop = 0, hvc1 = 1, dvh1 = 2, profile81 = 3 }
+    /// How HEVC keeps its Dolby Vision configuration. `profile81`: profile 7 rewritten as 8.1, on an hvc1 entry
+    /// as profile 8 is (`tvm_dovi_unit_p81`). `fel`: profile 7's two layers composed and re-encoded as 8.1, the
+    /// converted RPU carried in each packet. `baseLayer`: profile 7's HDR10 base alone, its enhancement layer
+    /// and RPU left out (`tvm_dovi_unit_base`).
+    enum DolbyVision: Int32, Sendable { case drop = 0, hvc1 = 1, dvh1 = 2, profile81 = 3, fel = 4, baseLayer = 5 }
     struct Track: Sendable, Equatable {
         var stream: Stream
         var mode: Mode = .copy
         var bitRate = 0
         var channels = 0
         var dolbyVision: DolbyVision = .drop
-        /// Dolby Vision 7 FEL composed from both layers while converting (`DolbyVisionFEL`): re-encoded as HDR10, or
-        /// tone mapped to SDR with `toneMap`. The output carries no Dolby Vision configuration.
-        var composeFEL = false
         /// Converted HDR video becomes SDR (BT.709), for a device that doesn't show HDR.
         var toneMap = false
         /// The size converted video is made at; 0 keeps the stream's.
         var width = 0, height = 0
         var kind: Stream.Kind { stream.kind }
+        /// The route this track took, when it is a full-enhancement-layer title with the switch on: what the
+        /// player's tags name. Nil for MEL, for the switch off, and for everything else.
+        var felRoute: DolbyVisionFELRoute? {
+            guard stream.doviProfile == 7, stream.doviLayer == .full, felLabelled else { return nil }
+            if dolbyVision == .fel { return .composed }
+            if toneMap { return .sdr }
+            if dolbyVision == .profile81 { return .profile81 }
+            if dolbyVision == .baseLayer { return .hdr10 }
+            return nil
+        }
+        /// Whether the full-Dolby-Vision switch was on when this track was planned, so a fallback route is
+        /// named as one (`FEL→P8.1`) rather than as the plain conversion the switch being off asks for.
+        var felLabelled = false
     }
     /// What the device decodes and encodes in hardware.
     struct Device: Sendable {
@@ -72,9 +77,10 @@ struct RemuxPlan: Sendable, Equatable {
         var hdr = true
         /// Whether it plays Dolby Vision 5 as well; without it, that is converted to SDR.
         var dolbyVision = true
-        /// Whether Dolby Vision 7 FEL is composed from both layers (Settings › Full Dolby Vision (FEL), on unless
-        /// turned off, and hardware HEVC to decode both layers and encode the result).
-        var dolbyVisionFEL = false
+        /// Full Dolby Vision (profile 7 FEL): the Settings switch, whether composition can run here at all
+        /// (HEVC hardware decode and encode, the Metal composer), and whether it already failed this launch,
+        /// after which FEL titles open on the next route down (`DolbyVisionFELRoute.decide`).
+        var felEnabled = true, felCapable = true, felRefused = false
         /// The largest picture tone mapping makes, which costs the CPU by the pixel; 0 for no limit.
         var toneMapWidth = 0, toneMapHeight = 0
         /// Whether the player draws bitmap subtitles (PGS, VobSub) itself, so they are offered as (empty) renditions.
@@ -147,8 +153,7 @@ struct RemuxPlan: Sendable, Equatable {
     }
 
     static func make(streams: [Stream], keyframes: [Int64], start: Int64, duration: Int64, size: Int64, device: Device) -> RemuxPlan? {
-        guard duration > 0, let video = streams.first(where: { $0.kind == .video && $0.width > 0 && $0.height > 0 && !$0.doviLayerOnly })
-            ?? streams.first(where: { $0.kind == .video && $0.width > 0 && $0.height > 0 }) else { return nil }
+        guard duration > 0, let video = streams.first(where: { $0.kind == .video && $0.width > 0 && $0.height > 0 }) else { return nil }
         var tracks = [videoTrack(video, device: device)]
         // A sound FFmpeg can't name ("none": a codec it doesn't know, such as some Matroska files' first track) can be
         // neither copied nor decoded to AAC; planned anyway, it failed every segment and nothing played (#4832).
@@ -162,35 +167,30 @@ struct RemuxPlan: Sendable, Equatable {
     static func videoTrack(_ stream: Stream, device: Device) -> Track {
         var track = Track(stream: stream)
         let plain = stream.chroma == 420 || stream.chroma == 0
-        // Dolby Vision 7 with a full enhancement layer, composed from both layers (`DolbyVisionFEL.canCompose`):
-        // decoded and re-encoded as HDR10, or tone mapped to SDR where HDR doesn't show. Where it can't be composed,
-        // the paths below play the base layer alone (8.1, HDR10 or SDR), and the tags say which.
-        if stream.codec == "hevc", device.hevc, device.hevcEncoder,
-           DolbyVisionFEL.canCompose(profile: stream.dolbyVisionProfile, enhancement: stream.doviEnhancement,
-                                     isOn: device.dolbyVisionFEL, hardwareHEVC: true, width: stream.width,
-                                     height: stream.height, frameRate: stream.frameRate, bitDepth: stream.bitDepth,
-                                     chroma: stream.chroma) {
+        // A full enhancement layer (FEL) with the switch on takes the route the device allows, degrading in
+        // order: composition, profile 8.1, the HDR10 base, SDR (`DolbyVisionFELRoute.decide`). Composition
+        // needs the picture as it is (4:2:0, 10-bit, HEVC hardware both ways), so anything else is not capable
+        // here and falls to the next route rather than failing.
+        let fullLayer = stream.doviProfile == 7 && stream.doviLayer == .full
+        track.felLabelled = fullLayer && device.felEnabled
+        let felRoute = fullLayer ? DolbyVisionFELRoute.decide(enabled: device.felEnabled,
+                                                               capable: device.felCapable && device.hevc && device.hevcEncoder
+                                                                   && stream.codec == "hevc" && stream.bitDepth <= 10 && plain,
+                                                               refused: device.felRefused, hdr: device.hdr,
+                                                               dolbyVision: device.dolbyVision) : nil
+        if felRoute == .composed {
             track.mode = .hevc
-            track.composeFEL = true
-            var sized = stream
-            if !device.hdr {
-                track.toneMap = true
-                if device.toneMapWidth > 0, stream.width > device.toneMapWidth || stream.height > device.toneMapHeight {
-                    let scale = min(Double(device.toneMapWidth) / Double(stream.width), Double(device.toneMapHeight) / Double(stream.height))
-                    (track.width, track.height) = (Int(Double(stream.width) * scale / 2) * 2, Int(Double(stream.height) * scale / 2) * 2)
-                    (sized.width, sized.height) = (track.width, track.height)
-                }
-                track.bitRate = videoBitRate(sized, hevc: true)
-            } else {
-                // The whole picture re-encoded: enough bits that the grade the layers make isn't the first thing lost.
-                track.bitRate = min(60_000_000, max(videoBitRate(stream, hevc: true) * 2, 16_000_000))
-            }
+            track.dolbyVision = .fel
+            // The composed picture is the title's own grading at 12 bits, re-encoded once: give the encoder
+            // room a copied base layer had, not the tone-mapped stand-in's rate.
+            let rate = stream.frameRate > 0 ? min(stream.frameRate, 60) : 24
+            track.bitRate = Int(min(max(Double(stream.width * stream.height) * rate * 0.15, 8_000_000), 60_000_000))
             return track
         }
         // Dolby Vision 5 has no HDR10 picture to map: its frames are reshaped into one first (`tvm_compose`), whatever
         // transfer the stream names (often none). It no longer counts as HDR, nor as Dolby Vision.
         let vision5 = stream.doviProfile == 5 && (!device.hdr || !device.dolbyVision)
-        if !device.hdr && [16, 18].contains(stream.colorTransfer) || vision5 {
+        if !device.hdr && ([16, 18].contains(stream.colorTransfer) || felRoute == .sdr) || vision5 {
             track.mode = device.hevcEncoder ? .hevc : .h264
             track.toneMap = true
             var sized = stream
@@ -206,10 +206,10 @@ struct RemuxPlan: Sendable, Equatable {
         case "h264" where stream.bitDepth <= 8 && plain && !stream.intraRefresh: return track
         case "hevc" where device.hevc && stream.bitDepth <= 10 && plain:
             // Profile 5 is Dolby Vision alone; 8 has an HDR10 (or SDR, HLG) base. 7 adds an enhancement layer to an
-            // HDR10 base, which Apple devices don't decode: without it, it is 8.1. Others keep their base only.
-            // A base layer whose enhancement layer, RPUs included, is a stream of its own has nothing to make 8.1 of.
-            track.dolbyVision = stream.doviSeparateLayer ? .drop : stream.doviProfile == 5 ? .dvh1 : stream.doviProfile == 8 ? .hvc1
-                : stream.doviProfile == 7 ? .profile81 : .drop
+            // HDR10 base, which Apple devices don't decode: without it, it is 8.1 — or, where Dolby Vision itself
+            // does not play and this is an FEL title degrading, the HDR10 base alone. Others keep their base only.
+            track.dolbyVision = stream.doviProfile == 5 ? .dvh1 : stream.doviProfile == 8 ? .hvc1
+                : felRoute == .hdr10 ? .baseLayer : stream.doviProfile == 7 ? .profile81 : .drop
             return track
         case "av1" where device.av1 && stream.bitDepth <= 10 && plain: return track
         default: break
@@ -392,11 +392,16 @@ struct RemuxPlan: Sendable, Equatable {
     /// A Dolby Vision 5 picture, served as it is: it has no HDR10 picture to convert to SDR.
     var isDolbyVision: Bool { tracks[0].kind == .video && tracks[0].mode == .copy && tracks[0].dolbyVision == .dvh1 }
 
+    /// The route an FEL title took (`Track.felRoute`), for the player's tags and the fallback retries.
+    var felRoute: DolbyVisionFELRoute? { tracks.first?.felRoute }
+    var isFELComposing: Bool { felRoute == .composed }
+
     var videoRange: String {
         let stream = tracks[0].stream
         if tracks[0].toneMap { return "SDR" }
-        if tracks[0].composeFEL { return "PQ" }
         if tracks[0].mode == .copy, tracks[0].dolbyVision == .dvh1 { return "PQ" }
+        // A composed FEL picture is BT.2020 PQ whatever the container said of its base layer.
+        if tracks[0].dolbyVision == .fel { return "PQ" }
         return stream.colorTransfer == 16 ? "PQ" : stream.colorTransfer == 18 ? "HLG" : "SDR"
     }
 
@@ -503,9 +508,10 @@ struct RemuxPlan: Sendable, Equatable {
         }
     }
 
-    /// A profile 8 picture's Dolby Vision entry for SUPPLEMENTAL-CODECS (profile 7's too, made 8.1).
+    /// A profile 8 picture's Dolby Vision entry for SUPPLEMENTAL-CODECS (profile 7's too, made 8.1, and a
+    /// composed FEL picture re-encoded as 8.1).
     func supplementalCodec(initialization data: Data) -> String? {
-        guard tracks[0].mode == .copy, [.hvc1, .profile81].contains(tracks[0].dolbyVision),
+        guard tracks[0].mode == .copy && [.hvc1, .profile81].contains(tracks[0].dolbyVision) || tracks[0].dolbyVision == .fel,
               let dovi = Self.box("dvcC", in: data) ?? Self.box("dvvC", in: data), let value = Self.doviCodec(dovi) else { return nil }
         guard let brand = [1: "db1p", 2: "db2g", 4: "db4h"][value.compatibility] else { return nil }
         return "\(value.codec)/\(brand)"

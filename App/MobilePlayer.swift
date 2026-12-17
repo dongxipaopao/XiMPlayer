@@ -39,8 +39,6 @@ struct MobilePlayerView: View {
     @State private var importsSubtitleFile = false
     @State private var asksSubtitleAddress = false
     @State private var searchesSubtitles = false
-    /// The TV sign-in that plays this Quark or UC file's original instead of the drive's compressed copy.
-    @State private var tvSignIn: CloudDriveQRLogin.Drive?
     @State private var nowPlaying = VideoNowPlaying()
     /// Save Frame in the options (#1342).
     @State private var frames = FrameSaver()
@@ -122,7 +120,13 @@ struct MobilePlayerView: View {
                 .onChange(of: pip.active) { _, active in session.subtitles.native = active }
                 // Playing in its window or on another device: the seek bar's preview opens no second reader (#1600).
                 .onChange(of: pip.active || playingOn != nil, initial: true) { _, away in clock.streamPreviews = !away }
-                .onChange(of: allowsPictureInPicture, initial: true) { _, allowed in pip.startsWhenLeaving = allowed }
+                .onChange(of: allowsPictureInPicture, initial: true) { _, allowed in pip.startsWhenLeaving = allowed && !session.dolbyVisionFELActive }
+                // A picture composed from both FEL layers plays here only: no Picture in Picture window, and
+                // leaving the app doesn't start one. One already up comes back.
+                .onChange(of: session.dolbyVisionFELActive, initial: true) { _, fel in
+                    pip.startsWhenLeaving = allowsPictureInPicture && !fel
+                    if fel { pip.stop() }
+                }
                 // A connected display (USB-C, HDMI) takes the same Picture Size: Fill covers a monitor of another
                 // shape, as asked in #1151.
                 .onChange(of: videoFill, initial: true) { _, fill in ExternalDisplay.shared.gravity = fill.gravity }
@@ -264,7 +268,6 @@ struct MobilePlayerView: View {
                                        canSeek: seekable, canBoost: boosts && !holding, item: clock.item.map(ObjectIdentifier.init),
                                        action: keyboardAction))
         .subtitleImport(files: $importsSubtitleFile, address: $asksSubtitleAddress, search: $searchesSubtitles, subtitles: session.externalSubtitles)
-        .driveTVSignIn($tvSignIn) {}
         .playerEpisodesSheet(isPresented: $showsEpisodes, channel: channel)
         .sheet(isPresented: $showsSkip) { EpisodeSkipSettingsView(session: session).playerSheet().environment(store) }
         .animation(.easeOut(duration: 0.2), value: showsChannels)
@@ -277,7 +280,7 @@ struct MobilePlayerView: View {
     private var keyboardEnabled: Bool {
         UIDevice.current.userInterfaceIdiom == .pad && scenePhase == .active && !locked && !pip.active && playingOn == nil
             && !importsSubtitleFile && !asksSubtitleAddress && !searchesSubtitles && !showsEpisodes && !showsChannels
-            && !showsSkip && tvSignIn == nil
+            && !showsSkip
     }
 
     private func keyboardAction(_ action: PlaybackKeyboard.Action) {
@@ -850,16 +853,20 @@ struct MobilePlayerView: View {
     /// The buttons share one glass capsule with the options menu (`chromeGroup`), so none has glass of its own.
     private var toolbar: some View {
         HStack(spacing: 0) {
-            // With Yingxia found on an Apple TV or Mac, one menu holds those and AirPlay.
-            if tvBrowser.receivers.isEmpty && CastController.shared.devices.isEmpty {
-                AirPlayButton()
-            } else {
-                PlayOnButton(channel: channel, session: session, browser: tvBrowser) { receiver in
-                    session.player.pause()
-                    playingOn = receiver
+            // With Yingxia found on an Apple TV or Mac, one menu holds those and AirPlay. A picture composed
+            // from both FEL layers is made on this device for this display: neither it nor Picture in Picture
+            // is offered while it plays.
+            if !session.dolbyVisionFELActive {
+                if tvBrowser.receivers.isEmpty && CastController.shared.devices.isEmpty {
+                    AirPlayButton()
+                } else {
+                    PlayOnButton(channel: channel, session: session, browser: tvBrowser) { receiver in
+                        session.player.pause()
+                        playingOn = receiver
+                    }
                 }
             }
-            if pip.supported && allowsPictureInPicture {
+            if pip.supported && allowsPictureInPicture && !session.dolbyVisionFELActive {
                 Button { pip.toggle() } label: {
                     Image(systemName: pip.active ? "pip.exit" : "pip.enter").font(.headline).frame(width: 22, height: 22)
                 }
@@ -903,13 +910,6 @@ struct MobilePlayerView: View {
     private var optionsMenu: some View {
         Menu {
             if session.qualities.count > 1 { Menu(L10n.text("Quality")) { QualityPicker(session: session) } }
-            // A Quark or UC file playing as the drive's compressed copy: its TV sign-in plays the original.
-            if session.playsDriveCopy, let drive = DriveTVSignIn.offered(for: channel) {
-                Section(L10n.text("Playing a compressed copy")) {
-                    Button { tvSignIn = drive } label: { Label(L10n.text("Play Original Quality…"), systemImage: "tv") }
-                        .accessibilityIdentifier("player.tvSignIn")
-                }
-            }
             // SDR to HDR (T270c): the only Picture switch the fork carries.
             if VideoEnhancement.canConvertHDR {
                 Section(L10n.text("Picture")) {

@@ -2646,17 +2646,11 @@
 /* 网易云分享歌单 */
 "Reading the link" = "リンクを読み込み中";
 "This link is no longer valid" = "このリンクは無効です";
-"Original Quality (Quark TV Sign-In)" = "オリジナル画質（Quark TV でサインイン）";
-"Original Quality (UC TV Sign-In)" = "オリジナル画質（UC TV でサインイン）";
-"Yingxia signs in as the drive's TV app, which plays original files for free accounts too." = "映匣はドライブの TV アプリとしてサインインします。無料アカウントでもオリジナルのファイルを再生できます。";
-"Original Quality" = "オリジナル画質";
-"Free Quark and UC accounts get only a compressed copy of large videos through the web sign-in: lower resolution, without HDR, extra sound tracks or subtitles. Sign in as the drive's TV app too, and Cloud Files and Quark/UC share links play the original file. That sign-in goes through the TV app's partner service." = "Quark と UC の無料アカウントは、Web のサインインでは大きな動画を圧縮版でしか再生できません（解像度が低く、HDR、ほかの音声トラック、字幕はありません）。ドライブの TV アプリとしてもサインインすると、クラウドファイルと Quark/UC の共有リンクでオリジナルのファイルを再生できます。このサインインは TV アプリの提携サービスを経由します。";
-"Playing a compressed copy" = "圧縮版を再生中";
-"Play Original Quality…" = "オリジナル画質で再生…";
-"Quark TV Sign-In" = "Quark TV サインイン";
-"UC TV Sign-In" = "UC TV サインイン";
-"Couldn't save the sign-in. Try again." = "サインインを保存できませんでした。もう一度お試しください。";
-"With the drive's TV sign-in, a Quark or UC share plays in original quality; the video may be saved into the “%@” folder of your drive first, and deleted again after 24 hours." = "ドライブの TV サインインがあると、Quark や UC の共有はオリジナル画質で再生されます。動画は先にドライブの「%@」フォルダに保存されることがあり、24 時間後に削除されます。";
+/* 夸克/UC 原画与转码提示 */
+"Playing the drive's transcoded copy" = "クラウドの変換版を再生中";
+"Original-quality playback" = "オリジナル画質で再生";
+"TV sign-in (scan the code)" = "TVログイン（コードをスキャン）";
+"A UC share plays straight from the share. Only when the original can't play does the drive's transcoded copy play instead." = "UCの共有は共有から直接再生されます。オリジナルが再生できない場合のみ、クラウドの変換版が再生されます。";
 
-"Full Dolby Vision (FEL)" = "完全な Dolby Vision（FEL）";
-"Dolby Vision profile 7 with a full enhancement layer (FEL, the two-layer format of UHD Blu-ray discs) is composed from both layers while it plays, as it was graded, and re-encoded as HDR10 (or SDR on a screen without HDR). Off, or where this device can't compose it in real time, only its base layer plays, as Dolby Vision 8.1." = "Dolby Vision プロファイル 7 のフル拡張レイヤー（FEL、UHD ブルーレイの 2 層形式）を再生時に 2 つのレイヤーから合成し、本来のグレーディングどおりに HDR10（HDR のない画面では SDR）として再エンコードします。オフの場合や、このデバイスでリアルタイムに合成できない場合は、ベースレイヤーのみが Dolby Vision 8.1 として再生されます。";
+"Full Dolby Vision (FEL)" = "完全なDolby Vision (FEL)";
+"Profile 7 titles with a full enhancement layer (FEL, as on UHD Blu-ray) are composed from both layers, keeping the detail the enhancement layer carries. Picture in Picture and AirPlay are unavailable while one plays. When this device cannot compose it, playback falls back to profile 8.1, then HDR10, then SDR." = "フルエンハンスメントレイヤー（FEL、UHD Blu-rayなど）を持つプロファイル7のタイトルは、両レイヤーを合成して再生し、エンハンスメントレイヤーの細部を保持します。合成再生中はピクチャ・イン・ピクチャとAirPlayは使えません。このデバイスで合成できない場合、再生はプロファイル8.1、HDR10、SDRの順にフォールバックします。";

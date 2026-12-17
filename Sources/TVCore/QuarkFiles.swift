@@ -2,15 +2,14 @@ import Foundation
 
 /// Quark and UC Drive through their web API, signed in with the account saved under Cloud Drive
 /// Accounts. Every API answer refreshes the `__puus` cookie, and the CDN refuses a download
-/// (HTTP 412) without the latest one, so the cookies live here, not only in the saved account. When the web API won't
-/// hand over an original (a free account and a large file), the drive's TV sign-in, if there is one, gets it (`QuarkTV`).
+/// (HTTP 412) without the latest one, so the cookies live here, not only in the saved account.
 actor QuarkFiles {
     enum Service { case quark, uc }
     static let quark = QuarkFiles(.quark)
     static let uc = QuarkFiles(.uc)
     /// Quark with no sign-in: reads a public share and its preview link, which need no account.
     static let quarkGuest = QuarkFiles(.quark, guest: true)
-    /// UC with no sign-in: reads a public share, for a viewer signed in only as the TV app (`QuarkTV`).
+    /// UC with no sign-in: a public UC share lists and previews without an account, as a Quark share does.
     static let ucGuest = QuarkFiles(.uc, guest: true)
     static let userAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36"
 
@@ -21,13 +20,10 @@ actor QuarkFiles {
     /// The saved cookie the jar was built from; signing in again starts a new jar.
     private var signedIn = ""
     private var jar = CookieJar()
-    /// The drive signed in as its TV app, which hands free accounts the originals the web API won't.
-    private let tv: QuarkTV
 
-    init(_ service: Service, guest: Bool = false, session: URLSession? = nil, account: (@Sendable () -> String)? = nil, tv: QuarkTV? = nil) {
+    init(_ service: Service, guest: Bool = false, session: URLSession? = nil, account: (@Sendable () -> String)? = nil) {
         self.service = service
         self.guest = guest
-        self.tv = tv ?? QuarkTV.shared(service == .quark ? .quark : .uc)
         self.session = session ?? {
             let configuration = URLSessionConfiguration.ephemeral
             configuration.httpShouldSetCookies = false
@@ -85,41 +81,24 @@ actor QuarkFiles {
             }
         }
         guard CloudFile.kind(of: name) == .video else { throw CloudFilesError.unsupportedFormat((name as NSString).pathExtension) }
-        let copy = try await transcoded(id, name: name)
-        Diagnostics.shared.record(.info, "files", "\(service) route=transcoded \(copy.source.length) bytes playlist=\(copy.playlist)")
+        return try await transcodedStream(id, name: name)
+    }
+
+    /// The drive's transcoded copy as a playable address, marked as a copy (`CloudStreams.markCopy`) so the
+    /// player can say a transcoded version is playing. `share` names the share a file belongs to when it isn't
+    /// in the viewer's own drive (a UC share file that can't play as it is stored).
+    func transcodedStream(_ id: String, name: String, share: QuarkShare.Address? = nil, fileToken: String? = nil,
+                          stoken: String? = nil) async throws -> URL {
+        let copy = try await transcoded(id, name: name, share: share, fileToken: fileToken, stoken: stoken)
+        Diagnostics.shared.record(.info, "files", "\(service) transcoded copy \(copy.source.length) bytes playlist=\(copy.playlist)")
         // Most transcoded copies are HLS (`format: m3u8`): a playlist of segments, not the bytes of one file.
         if copy.playlist { return CloudStreams.markCopy(CloudStreams.registerPlaylist(copy.source.url, headers: copy.source.headers)) }
-        return CloudStreams.markCopy(CloudStreams.register(copy.source) { [self] in try? await transcoded(id, name: name).source })
+        return CloudStreams.markCopy(CloudStreams.register(copy.source) { [self] in
+            try? await transcoded(id, name: name, share: share, fileToken: fileToken, stoken: stoken).source
+        })
     }
 
-    /// The file as it is stored: from the web API, else from the TV sign-in when the web API refuses it (code 23018,
-    /// "download file size limit", for a free account) or there is no web sign-in at all. The diagnostics say which
-    /// served it, never the file or its link.
     func original(_ id: String, name: String) async throws -> CloudStreams.Source {
-        let refusal: Error
-        do {
-            let source = try await webOriginal(id, name: name)
-            Diagnostics.shared.record(.info, "files", "\(service) route=web-original")
-            return source
-        } catch is CancellationError {
-            throw CancellationError()
-        } catch {
-            refusal = error
-        }
-        guard await tv.signedIn else { throw refusal }
-        do {
-            let source = try await tv.original(id, name: name)
-            Diagnostics.shared.record(.info, "files", "\(service) route=tv-original")
-            return source
-        } catch is CancellationError {
-            throw CancellationError()
-        } catch {
-            Diagnostics.shared.record(.warning, "files", "\(service) tv original failed: \(QuarkTV.describe(error))")
-            throw refusal
-        }
-    }
-
-    private func webOriginal(_ id: String, name: String) async throws -> CloudStreams.Source {
         let answer = try await call("/file/download?\(query)", body: ["fids": [id]])
         guard let item = (answer["data"] as? [[String: Any]])?.first, let address = item["download_url"] as? String,
               let url = URL(string: address), let size = (item["size"] as? NSNumber)?.intValue, size > 0 else {
@@ -128,9 +107,17 @@ actor QuarkFiles {
         return CloudStreams.Source(url: url, headers: cdnHeaders, length: size, name: name)
     }
 
-    /// The best transcoded copy this account may play: free accounts get the lower resolutions.
-    private func transcoded(_ id: String, name: String) async throws -> (source: CloudStreams.Source, playlist: Bool) {
-        let answer = try await call("/file/v2/play?\(query)", body: ["fid": id, "resolutions": "normal,low,high,super,2k,4k", "supports": "fmp4,m3u8"])
+    /// The best transcoded copy this account may play: free accounts get the lower resolutions. A share file
+    /// carries its share's id, token and file token, as its download link does, so the preview is the share's.
+    func transcoded(_ id: String, name: String, share: QuarkShare.Address? = nil, fileToken: String? = nil,
+                    stoken: String? = nil) async throws -> (source: CloudStreams.Source, playlist: Bool) {
+        var body: [String: Any] = ["fid": id, "resolutions": "normal,low,high,super,2k,4k", "supports": "fmp4,m3u8"]
+        if let share {
+            body["pwd_id"] = share.id
+            if let stoken { body["stoken"] = stoken }
+            if let fileToken { body["fid_token"] = fileToken }
+        }
+        let answer = try await call("/file/v2/play?\(query)", body: body)
         let videos = ((answer["data"] as? [String: Any])?["video_list"] as? [[String: Any]]) ?? []
         let ranks = ["4k", "2k", "super", "high", "normal", "low"]
         let playable = videos.compactMap { video -> (rank: Int, url: URL, size: Int, playlist: Bool)? in

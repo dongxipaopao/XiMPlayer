@@ -145,39 +145,120 @@ struct DolbyVisionTests {
         #expect(profile81(Array(lengths([slice]).dropLast()), lengthSize: 4) == nil)
     }
 
-    /// Dolby Vision 7 whole: a full enhancement layer's RPU says how its residual is added to the base layer, and the
-    /// layer's NAL units come out of the access unit unwrapped. A minimal layer and profile 8.1 have nothing to add.
-    @Test func aFullEnhancementLayerIsReadAndAdded() throws {
-        var mapping = TVMEnhancement()
-        let fel = try rpu("fel-p7")
-        #expect(tvm_dovi_enhancement(fel, fel.count, &mapping) == 1)
-        #expect(mapping.blDepth == 10 && mapping.elDepth == 10 && mapping.vdrDepth == 12 && mapping.pivots.0 >= 2)
-        var other = TVMEnhancement()
-        for name in ["mel-p7", "mel-p81", "fel-p81"] {
-            let unit = try rpu(name)
-            #expect(tvm_dovi_enhancement(unit, unit.count, &other) == 0, "\(name)")
+
+    /// FEL or MEL is told from the access unit alone: a full layer needs its RPU's residual parameters and an
+    /// enhancement-layer picture; a dummy type 63 unit (parameter sets only) or either half alone is not FEL.
+    @Test func fullAndMinimalLayersAreToldApart() throws {
+        let slice: [UInt8] = [0x02, 0x01, 0xd0, 0x2a, 0x80]
+        let layerSlice: [UInt8] = [0x7e, 0x01, 0x02, 0x01, 0xd0, 0x2a, 0x80]   // a slice inside type 63
+        let layerSets: [UInt8] = [0x7e, 0x01, 0x40, 0x01, 0x0c, 0x01, 0xff, 0xff]   // its VPS alone
+        func lengths(_ units: [[UInt8]]) -> [UInt8] { units.flatMap { [0, 0, UInt8($0.count >> 8), UInt8($0.count & 0xff)] + $0 } }
+        func probe(_ units: [[UInt8]]) -> TVMDolbyVisionProbe {
+            var out = TVMDolbyVisionProbe()
+            let unit = lengths(units)
+            #expect(tvm_dovi_unit_probe(unit, unit.count, 4, &out) == 0)
+            return out
         }
+        func layer(_ units: [[UInt8]]) -> DolbyVisionLayer {
+            let found = probe(units)
+            return .classify(profile: 7, elPresent: true, hasEnhancementSlice: found.enhancementSlice != 0,
+                             rpuMinimal: found.rpu != 0 ? found.rpuMinimal != 0 : nil)
+        }
+        let mel = try rpu("mel-p7"), fel = try rpu("fel-p7")
+        #expect(layer([slice, layerSlice, fel]) == .full)
+        #expect(layer([slice, layerSlice, mel]) == .minimal)
+        #expect(layer([slice, layerSets, mel]) == .minimal)
+        // An FEL RPU whose layer brings no picture, and a layer picture with no readable RPU: unknown, so the
+        // title plays as profile 8.1 rather than composing nothing under FEL's name.
+        #expect(layer([slice, layerSets, fel]) == .unknown)
+        #expect(layer([slice, layerSlice]) == .unknown)
         var broken = fel
         broken[20] ^= 0x10
-        #expect(tvm_dovi_enhancement(broken, broken.count, &other) == -1)
-        // The layer's code for zero adds nothing; codes either side of it add the same, with opposite signs, and never
-        // more than the RPU's maximum (in 16 bits here).
-        let zero = mapping.offset.0, limit = Int32(mapping.maximum.0 >> Int64(mapping.denom - 16)) + 1
-        #expect(tvm_enhancement_residual(&mapping, 0, zero) == 0)
-        for step in [Int32(1), 7, 100, 511] {
-            let above = tvm_enhancement_residual(&mapping, 0, zero + step), below = tvm_enhancement_residual(&mapping, 0, zero - step)
-            #expect(above > 0 && abs(above + below) <= 1 && above <= limit, "step \(step): \(above), \(below)")
+        #expect(layer([slice, layerSlice, broken]) == .unknown)
+        // Not profile 7, or no enhancement layer in its configuration: never FEL.
+        #expect(DolbyVisionLayer.classify(profile: 8, elPresent: true, hasEnhancementSlice: true, rpuMinimal: false) == .unknown)
+        #expect(DolbyVisionLayer.classify(profile: 7, elPresent: false, hasEnhancementSlice: true, rpuMinimal: false) == .unknown)
+    }
+
+    /// The enhancement layer unwraps to its own Annex B packet, the RPU converts alone for a composed packet,
+    /// and the HDR10 base keeps neither.
+    @Test func layersAndRPUComeOutOfTheAccessUnit() throws {
+        let slice: [UInt8] = [0x02, 0x01, 0xd0, 0x2a, 0x80]
+        let layerSlice: [UInt8] = [0x7e, 0x01, 0x02, 0x01, 0xd0, 0x2a, 0x80]
+        func lengths(_ units: [[UInt8]]) -> [UInt8] { units.flatMap { [0, 0, UInt8($0.count >> 8), UInt8($0.count & 0xff)] + $0 } }
+        let fel = try rpu("fel-p7"), fel81 = try rpu("fel-p81")
+        let unit = lengths([slice, layerSlice, fel])
+        var out = [UInt8](repeating: 0, count: unit.count * 2 + 1024)
+        var size = tvm_dovi_extract_el(unit, unit.count, 4, &out, out.count)
+        #expect(Array(out.prefix(size)) == [0, 0, 0, 1] + Array(layerSlice.dropFirst(2)))
+        size = tvm_dovi_rpu_p81(unit, unit.count, 4, &out, out.count)
+        #expect(Array(out.prefix(size)) == fel81)
+        size = tvm_dovi_unit_base(unit, unit.count, 4, &out, out.count)
+        #expect(Array(out.prefix(size)) == lengths([slice]))
+        // No enhancement layer and no RPU: nothing to extract, the base is the unit itself.
+        let plain = lengths([slice])
+        #expect(tvm_dovi_extract_el(plain, plain.count, 4, &out, out.count) == 0)
+        #expect(tvm_dovi_rpu_p81(plain, plain.count, 4, &out, out.count) == 0)
+    }
+
+    /// An FEL mapping that keeps its base as it is and adds the residual the fixture's NLQ parameters describe:
+    /// offset 512, a slope of 1/4096, clamped to ±0.125.
+    private func felMapping() -> TVMFelMapping {
+        var mapping = TVMFelMapping()
+        for c in 0..<3 {
+            mapping.curves.set(\.pieces, c, Int32(1))
+            mapping.curves.set(\.pivots, c * 9 + 1, Float(1023) / 1024)
+            mapping.curves.set(\.poly, c * 8 * 3 + 1, Float(1))
         }
-        for code in [Int32(64), 300, 512, 940] {
-            let predicted = tvm_enhancement_predict(&mapping, 0, code, code, 512, 512)
-            #expect(tvm_enhancement_sample(&mapping, 0, code, zero, code, 512, 512) == min((predicted + 8) >> 4, 4095), "code \(code)")
+        mapping.nlqOffset = (512, 512, 512)
+        mapping.nlqSlope = (1.0 / 4096, 1.0 / 4096, 1.0 / 4096)
+        mapping.nlqMax = (0.125, 0.125, 0.125)
+        mapping.blBitDepth = 10
+        mapping.elBitDepth = 10
+        return mapping
+    }
+
+    @Test func theResidualIsAddedBackThroughTheNLQ() {
+        var mapping = felMapping()
+        func pixel(_ base: [Float], _ el: [Float]) -> [Float] {
+            var out = [Float](repeating: 0, count: 3)
+            tvm_fel_pixel(&mapping, base, el, &out)
+            return out
         }
-        // The access unit's layer, unwrapped (the two bytes that made it type 63 gone), and where its RPU is.
-        let slice: [UInt8] = [0x02, 0x01, 0xd0, 0x2a, 0x80], layer: [UInt8] = [0x7e, 0x01, 0x40, 0x01, 0x0c, 0x01, 0xff, 0xff]
-        let unit: [UInt8] = [slice, layer, fel].flatMap { [0, 0, UInt8($0.count >> 8), UInt8($0.count & 0xff)] + $0 }
-        var out = [UInt8](repeating: 0, count: 64), found: UnsafePointer<UInt8>?, size = 0
-        let written = unit.withUnsafeBufferPointer { tvm_dovi_layers($0.baseAddress, unit.count, 4, &out, out.count, &found, &size) }
-        #expect(written == 10 && Array(out.prefix(max(written, 0))) == [0, 0, 0, 6] + layer.dropFirst(2) && size == fel.count, "\(written), \(size)")
+        // At the offset there is no residual; either side of it the residual is the distance over 4096.
+        #expect(pixel([0.5, 0.5, 0.5], [512, 768, 256]) == [0.5, 0.5625, 0.4375])
+        // Clamped to the range the residual was quantized into, and the picture to 0...1.
+        #expect(pixel([0.5, 0.95, 0.05], [1023, 1023, 0]) == [0.625, 1, 0])
+        // The dead zone's threshold widens the residual away from the offset, never at it.
+        mapping.nlqThreshold = (0.01, 0.01, 0.01)
+        let widened = pixel([0.5, 0.5, 0.5], [512, 768, 256])
+        #expect(abs(widened[0] - 0.5) < 0.0001 && abs(widened[1] - 0.5725) < 0.0001 && abs(widened[2] - 0.4275) < 0.0001)
+        // A disabled residual (a minimal layer) keeps the reshaped base alone.
+        mapping.disableResidual = 1
+        #expect(pixel([0.5, 0.5, 0.5], [1023, 0, 1023]) == [0.5, 0.5, 0.5])
+    }
+
+    /// The GPU composes as the CPU does: flat layers, so the enhancement layer's scaling can't differ.
+    @Test func theGPUComposesAsTheCPUDoes() throws {
+        let composer = try #require(tvm_composer_create())
+        defer { tvm_composer_free(composer) }
+        var mapping = felMapping()
+        let base = try buffer(64, 32), enhancement = try buffer(32, 16), target = try buffer(64, 32)
+        fill(base) { _, _, _ in 512 }
+        fill(enhancement) { plane, x, _ in plane == 0 ? 768 : x % 2 == 0 ? 256 : 512 }
+        #expect(tvm_compose_fel(composer, &mapping, Unmanaged.passUnretained(base).toOpaque(),
+                                Unmanaged.passUnretained(enhancement).toOpaque(),
+                                Unmanaged.passUnretained(target).toOpaque(), nil) == 0)
+        read(target) { luma, chroma in
+            #expect(luma(0, 0) == 576 && luma(63, 31) == 576)
+            #expect(chroma(0, 0, 0) == 448 && chroma(0, 0, 1) == 512)
+        }
+        // Left running, then waited on: the same picture.
+        var job: OpaquePointer?
+        #expect(tvm_compose_fel(composer, &mapping, Unmanaged.passUnretained(base).toOpaque(),
+                                Unmanaged.passUnretained(enhancement).toOpaque(),
+                                Unmanaged.passUnretained(target).toOpaque(), &job) == 0)
+        #expect(job != nil && tvm_fel_job_wait(job) == 0)
     }
 
     /// Hands `body` the 10-bit codes of Y at (x, y) and of chroma `component` (0 Cb, 1 Cr) at its own (x, y).

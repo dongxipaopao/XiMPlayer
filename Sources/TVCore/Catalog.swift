@@ -275,6 +275,9 @@ public struct CatalogClient: Sendable {
     public private(set) var sniffAds: [String] = []
     public private(set) var sniffRules: [SniffRule] = []
     public private(set) var sniffer: (any WebSniffing)?
+    /// Plays a Quark or UC share address (`QuarkShare.play`, with the saved sign-in when there is one).
+    /// A seam for tests; every other caller leaves it.
+    var sharePlayer: @Sendable (String) async throws -> URL = { try await QuarkShare.play($0) }
     /// A merged source runs against its own subscription, whatever `origin` and `jarURL` the caller has.
     public init(site: Site, origin: URL, http: HTTPClient = HTTPClient(), jarURL: URL? = nil) {
         self.site = site; self.origin = site.origin(or: origin); self.http = http; self.jarURL = site.spider(or: jarURL)
@@ -497,11 +500,17 @@ public struct CatalogClient: Sendable {
            let video = try? JSONDecoder().decode(Video.self, from: data), video.id == id { return video }
         var json = try await request(["ac": "detail", "ids": id])
         if let list = json["list"]?.array {
-            json["list"] = .array(list.map { item in
-                guard var fields = item.object else { return item }
+            var items: [JSONValue] = []
+            for item in list {
+                guard var fields = item.object else { items.append(item); continue }
                 if fields["vod_id"] == nil { fields["vod_id"] = .string(id) }
-                return .object(fields)
-            })
+                // A Quark or UC share link among a generic source's lines becomes one episode per video in
+                // the share, as a Telegram post's does; each then plays through `QuarkShare`. Telegram and
+                // Cloud Files answer their own details, so they are left as they are.
+                if !site.isTelegram, !site.isCloudFiles { fields = await TelegramSource.expandQuarkShares(fields) }
+                items.append(.object(fields))
+            }
+            json["list"] = .array(items)
         }
         let result = CatalogPage(json: json, origin: origin)
         guard let video = result.videos.first else { throw TVError.unsupported(L10n.text("The API did not return video details.")) }
@@ -527,6 +536,14 @@ public struct CatalogClient: Sendable {
         return try await resolvePlayback(plan, choice: plan.choices[0])
     }
 
+    /// A Quark (`pan.quark.cn/s/…`) or UC (`drive.uc.cn/s/…`, `fast.uc.cn/s/…`) share address, trimmed;
+    /// nil for anything else. A generic source's share line plays through `QuarkShare` (the saved sign-in
+    /// is used automatically), not through the source or web detection.
+    static func shareAddress(_ text: String) -> String? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return QuarkShare.address(trimmed) == nil ? nil : trimmed
+    }
+
     static func playbackClick(site: Site, result: [String: JSONValue]?) -> String {
         let siteClick = site.raw["click"]?.string?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         if !siteClick.isEmpty { return siteClick }
@@ -537,6 +554,12 @@ public struct CatalogClient: Sendable {
         // Timing only (durations, source key and type), kept in the local diagnostics log: no address, title or token.
         let timingStart = ContinuousClock.now
         defer { Diagnostics.shared.record(.info, "play.timing", "phase=prepare source=\(site.key) type=\(site.type) duration=\(timingStart.duration(to: .now))") }
+        // A share link as the episode's own address: the source isn't asked at all, `resolvePlayback` plays
+        // it through `QuarkShare`. Telegram keeps its own share handling, Cloud Files its own files.
+        if !site.isTelegram, !site.isCloudFiles, let share = Self.shareAddress(episode.address) {
+            return PlaybackPlan(choices: [PlaybackChoice(id: 0, name: episode.name, address: share)], headers: [:],
+                                group: episode.flag, requiresWebDetection: false)
+        }
         var headers = site.raw["header"]?.object?.compactMapValues(\.string) ?? [:]
         if site.type == 4 || site.type == 3 {
             var params = ["play": episode.address, "flag": episode.flag]
@@ -630,6 +653,24 @@ public struct CatalogClient: Sendable {
         // "Enter a valid HTTP or HTTPS URL" (T553, from the user's log: transcoded copy made, then play error TVError 2).
         if let url = URL(string: choice.address), url.scheme == CloudStreams.scheme {
             return Channel(name: choice.name, group: plan.group, url: url, headers: [:])
+        }
+        // A Quark or UC share link, whether it was the episode's address or what the source handed back:
+        // played through `QuarkShare` (original first, the saved sign-in used automatically), never sniffed.
+        // Telegram resolves its own share lines before they reach here.
+        if !site.isTelegram, let share = Self.shareAddress(choice.address) {
+            do {
+                let url = try await sharePlayer(share)
+                return Channel(name: choice.name, group: plan.group, url: url, headers: [:],
+                               subtitles: plan.subtitles, skips: plan.skips)
+            } catch CloudFilesError.signInRequired(_) {
+                if QuarkShare.address(share)?.uc == true {
+                    throw TVError.unsupported(L10n.text("Sign in to UC Drive under Cloud Drive Accounts first, then play this line again."))
+                }
+                throw TVError.unsupported(L10n.text("Quark didn't offer this share for playing without an account. Sign in to Quark under Cloud Drive Accounts, then play this line again."))
+            } catch TVError.invalidURL {
+                Diagnostics.shared.record(.info, "catalog", "share line gave an invalid address: \(share.prefix(120))")
+                throw TVError.unsupported(L10n.text("Quark returned no usable video address for this file. Try again, or play another line."))
+            }
         }
         if !plan.requiresWebDetection || Self.isDirectMedia(choice.address) {
             return try await playResolved(plan, choice: choice)

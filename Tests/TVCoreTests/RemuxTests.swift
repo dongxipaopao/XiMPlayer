@@ -96,38 +96,6 @@ import VideoToolbox
         // Dolby Vision 5 keeps its own sample entry, 8 its HDR10 base with the configuration, 7 becomes 8.1.
         let vision = { (profile: Int) in RemuxPlan.videoTrack(Stream(index: 0, kind: .video, codec: "hevc", width: 3840, height: 2160, bitDepth: 10, doviProfile: profile), device: device).dolbyVision }
         #expect(vision(5) == .dvh1 && vision(8) == .hvc1 && vision(7) == .profile81 && vision(4) == .drop && vision(-1) == .drop)
-        // Dolby Vision 7 FEL composed from both layers where the setting and the device allow it: re-encoded as
-        // HDR10, or tone mapped to SDR where HDR doesn't show. Off, a minimal layer, or too fast a picture falls
-        // back to the base layer alone (8.1, or SDR), never to a composed name.
-        var felDevice = device
-        felDevice.dolbyVisionFEL = true
-        let fel = Stream(index: 0, kind: .video, codec: "hevc", width: 3840, height: 2160, bitDepth: 10,
-                         frameRate: 23.976, colorTransfer: 16, doviProfile: 7, doviEnhancement: 2)
-        let composed = RemuxPlan.videoTrack(fel, device: felDevice)
-        #expect(composed.composeFEL && composed.mode == .hevc && !composed.toneMap && composed.dolbyVision == .drop && composed.bitRate >= 16_000_000)
-        #expect(RemuxPlan(tracks: [composed], bounds: [0, 1_000_000]).videoRange == "PQ")
-        var felSDR = felDevice
-        felSDR.hdr = false
-        (felSDR.toneMapWidth, felSDR.toneMapHeight) = (1920, 1080)
-        let composedSDR = RemuxPlan.videoTrack(fel, device: felSDR)
-        #expect(composedSDR.composeFEL && composedSDR.toneMap && composedSDR.width == 1920 && composedSDR.height == 1080)
-        let off = RemuxPlan.videoTrack(fel, device: device)
-        #expect(!off.composeFEL && off.mode == .copy && off.dolbyVision == .profile81)
-        var mel = fel
-        mel.doviEnhancement = 1
-        #expect(!RemuxPlan.videoTrack(mel, device: felDevice).composeFEL)
-        var fast = fel
-        fast.frameRate = 59.94
-        let fastTrack = RemuxPlan.videoTrack(fast, device: felDevice)
-        #expect(!fastTrack.composeFEL && fastTrack.dolbyVision == .profile81)
-        // A base layer whose enhancement layer is a stream of its own composes too; without composing it is HDR10,
-        // with nothing to make 8.1 of.
-        var separate = fel
-        separate.doviProfile = -1
-        separate.doviSeparateLayer = true
-        #expect(separate.dolbyVisionProfile == 7 && RemuxPlan.videoTrack(separate, device: felDevice).composeFEL)
-        let separateOff = RemuxPlan.videoTrack(separate, device: device)
-        #expect(!separateOff.composeFEL && separateOff.mode == .copy && separateOff.dolbyVision == .drop)
         // Where AVPlayer shows no HDR, HDR10 and HLG pictures are converted to SDR and declared so.
         let sdr = RemuxPlan.Device(hevc: true, av1: false, hevcEncoder: true, hdr: false)
         let hdr10 = Stream(index: 0, kind: .video, codec: "hevc", width: 3840, height: 1608, bitDepth: 10, frameRate: 25, colorTransfer: 16)
@@ -159,6 +127,78 @@ import VideoToolbox
         #expect(!RemuxPlan(tracks: [mapped], bounds: [0, 1_000_000]).isDolbyVision)
         let converted = RemuxPlan.videoTrack(Stream(index: 0, kind: .video, codec: "mpeg4", width: 720, height: 404, frameRate: 25, bitRate: 1_200_000), device: device)
         #expect(converted.bitRate == 1_500_000)
+    }
+
+
+    /// Full Dolby Vision (FEL): composed where the device can, degrading in order — profile 8.1, the HDR10
+    /// base alone, SDR — where it can't, and plain profile 8.1 with the switch off or a minimal layer.
+    @Test func fullDolbyVisionDegradesInOrder() {
+        let fel = Stream(index: 0, kind: .video, codec: "hevc", width: 3840, height: 2160, bitDepth: 10, chroma: 420,
+                         frameRate: 23.976, colorTransfer: 16, doviProfile: 7, doviCompatibility: 6,
+                         doviELPresent: true, doviLayer: .full)
+        func track(_ device: RemuxPlan.Device, _ stream: Stream = fel) -> RemuxPlan.Track {
+            RemuxPlan.videoTrack(stream, device: device)
+        }
+        var device = RemuxPlan.Device(hevc: true, av1: false, hevcEncoder: true)
+        // Composed: re-encoded HEVC at the picture's own size and rate, named for what it is.
+        var composed = track(device)
+        #expect(composed.mode == .hevc && composed.dolbyVision == .fel && !composed.toneMap && composed.bitRate >= 20_000_000)
+        #expect(composed.felRoute == .composed && composed.felRoute?.label == "DV P7 FEL")
+        #expect(RemuxPlan(tracks: [composed], bounds: [0, 1_000_000]).videoRange == "PQ")
+        #expect(RemuxPlan(tracks: [composed], bounds: [0, 1_000_000]).isFELComposing)
+        // Composition refused or impossible here (no composer, no hardware either way): profile 8.1, copied.
+        for change in [{ (d: inout RemuxPlan.Device) in d.felRefused = true },
+                       { (d: inout RemuxPlan.Device) in d.felCapable = false }] {
+            var degraded = device
+            change(&degraded)
+            composed = track(degraded)
+            #expect(composed.mode == .copy && composed.dolbyVision == .profile81 && composed.felRoute == .profile81)
+            #expect(composed.felRoute?.label == "FEL→P8.1")
+        }
+        // No HEVC hardware decode: still not composed (converted instead), never a black picture.
+        var noHardware = device
+        noHardware.hevc = false
+        #expect(track(noHardware).dolbyVision != .fel)
+        // Dolby Vision itself refused, HDR still shown: the HDR10 base alone.
+        var noVision = device
+        noVision.dolbyVision = false
+        noVision.felRefused = true
+        composed = track(noVision)
+        #expect(composed.mode == .copy && composed.dolbyVision == .baseLayer && composed.felRoute == .hdr10)
+        #expect(composed.felRoute?.label == "FEL→HDR10")
+        // No HDR shown (or the screen mirrored): tone mapped to SDR.
+        var sdr = device
+        sdr.hdr = false
+        sdr.dolbyVision = false
+        composed = track(sdr)
+        #expect(composed.toneMap && composed.felRoute == .sdr && composed.felRoute?.label == "FEL→SDR")
+        // The switch off: the plain profile 8.1 conversion, named as it always was.
+        var off = device
+        off.felEnabled = false
+        composed = track(off)
+        #expect(composed.mode == .copy && composed.dolbyVision == .profile81 && composed.felRoute == nil)
+        // A minimal layer loses nothing as 8.1, and an unprobed one plays as it did: neither composes.
+        for layer in [DolbyVisionLayer.minimal, .unknown] {
+            var stream = fel
+            stream.doviLayer = layer
+            composed = track(device, stream)
+            #expect(composed.mode == .copy && composed.dolbyVision == .profile81 && composed.felRoute == nil, "\(layer)")
+        }
+        // The decision itself, in order.
+        #expect(DolbyVisionFELRoute.decide(enabled: true, capable: true, refused: false, hdr: true, dolbyVision: true) == .composed)
+        #expect(DolbyVisionFELRoute.decide(enabled: true, capable: true, refused: true, hdr: true, dolbyVision: true) == .profile81)
+        #expect(DolbyVisionFELRoute.decide(enabled: true, capable: false, refused: false, hdr: true, dolbyVision: false) == .hdr10)
+        #expect(DolbyVisionFELRoute.decide(enabled: true, capable: true, refused: false, hdr: false, dolbyVision: false) == .sdr)
+        #expect(DolbyVisionFELRoute.decide(enabled: false, capable: true, refused: false, hdr: true, dolbyVision: true) == nil)
+        // The switch starts on and persists.
+        let defaults = UserDefaults(suiteName: "fel-setting-test")!
+        defaults.removePersistentDomain(forName: "fel-setting-test")
+        #expect(DolbyVisionFELSetting.isEnabled(defaults: defaults))
+        DolbyVisionFELSetting.setEnabled(false, defaults: defaults)
+        #expect(!DolbyVisionFELSetting.isEnabled(defaults: defaults))
+        DolbyVisionFELSetting.setEnabled(true, defaults: defaults)
+        #expect(DolbyVisionFELSetting.isEnabled(defaults: defaults))
+        defaults.removePersistentDomain(forName: "fel-setting-test")
     }
 
     @Test func segmentsRunFromKeyframeToKeyframe() {

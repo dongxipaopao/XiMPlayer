@@ -252,120 +252,133 @@ int tvm_compose(TVMComposer *handle, const TVMReshaping *mapping, void *sourceBu
     }
 }
 
-// MARK: - Dolby Vision 7 FEL, both layers composed
+// MARK: - Full Dolby Vision (profile 7 FEL) on the GPU
 
-/// The RPU's enhancement mapping with its coefficients made floats: the prediction's as they are (a sample's code over
-/// 2^blDepth in, the 12-bit picture over 1 out), the residual quantizer's scaled so `residual` below gives the
-/// residual over 65536, as `tvm_enhancement_residual` has it in 16 bits.
-typedef struct {
-    int pivots[3];
-    int pivot[3][9];
-    int regression[3][8], order[3][8];
-    float poly[3][8][3];
-    float mmrConstant[3][8];
-    float mmr[3][8][3][7];
-    int offset[3];
-    float maximum[3], slope[3], threshold[3];
-    int blDepth, elDepth;
-} TVMFelMapping;
-
+/// Composes a profile 7 picture from its two layers, one thread per 2x2 base pixels: each base sample is reshaped
+/// by the RPU's curves (the same `reshape` as profile 5, without the colour conversion after it: the base is
+/// already BT.2020 PQ YCbCr), then the enhancement layer's residual is added back through the NLQ inverse (ETSI
+/// GS CCM 001's composer; libplacebo's NLQ). The enhancement layer, usually half the base's size, is scaled up
+/// bilinearly. Chroma reads the base luma at the chroma site through the [1 2 1] filter of the two rows, as the
+/// regression expects. Samples are read as exact codes (uint textures), since the residual is counted in codes.
+/// The composed picture is written as 10-bit limited-range BT.2020 PQ, ready to re-encode as profile 8.1.
 static NSString *const felKernelSource = @
 "#include <metal_stdlib>\n"
 "using namespace metal;\n"
-"struct FelMapping {\n"
-"    int pivots[3]; int pivot[3][9]; int regression[3][8]; int order[3][8];\n"
-"    float poly[3][8][3]; float mmrConstant[3][8]; float mmr[3][8][3][7];\n"
-"    int offset[3]; float maximum[3]; float slope[3]; float threshold[3];\n"
-"    int blDepth; int elDepth;\n"
+"struct Mapping {\n"
+"    int pieces[3]; float pivots[3][9]; int method[3][8]; int order[3][8]; float poly[3][8][3];\n"
+"    float mmrConstant[3][8]; float mmr[3][8][3][7]; float offset[3]; float toLMS[9]; float toRGB[9];\n"
 "};\n"
-"struct Scales { float base; float layer; };\n"
-"static float predict(constant FelMapping &m, int c, float3 codes) {\n"
-"    int pieces = m.pivots[c] - 1;\n"
-"    if (pieces < 1) return clamp(codes[c] / float(1 << m.blDepth), 0.0, 1.0);\n"
+"struct FelMapping {\n"
+"    Mapping curves; int nlqOffset[3]; float nlqSlope[3]; float nlqThreshold[3]; float nlqMax[3];\n"
+"    int blBitDepth; int elBitDepth; int disableResidual;\n"
+"};\n"
+"struct FelParams { int blShift; int elShift; float blScale; };\n"
+"static float reshape(constant Mapping &m, int c, float3 sig) {\n"
+"    int pieces = m.pieces[c];\n"
+"    if (pieces <= 0) return sig[c];\n"
+"    float s = sig[c];\n"
 "    int i = 0;\n"
-"    while (i < pieces - 1 && codes[c] >= float(m.pivot[c][i + 1])) i++;\n"
+"    while (i < pieces - 1 && s >= m.pivots[c][i + 1]) i++;\n"
 "    float r;\n"
-"    if (!m.regression[c][i]) {\n"
-"        float s = clamp(codes[c], float(m.pivot[c][0]), float(m.pivot[c][pieces])) / float(1 << m.blDepth);\n"
+"    if (m.method[c][i] == 0) {\n"
 "        r = (m.poly[c][i][2] * s + m.poly[c][i][1]) * s + m.poly[c][i][0];\n"
 "    } else {\n"
-"        float3 a = codes / float(1 << m.blDepth);\n"
-"        float terms[7] = {a.x, a.y, a.z, a.x * a.y, a.x * a.z, a.y * a.z, a.x * a.y * a.z};\n"
+"        float4 cross = float4(sig.x * sig.y, sig.x * sig.z, sig.y * sig.z, sig.x * sig.y * sig.z);\n"
+"        float3 a = sig; float4 b = cross;\n"
 "        r = m.mmrConstant[c][i];\n"
-"        for (int o = 0; o < m.order[c][i]; o++)\n"
-"            for (int k = 0; k < 7; k++) {\n"
-"                float term = terms[k];\n"
-"                for (int j = 0; j < o; j++) term *= terms[k];\n"
-"                r += m.mmr[c][i][o][k] * term;\n"
-"            }\n"
+"        for (int k = 0; k < m.order[c][i]; k++) {\n"
+"            constant float *w = m.mmr[c][i][k];\n"
+"            r += dot(float3(w[0], w[1], w[2]), a) + dot(float4(w[3], w[4], w[5], w[6]), b);\n"
+"            a *= sig; b *= cross;\n"
+"        }\n"
 "    }\n"
 "    return clamp(r, 0.0, 1.0);\n"
 "}\n"
-"// The enhancement layer sample's residual, over 65536: a linear dead zone around the layer's code for zero.\n"
+"static float3 bounded(constant Mapping &m, float3 ycc) {\n"
+"    float3 lo, hi;\n"
+"    for (int c = 0; c < 3; c++) {\n"
+"        lo[c] = m.pieces[c] > 0 ? m.pivots[c][0] : 0.0;\n"
+"        hi[c] = m.pieces[c] > 0 ? m.pivots[c][m.pieces[c]] : 1.0;\n"
+"    }\n"
+"    return clamp(ycc, lo, hi);\n"
+"}\n"
 "static float residual(constant FelMapping &m, int c, float code) {\n"
-"    float r = code - float(m.offset[c]);\n"
-"    if (r == 0.0) return 0.0;\n"
-"    float sign = r < 0.0 ? -1.0 : 1.0;\n"
-"    float up = exp2(float(10 - m.elDepth));\n"
-"    float dq = (2.0 * r - sign) * up * m.slope[c] + m.threshold[c] * 2.0 * up * sign;\n"
-"    float limit = m.maximum[c] * 2.0 * up;\n"
-"    return clamp(dq, -limit, limit) / 65536.0;\n"
+"    if (m.disableResidual != 0 || m.nlqSlope[c] == 0.0) return 0.0;\n"
+"    float delta = code - float(m.nlqOffset[c]);\n"
+"    float r = delta * m.nlqSlope[c];\n"
+"    if (delta > 0.0) r += m.nlqThreshold[c]; else if (delta < 0.0) r -= m.nlqThreshold[c];\n"
+"    return clamp(r, -m.nlqMax[c], m.nlqMax[c]);\n"
 "}\n"
-"// The residual at a place of the target, from the layer's samples around the place that maps to: dequantized first,\n"
-"// then mixed between them, as the layer (about half the base layer's size) is upsampled.\n"
-"static float residualAt(constant FelMapping &m, int c, texture2d<float, access::read> layer, float scale,\n"
-"                        float2 at, float2 targetSize, int component) {\n"
-"    float2 size = float2(layer.get_width(), layer.get_height());\n"
-"    float2 place = (at + 0.5) * size / targetSize - 0.5;\n"
-"    float2 base = floor(place), mix = place - base;\n"
-"    float sum = 0.0;\n"
-"    for (int dy = 0; dy < 2; dy++)\n"
-"        for (int dx = 0; dx < 2; dx++) {\n"
-"            uint2 p = uint2(clamp(base + float2(dx, dy), float2(0.0), size - 1.0));\n"
-"            float code = round(layer.read(p)[component] * scale);\n"
-"            sum += residual(m, c, code) * (dx ? mix.x : 1.0 - mix.x) * (dy ? mix.y : 1.0 - mix.y);\n"
-"        }\n"
-"    return sum;\n"
+"static float bilinear1(texture2d<uint, access::read> tex, float2 at, int shift) {\n"
+"    float2 size = float2(tex.get_width(), tex.get_height());\n"
+"    float2 p = clamp(at, float2(0.0), size - 1.0);\n"
+"    uint2 lo = uint2(floor(p));\n"
+"    uint2 hi = min(lo + 1, uint2(size) - 1);\n"
+"    float2 f = p - float2(lo);\n"
+"    float top = mix(float(tex.read(uint2(lo.x, lo.y)).r >> shift), float(tex.read(uint2(hi.x, lo.y)).r >> shift), f.x);\n"
+"    float bottom = mix(float(tex.read(uint2(lo.x, hi.y)).r >> shift), float(tex.read(uint2(hi.x, hi.y)).r >> shift), f.x);\n"
+"    return mix(top, bottom, f.y);\n"
 "}\n"
-"// One composed sample as a 10-bit code: the prediction and residual make the 12-bit picture, rounded down to 10.\n"
-"static float composed(constant FelMapping &m, int c, float3 codes, float residual) {\n"
-"    float h = (predict(m, c, codes) + residual) * 65536.0;\n"
-"    float vdr = clamp(floor((h + 8.0) / 16.0), 0.0, 4095.0);\n"
-"    return clamp(floor(vdr / 4.0 + 0.5), 0.0, 1023.0);\n"
+"static float2 bilinear2(texture2d<uint, access::read> tex, float2 at, int shift) {\n"
+"    float2 size = float2(tex.get_width(), tex.get_height());\n"
+"    float2 p = clamp(at, float2(0.0), size - 1.0);\n"
+"    uint2 lo = uint2(floor(p));\n"
+"    uint2 hi = min(lo + 1, uint2(size) - 1);\n"
+"    float2 f = p - float2(lo);\n"
+"    float2 top = mix(float2(tex.read(uint2(lo.x, lo.y)).rg >> shift), float2(tex.read(uint2(hi.x, lo.y)).rg >> shift), f.x);\n"
+"    float2 bottom = mix(float2(tex.read(uint2(lo.x, hi.y)).rg >> shift), float2(tex.read(uint2(hi.x, hi.y)).rg >> shift), f.x);\n"
+"    return mix(top, bottom, f.y);\n"
 "}\n"
-"kernel void compose_fel(texture2d<float, access::read> baseLuma [[texture(0)]],\n"
-"                        texture2d<float, access::read> baseChroma [[texture(1)]],\n"
-"                        texture2d<float, access::read> layerLuma [[texture(2)]],\n"
-"                        texture2d<float, access::read> layerChroma [[texture(3)]],\n"
-"                        texture2d<float, access::write> lumaOut [[texture(4)]],\n"
-"                        texture2d<float, access::write> chromaOut [[texture(5)]],\n"
-"                        constant FelMapping &m [[buffer(0)]], constant Scales &scales [[buffer(1)]],\n"
+"kernel void compose_fel(texture2d<uint, access::read> baseLuma [[texture(0)]],\n"
+"                        texture2d<uint, access::read> baseChroma [[texture(1)]],\n"
+"                        texture2d<uint, access::read> elLuma [[texture(2)]],\n"
+"                        texture2d<uint, access::read> elChroma [[texture(3)]],\n"
+"                        texture2d<uint, access::write> lumaOut [[texture(4)]],\n"
+"                        texture2d<uint, access::write> chromaOut [[texture(5)]],\n"
+"                        constant FelMapping &m [[buffer(0)]], constant FelParams &params [[buffer(1)]],\n"
 "                        uint2 at [[thread_position_in_grid]]) {\n"
 "    if (at.x >= chromaOut.get_width() || at.y >= chromaOut.get_height()) return;\n"
-"    float2 size = float2(lumaOut.get_width(), lumaOut.get_height());\n"
-"    float2 chromaSize = float2(chromaOut.get_width(), chromaOut.get_height());\n"
-"    float2 baseChromaCodes = round(baseChroma.read(at).rg * scales.base);\n"
-"    float lumaSum = 0.0;\n"
-"    for (uint dy = 0; dy < 2; dy++)\n"
+"    float2 baseSize = float2(lumaOut.get_width(), lumaOut.get_height());\n"
+"    float2 elSize = float2(elLuma.get_width(), elLuma.get_height());\n"
+"    float2 chroma = float2(baseChroma.read(at).rg >> params.blShift) * params.blScale;\n"
+"    // The base luma at the chroma site: [1 2 1] across the even column, averaged over the two rows.\n"
+"    int width = int(baseSize.x), height = int(baseSize.y);\n"
+"    float site = 0.0;\n"
+"    for (int dy = 0; dy < 2; dy++) {\n"
+"        int y = clamp(int(at.y) * 2 + dy, 0, height - 1);\n"
+"        float row = 0.0;\n"
+"        for (int dx = -1; dx <= 1; dx++) {\n"
+"            int x = clamp(int(at.x) * 2 + dx, 0, width - 1);\n"
+"            row += float(baseLuma.read(uint2(x, y)).r >> params.blShift) * (dx == 0 ? 2.0 : 1.0);\n"
+"        }\n"
+"        site += row * 0.25;\n"
+"    }\n"
+"    site *= 0.5 * params.blScale;\n"
+"    for (uint dy = 0; dy < 2; dy++) {\n"
 "        for (uint dx = 0; dx < 2; dx++) {\n"
 "            uint2 p = at * 2 + uint2(dx, dy);\n"
 "            if (p.x >= lumaOut.get_width() || p.y >= lumaOut.get_height()) continue;\n"
-"            float y = round(baseLuma.read(p).r * scales.base);\n"
-"            lumaSum += y;\n"
-"            float3 codes = float3(y, baseChromaCodes);\n"
-"            float code = composed(m, 0, codes, residualAt(m, 0, layerLuma, scales.layer, float2(p), size, 0));\n"
-"            lumaOut.write(float4(code * (64.0 / 65535.0)), p);\n"
+"            float y = float(baseLuma.read(p).r >> params.blShift) * params.blScale;\n"
+"            float3 sig = bounded(m.curves, float3(y, chroma));\n"
+"            float2 elAt = (float2(p) + 0.5) * elSize / baseSize - 0.5;\n"
+"            float value = clamp(reshape(m.curves, 0, sig) + residual(m, 0, bilinear1(elLuma, elAt, params.elShift)), 0.0, 1.0);\n"
+"            uint code = uint(clamp(round(value * 1024.0), 64.0, 940.0));\n"
+"            lumaOut.write(uint4(code << 6, 0, 0, 0), p);\n"
 "        }\n"
-"    // Chroma: its own samples, the base luma of the 2x2 block averaged where a regression reads it.\n"
-"    float3 codes = float3(lumaSum * 0.25, baseChromaCodes);\n"
-"    float2 chroma;\n"
-"    chroma.x = composed(m, 1, codes, residualAt(m, 1, layerChroma, scales.layer, float2(at), chromaSize, 0));\n"
-"    chroma.y = composed(m, 2, codes, residualAt(m, 2, layerChroma, scales.layer, float2(at), chromaSize, 1));\n"
-"    chromaOut.write(float4(chroma * (64.0 / 65535.0), 0.0, 0.0), at);\n"
+"    }\n"
+"    float3 sig = bounded(m.curves, float3(site, chroma));\n"
+"    float2 elChromaSize = float2(elChroma.get_width(), elChroma.get_height());\n"
+"    float2 baseChromaSize = float2(baseChroma.get_width(), baseChroma.get_height());\n"
+"    float2 elAt = (float2(at) + 0.5) * elChromaSize / baseChromaSize - 0.5;\n"
+"    float2 el = bilinear2(elChroma, elAt, params.elShift);\n"
+"    float cb = clamp(reshape(m.curves, 1, sig) + residual(m, 1, el.x), 0.0, 1.0);\n"
+"    float cr = clamp(reshape(m.curves, 2, sig) + residual(m, 2, el.y), 0.0, 1.0);\n"
+"    uint2 codes = uint2(clamp(round(float2(cb, cr) * 1024.0), 64.0, 960.0));\n"
+"    chromaOut.write(uint4(codes << 6, 0, 0), at);\n"
 "}\n";
 
-/// The compiled FEL kernel, made once.
-static id<MTLComputePipelineState> felPipeline(id<MTLDevice> *device) {
+/// The compiled FEL kernel, made once like profile 5's.
+static id<MTLComputePipelineState> fel_pipeline(id<MTLDevice> *device) {
     static id<MTLDevice> shared;
     static id<MTLComputePipelineState> state;
     static dispatch_once_t once;
@@ -383,65 +396,99 @@ static id<MTLComputePipelineState> felPipeline(id<MTLDevice> *device) {
     return state;
 }
 
-int tvm_compose_fel(TVMComposer *handle, const TVMEnhancement *mapping, void *baseBuffer, void *layerBuffer, void *targetBuffer) {
+int tvm_fel_available(void) {
+    id<MTLDevice> device = nil;
+    return fel_pipeline(&device) && device ? 1 : 0;
+}
+
+/// A plane of `buffer` as an exact-code texture: 16-bit samples for 10-bit pictures, 8-bit otherwise.
+static CVMetalTextureRef plane_uint(CVMetalTextureCacheRef cache, CVPixelBufferRef buffer, size_t index, BOOL deep, BOOL write) {
+    MTLPixelFormat format = index == 0 ? (deep ? MTLPixelFormatR16Uint : MTLPixelFormatR8Uint) : (deep ? MTLPixelFormatRG16Uint : MTLPixelFormatRG8Uint);
+    NSDictionary *attributes = @{(__bridge NSString *)kCVMetalTextureUsage: @(write ? MTLTextureUsageShaderWrite : MTLTextureUsageShaderRead)};
+    CVMetalTextureRef texture = NULL;
+    if (CVMetalTextureCacheCreateTextureFromImage(NULL, cache, buffer, (__bridge CFDictionaryRef)attributes, format,
+                                                  CVPixelBufferGetWidthOfPlane(buffer, index), CVPixelBufferGetHeightOfPlane(buffer, index),
+                                                  index, &texture) != kCVReturnSuccess) return NULL;
+    return texture;
+}
+
+@interface TVMFelJobObject : NSObject {
+@public
+    CVMetalTextureRef textures[6];
+}
+@property(nonatomic) id<MTLCommandBuffer> commands;
+@end
+
+@implementation TVMFelJobObject
+- (void)dealloc {
+    for (int i = 0; i < 6; i++) if (textures[i]) CFRelease(textures[i]);
+}
+@end
+
+int tvm_compose_fel(TVMComposer *handle, const TVMFelMapping *mapping, void *baseBuffer, void *enhancementBuffer,
+                    void *targetBuffer, TVMFelJob **job) {
     @autoreleasepool {
+        if (job) *job = NULL;
         TVMComposerObject *composer = (__bridge TVMComposerObject *)handle;
-        CVPixelBufferRef base = baseBuffer, layer = layerBuffer, target = targetBuffer;
-        if (!composer || !mapping || !is_planar420(CVPixelBufferGetPixelFormatType(base)) ||
-            !is_planar420(CVPixelBufferGetPixelFormatType(layer)) ||
+        CVPixelBufferRef base = baseBuffer, enhancement = enhancementBuffer, target = targetBuffer;
+        OSType baseFormat = CVPixelBufferGetPixelFormatType(base), elFormat = CVPixelBufferGetPixelFormatType(enhancement);
+        if (!composer || !is_planar420(baseFormat) || !is_planar420(elFormat) ||
             CVPixelBufferGetPixelFormatType(target) != kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange ||
-            CVPixelBufferGetWidth(base) != CVPixelBufferGetWidth(target) ||
-            CVPixelBufferGetHeight(base) != CVPixelBufferGetHeight(target)) return -1;
+            CVPixelBufferGetWidth(target) != CVPixelBufferGetWidth(base) ||
+            CVPixelBufferGetHeight(target) != CVPixelBufferGetHeight(base)) return -1;
         id<MTLDevice> device = nil;
-        id<MTLComputePipelineState> state = felPipeline(&device);
+        id<MTLComputePipelineState> state = fel_pipeline(&device);
         if (!state) return -1;
-        BOOL baseDeep = is_deep(CVPixelBufferGetPixelFormatType(base)), layerDeep = is_deep(CVPixelBufferGetPixelFormatType(layer));
-        CVMetalTextureRef textures[6] = {plane(composer.cache, base, 0, baseDeep, NO), plane(composer.cache, base, 1, baseDeep, NO),
-                                         plane(composer.cache, layer, 0, layerDeep, NO), plane(composer.cache, layer, 1, layerDeep, NO),
-                                         plane(composer.cache, target, 0, YES, YES), plane(composer.cache, target, 1, YES, YES)};
-        // The mapping as floats (see TVMFelMapping).
-        TVMFelMapping fel;
-        memset(&fel, 0, sizeof fel);
-        fel.blDepth = mapping->blDepth; fel.elDepth = mapping->elDepth;
-        float unit = ldexpf(1, -mapping->denom);
-        float residualUnit = ldexpf(1, 5 + mapping->elDepth - mapping->denom);
-        for (int c = 0; c < 3; c++) {
-            fel.pivots[c] = mapping->pivots[c];
-            fel.offset[c] = mapping->offset[c];
-            fel.maximum[c] = (float)mapping->maximum[c] * residualUnit;
-            fel.slope[c] = (float)mapping->slope[c] * residualUnit;
-            fel.threshold[c] = (float)mapping->threshold[c] * residualUnit;
-            for (int i = 0; i < 9; i++) fel.pivot[c][i] = mapping->pivot[c][i];
-            for (int i = 0; i < 8; i++) {
-                fel.regression[c][i] = mapping->regression[c][i];
-                fel.order[c][i] = mapping->order[c][i];
-                fel.mmrConstant[c][i] = (float)mapping->mmrConstant[c][i] * unit;
-                for (int k = 0; k < 3; k++) fel.poly[c][i][k] = (float)mapping->poly[c][i][k] * unit;
-                for (int o = 0; o < 3; o++)
-                    for (int k = 0; k < 7; k++) fel.mmr[c][i][o][k] = (float)mapping->mmr[c][i][o][k] * unit;
-            }
-        }
-        // A sample's code from its texture value: 10 bits in the top of 16, or 8 bits as they are.
-        struct { float base, layer; } scales = {baseDeep ? 65535.0f / 64.0f : 255.0f, layerDeep ? 65535.0f / 64.0f : 255.0f};
+        BOOL baseDeep = is_deep(baseFormat), elDeep = is_deep(elFormat);
+        CVMetalTextureRef textures[6] = {plane_uint(composer.cache, base, 0, baseDeep, NO),
+                                         plane_uint(composer.cache, base, 1, baseDeep, NO),
+                                         plane_uint(composer.cache, enhancement, 0, elDeep, NO),
+                                         plane_uint(composer.cache, enhancement, 1, elDeep, NO),
+                                         plane_uint(composer.cache, target, 0, YES, YES),
+                                         plane_uint(composer.cache, target, 1, YES, YES)};
         int status = -1;
-        BOOL ready = textures[0] && textures[1] && textures[2] && textures[3] && textures[4] && textures[5];
-        id<MTLCommandBuffer> commands = ready ? [composer.queue commandBuffer] : nil;
-        id<MTLComputeCommandEncoder> encoder = [commands computeCommandEncoder];
-        if (encoder) {
+        id<MTLCommandBuffer> commands = nil;
+        for (int i = 0; i < 6; i++) if (!textures[i]) goto done;
+        commands = [composer.queue commandBuffer];
+        {
+            id<MTLComputeCommandEncoder> encoder = [commands computeCommandEncoder];
+            if (!encoder) goto done;
             [encoder setComputePipelineState:state];
             for (NSUInteger i = 0; i < 6; i++) [encoder setTexture:CVMetalTextureGetTexture(textures[i]) atIndex:i];
-            [encoder setBytes:&fel length:sizeof fel atIndex:0];
-            [encoder setBytes:&scales length:sizeof scales atIndex:1];
+            // A 10-bit code sits in the top of its 16 bits; an 8-bit code is its sample. The base's samples
+            // become code fractions for the curves; the enhancement layer's stay codes for the NLQ inverse.
+            struct { int blShift, elShift; float blScale; } params = {baseDeep ? 6 : 0, elDeep ? 6 : 0,
+                                                                      baseDeep ? 1.0f / 1024.0f : 1.0f / 256.0f};
+            [encoder setBytes:mapping length:sizeof(TVMFelMapping) atIndex:0];
+            [encoder setBytes:&params length:sizeof params atIndex:1];
             size_t width = CVPixelBufferGetWidthOfPlane(target, 1), height = CVPixelBufferGetHeightOfPlane(target, 1);
             MTLSize group = MTLSizeMake(16, 16, 1);
             [encoder dispatchThreadgroups:MTLSizeMake((width + 15) / 16, (height + 15) / 16, 1) threadsPerThreadgroup:group];
             [encoder endEncoding];
             [commands commit];
-            [commands waitUntilCompleted];
-            status = commands.status == MTLCommandBufferStatusCompleted ? 0 : -1;
+            if (job) {
+                TVMFelJobObject *running = [TVMFelJobObject new];
+                running.commands = commands;
+                for (int i = 0; i < 6; i++) { running->textures[i] = textures[i]; textures[i] = NULL; }
+                *job = (TVMFelJob *)CFBridgingRetain(running);
+                status = 0;
+            } else {
+                [commands waitUntilCompleted];
+                status = commands.status == MTLCommandBufferStatusCompleted ? 0 : -1;
+            }
         }
+    done:
         for (int i = 0; i < 6; i++) if (textures[i]) CFRelease(textures[i]);
         CVMetalTextureCacheFlush(composer.cache, 0);
         return status;
+    }
+}
+
+int tvm_fel_job_wait(TVMFelJob *handle) {
+    @autoreleasepool {
+        TVMFelJobObject *job = (__bridge_transfer TVMFelJobObject *)handle;
+        if (!job) return -1;
+        [job.commands waitUntilCompleted];
+        return job.commands.status == MTLCommandBufferStatusCompleted ? 0 : -1;
     }
 }

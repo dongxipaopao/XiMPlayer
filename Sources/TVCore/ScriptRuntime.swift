@@ -32,18 +32,25 @@ public actor ScriptRuntime {
         return try JSONDecoder().decode([String: JSONValue].self, from: Data(text.utf8))
     }
 
-    /// A script source whose JSON `ext` names a Quark cookie field and leaves it blank gets the app's Quark sign-in
-    /// there, on this device only: just the fields named for Quark (`quark_cookie`, `quarkCookie`), never another
-    /// drive's, and never a field a source filled itself.
-    static func withQuarkSignIn(_ ext: String) -> String {
+    /// A script source whose JSON `ext` names a drive cookie field and leaves it blank gets the app's sign-in
+    /// for that drive there, on this device only: just the fields named for Quark (`quark_cookie`, `quarkCookie`)
+    /// and UC (`uc_cookie`, `ucCookie`), each from its own account, and never a field a source filled itself.
+    static func withDriveSignIn(_ ext: String, accounts: CloudDriveAccounts? = nil) -> String {
         guard ext.hasPrefix("{"), let data = ext.data(using: .utf8),
               var fields = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return ext }
-        let names = ["quark_cookie", "quarkCookie"].filter { (fields[$0] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == true }
-        guard !names.isEmpty,
-              let cookie = (try? CloudDriveAccounts.load())?.quarkCookie.trimmingCharacters(in: .whitespacesAndNewlines), !cookie.isEmpty else { return ext }
-        for name in names { fields[name] = cookie }
-        guard let filled = try? JSONSerialization.data(withJSONObject: fields) else { return ext }
-        return String(decoding: filled, as: UTF8.self)
+        func blank(_ names: [String]) -> [String] {
+            names.filter { (fields[$0] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == true }
+        }
+        let quarkNames = blank(["quark_cookie", "quarkCookie"]), ucNames = blank(["uc_cookie", "ucCookie"])
+        guard !quarkNames.isEmpty || !ucNames.isEmpty else { return ext }
+        let accounts = accounts ?? (try? CloudDriveAccounts.load()) ?? CloudDriveAccounts()
+        var filled = false
+        let quarkCookie = accounts.quarkCookie.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !quarkCookie.isEmpty { for name in quarkNames { fields[name] = quarkCookie }; filled = true }
+        let ucCookie = accounts.ucCookie.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !ucCookie.isEmpty { for name in ucNames { fields[name] = ucCookie }; filled = true }
+        guard filled, let data = try? JSONSerialization.data(withJSONObject: fields) else { return ext }
+        return String(decoding: data, as: UTF8.self)
     }
 
     private func session(site: Site, scriptURL: URL, origin: URL, http: HTTPClient) async throws -> ScriptSession {
@@ -54,7 +61,7 @@ public actor ScriptRuntime {
         // JavaScript ext names a rule script, resolved like the source's own address. A lite port's ext is
         // its JAR spider's configuration (possibly encrypted text), so it reaches the port unchanged.
         if !ext.isEmpty, !ext.hasPrefix("{"), site.liteScript == nil { ext = (try? WebAddress.resolve(ext, relativeTo: origin).absoluteString) ?? ext }
-        ext = Self.withQuarkSignIn(ext)
+        ext = Self.withDriveSignIn(ext)
         let key = PluginChecksum.sha256(Data((scriptURL.absoluteString + "\n" + site.key + "\n" + ext).utf8))
         if let existing = sessions[key] {
             recent.removeAll { $0 == key }; recent.append(key)

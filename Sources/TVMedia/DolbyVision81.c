@@ -299,22 +299,53 @@ long tvm_dovi_unit_p81(const uint8_t *data, size_t size, int lengthSize, uint8_t
     return (long)at;
 }
 
-// MARK: The enhancement layer
+// MARK: FEL detection and layer extraction
 
-// Dolby Vision 7 whole: the base layer is mapped by the RPU's curves to a 12-bit prediction, and a full enhancement
-// layer (FEL) adds a residual, its 10-bit picture dequantized (a linear dead zone). The arithmetic is that of
-// DoViBaker (MIT, erazortt/DoViBaker, DoViProcessor.cpp), which follows ETSI GS CCM 001.
+// The same access-unit walk `tvm_dovi_unit_p81` does, for reading a unit rather than rewriting it.
+typedef struct { const uint8_t *data; size_t size, read; int lengthSize; } Nals;
 
-static int64_t coefficient(Bits *b, int coefType, int denom, int isSigned) {
-    if (coefType == 0) {
-        int64_t whole = isSigned ? get_se(b) : (int64_t)get_ue(b);
-        return whole * ((int64_t)1 << denom) + (int64_t)get(b, denom);
+static int nals_begin(Nals *n, const uint8_t *data, size_t size, int lengthSize) {
+    if (lengthSize < 0 || lengthSize > 4) return -1;
+    *n = (Nals){data, size, 0, lengthSize};
+    if (!lengthSize) {
+        n->read = start_code(data, size, 0);
+        if (n->read == size) return -1;
+        n->read += 3;
     }
-    union { uint32_t bits; float value; } number = {(uint32_t)get(b, 32)};
-    return (int64_t)((double)number.value * (double)((int64_t)1 << denom));
+    return 0;
 }
 
-static int rpu_enhancement(const uint8_t *rpu, size_t size, TVMEnhancement *out) {
+/// The next NAL unit: 1 with it in `nal`/`length`, 0 at the end, -1 when the unit can't be read.
+static int nals_next(Nals *n, const uint8_t **nal, size_t *length) {
+    while (n->read < n->size) {
+        size_t at = n->read, len;
+        if (n->lengthSize) {
+            if (n->size - n->read < (size_t)n->lengthSize) return -1;
+            len = 0;
+            for (int i = 0; i < n->lengthSize; i++) len = len << 8 | n->data[n->read + i];
+            at = n->read + n->lengthSize;
+            if (len > n->size - at) return -1;
+            n->read = at + len;
+        } else {
+            size_t next = start_code(n->data, n->size, at);
+            n->read = next == n->size ? n->size : next + 3;
+            while (next > at && n->data[next - 1] == 0) next--;
+            len = next - at;
+        }
+        if (len < 2) continue;
+        *nal = n->data + at;
+        *length = len;
+        return 1;
+    }
+    return 0;
+}
+
+static int nal_type(const uint8_t *nal) { return (nal[0] >> 1) & 0x3f; }
+
+/// Whether an RPU payload (0x19 prefix to 0x80 end, emulation prevention removed) is a minimal layer's: its NLQ
+/// parameters carry no residual. 1 minimal, 0 full, -1 unreadable, -2 it reuses an earlier frame's mapping, so
+/// this unit alone doesn't say. The parse follows `rpu_p81`'s, which the fixtures pin to dovi_tool's output.
+static int rpu_minimal(const uint8_t *rpu, size_t size) {
     size_t end = size;
     while (end > 0 && rpu[end - 1] == 0) end--;
     if (end < 7 || rpu[0] != 0x19 || rpu[end - 1] != 0x80) return -1;
@@ -323,68 +354,68 @@ static int rpu_enhancement(const uint8_t *rpu, size_t size, TVMEnhancement *out)
     if (rpu_crc(rpu + 1, crcAt - 1) != crc) return -1;
     Bits b = {rpu, crcAt * 8, 8, 0};
     unsigned type = (unsigned)get(&b, 6), format = (unsigned)get(&b, 11), profile = (unsigned)get(&b, 4);
-    get(&b, 4);
-    if (type != 2 || !get(&b, 1) || (format & 0x700) || profile != 1) return b.bad ? -1 : 0;
-    get(&b, 1);
+    get(&b, 4);   // level
+    if (type != 2 || !get(&b, 1) || (format & 0x700) || profile != 1) return -1;
+    get(&b, 1);   // chroma_resampling_explicit_filter_flag
     unsigned coefType = (unsigned)get(&b, 2);
-    uint64_t denom = coefType == 0 ? get_ue(&b) : 23;
-    get(&b, 3);
-    uint64_t blDepth = get_ue(&b) + 8, elDepth = (get_ue(&b) & 0xff) + 8, vdrDepth = get_ue(&b) + 8;
-    get(&b, 4);
+    uint64_t denom = coefType == 0 ? get_ue(&b) : 0;
+    get(&b, 2); get(&b, 1);   // vdr_rpu_normalized_idc, bl_video_full_range_flag
+    uint64_t blDepth = get_ue(&b) + 8, elCode = get_ue(&b), vdrDepth = get_ue(&b) + 8;
+    get(&b, 1); get(&b, 3);   // spatial_resampling_filter_flag, reserved
     unsigned elSpatial = (unsigned)get(&b, 1), noResidual = (unsigned)get(&b, 1);
-    get(&b, 1);
+    get(&b, 1);   // vdr_dm_metadata_present_flag
     unsigned usePrevious = (unsigned)get(&b, 1);
-    if (b.bad || coefType > 1 || denom > 23 || blDepth > 10 || elDepth > 10 || blDepth < 8 || elDepth < 8) return -1;
-    if (!elSpatial || noResidual || vdrDepth != 12) return 0;
-    if (usePrevious) return 2;
-    memset(out, 0, sizeof *out);
-    out->blDepth = (int)blDepth; out->elDepth = (int)elDepth; out->vdrDepth = (int)vdrDepth; out->denom = (int)denom;
-    const int coefBits = (int)denom;
-    get_ue(&b); get_ue(&b); get_ue(&b);
+    if (usePrevious) get_ue(&b);
+    if (b.bad || coefType > 1 || denom > 32 || blDepth > 16 || (elCode & 0xff) + 8 > 16) return -1;
+    // No residual to compose (already profile 8.1's shape, or a layer that isn't resampled): nothing full here.
+    if (!elSpatial || noResidual || vdrDepth != 12) return 1;
+    if (usePrevious) return -2;
+    const int coefBits = coefType == 0 ? (int)denom : 32, elDepth = (int)(elCode & 0xff) + 8;
+    get_ue(&b); get_ue(&b); get_ue(&b);   // vdr_rpu_id, mapping_color_space, mapping_chroma_format_idc
+    int pieces[3];
     for (int c = 0; c < 3; c++) {
         uint64_t pivots = get_ue(&b) + 2;
         if (pivots > 9) return -1;
-        out->pivots[c] = (int)pivots;
-        unsigned sum = 0;
-        for (uint64_t i = 0; i < pivots; i++) { sum += (unsigned)get(&b, (int)blDepth); out->pivot[c][i] = (uint16_t)sum; }
+        pieces[c] = (int)pivots - 1;
+        for (uint64_t i = 0; i < pivots; i++) get(&b, (int)blDepth);
     }
-    if (get(&b, 3) != 0) return -1;
+    if (get(&b, 3) != 0) return -1;   // nlq_method_idc
     get(&b, (int)blDepth); get(&b, (int)blDepth);
-    get_ue(&b); get_ue(&b);
+    get_ue(&b); get_ue(&b);   // num_x_partitions_minus1, num_y_partitions_minus1
     for (int c = 0; c < 3; c++) {
-        for (int piece = 0; piece < out->pivots[c] - 1; piece++) {
+        for (int piece = 0; piece < pieces[c]; piece++) {
             uint64_t method = get_ue(&b);
             if (method == 0) {
                 uint64_t order = get_ue(&b);
                 if (order > 1 || (order == 0 && get(&b, 1))) return -1;
-                out->order[c][piece] = (int)order + 1;
-                for (uint64_t i = 0; i < order + 2; i++) out->poly[c][piece][i] = coefficient(&b, (int)coefType, coefBits, 1);
+                for (uint64_t i = 0; i < order + 2; i++) { if (coefType == 0) get_se(&b); get(&b, coefBits); }
             } else if (method == 1) {
                 uint64_t order = get(&b, 2);
                 if (order > 2) return -1;
-                out->regression[c][piece] = 1;
-                out->order[c][piece] = (int)order + 1;
-                out->mmrConstant[c][piece] = coefficient(&b, (int)coefType, coefBits, 1);
-                for (uint64_t o = 0; o <= order; o++)
-                    for (int i = 0; i < 7; i++) out->mmr[c][piece][o][i] = coefficient(&b, (int)coefType, coefBits, 1);
+                if (coefType == 0) get_se(&b);
+                get(&b, coefBits);
+                for (uint64_t i = 0; i < (order + 1) * 7; i++) { if (coefType == 0) get_se(&b); get(&b, coefBits); }
             } else return -1;
             if (b.bad) return -1;
         }
     }
-    int minimal = 1;
+    // A minimal enhancement layer (MEL) adds nothing: every offset and range zero, every maximum exactly one.
+    int minimal = coefType == 0;
     for (int c = 0; c < 3; c++) {
-        out->offset[c] = (int)get(&b, (int)elDepth);
-        out->maximum[c] = coefficient(&b, (int)coefType, coefBits, 0);
-        out->slope[c] = coefficient(&b, (int)coefType, coefBits, 0);
-        out->threshold[c] = coefficient(&b, (int)coefType, coefBits, 0);
-        if (out->offset[c] || out->slope[c] || out->threshold[c] || out->maximum[c] != (int64_t)1 << denom) minimal = 0;
+        if (get(&b, elDepth) != 0) minimal = 0;
+        if (coefType == 0 && get_ue(&b) != 1) minimal = 0;
+        if (get(&b, coefBits) != 0) minimal = 0;
+        for (int i = 0; i < 2; i++) {
+            if (coefType == 0 && get_ue(&b) != 0) minimal = 0;
+            if (get(&b, coefBits) != 0) minimal = 0;
+        }
     }
-    if (b.bad) return -1;
-    return minimal ? 0 : 1;
+    return b.bad ? -1 : minimal;
 }
 
-int tvm_dovi_enhancement(const uint8_t *nal, size_t size, TVMEnhancement *out) {
-    if (size < 3 || ((nal[0] >> 1) & 0x3f) != 62) return -1;
+/// An RPU NAL unit's minimal-layer answer, as `rpu_minimal`.
+static int nal_rpu_minimal(const uint8_t *nal, size_t size) {
+    if (size < 3) return -1;
     uint8_t *plain = malloc(size);
     if (!plain) return -1;
     size_t length = 0;
@@ -392,98 +423,143 @@ int tvm_dovi_enhancement(const uint8_t *nal, size_t size, TVMEnhancement *out) {
         if (i + 2 < size && nal[i] == 0 && nal[i + 1] == 0 && nal[i + 2] == 3) { plain[length++] = 0; plain[length++] = 0; i += 2; }
         else plain[length++] = nal[i];
     }
-    int result = rpu_enhancement(plain, length, out);
+    int result = rpu_minimal(plain, length);
     free(plain);
     return result;
 }
 
-int tvm_enhancement_predict(const TVMEnhancement *m, int c, int bl, int y, int u, int v) {
-    const int last = m->pivots[c] - 1;
-    if (last < 1) return bl << (16 - m->blDepth);
-    int piece = last - 1;
-    for (int i = 0; i < last - 1; i++) if (bl < m->pivot[c][i + 1]) { piece = i; break; }
-    if (!m->regression[c][piece]) {
-        int64_t s = bl < m->pivot[c][0] ? m->pivot[c][0] : bl > m->pivot[c][last] ? m->pivot[c][last] : bl;
-        int64_t power = 1, sum = 0;
-        int shift = 20;
-        for (int i = 0; i <= m->order[c][piece]; i++) {
-            sum += shift >= 0 ? m->poly[c][piece][i] * (power << shift) : m->poly[c][piece][i] * power >> -shift;
-            power *= s;
-            shift -= m->blDepth;
+int tvm_dovi_unit_probe(const uint8_t *data, size_t size, int lengthSize, TVMDolbyVisionProbe *out) {
+    *out = (TVMDolbyVisionProbe){0, 0, 0};
+    Nals n;
+    if (nals_begin(&n, data, size, lengthSize) < 0) return -1;
+    const uint8_t *nal;
+    size_t length;
+    int step;
+    while ((step = nals_next(&n, &nal, &length)) > 0) {
+        const int type = nal_type(nal);
+        if (type == 63 && length >= 4) {
+            // The wrapped enhancement-layer unit: a slice (trail, BLA, IDR, CRA) is a picture; its parameter
+            // sets alone (a dummy layer, a stream's opening) are not.
+            const int inner = nal_type(nal + 2);
+            if (inner <= 1 || (inner >= 16 && inner <= 21)) out->enhancementSlice = 1;
+        } else if (type == 62) {
+            int minimal = nal_rpu_minimal(nal, length);
+            if (minimal >= 0) { out->rpu = 1; out->rpuMinimal = minimal; }
         }
-        if (sum < 0) sum = 0;
-        sum >>= 4 + m->denom;
-        return sum > 0xffff ? 0xffff : (int)sum;
     }
-    const double scale = 1.0 / (double)(1 << m->blDepth), unit = 1.0 / (double)((int64_t)1 << m->denom);
-    const double a = y * scale, d = u * scale, e = v * scale;
-    const double terms[7] = {a, d, e, a * d, a * e, d * e, a * d * e};
-    double sum = (double)m->mmrConstant[c][piece] * unit;
-    for (int o = 0; o < m->order[c][piece]; o++)
-        for (int i = 0; i < 7; i++) {
-            double term = terms[i];
-            for (int k = 0; k < o; k++) term *= terms[i];
-            sum += (double)m->mmr[c][piece][o][i] * unit * term;
-        }
-    sum = sum < 0 ? 0 : sum > 1 ? 1 : sum;
-    int value = (int)(sum * 65536.0);
-    return value > 0xffff ? 0xffff : value;
+    return step < 0 ? -1 : 0;
 }
 
-int tvm_enhancement_residual(const TVMEnhancement *m, int c, int el) {
-    int64_t r = el - m->offset[c];
-    if (r == 0) return 0;
-    const int sign = r < 0 ? -1 : 1, up = 10 - m->elDepth;
-    r = ((r << 1) - sign) << up;
-    int64_t dq = r * m->slope[c] + (m->threshold[c] << (up + 1)) * sign;
-    const int64_t limit = m->maximum[c] << (up + 1);
-    if (dq > limit) dq = limit; else if (dq < -limit) dq = -limit;
-    const int shift = m->denom - 5 - m->elDepth;
-    return (int)(shift >= 0 ? dq >> shift : dq << -shift);
-}
-
-int tvm_enhancement_sample(const TVMEnhancement *m, int c, int bl, int el, int y, int u, int v) {
-    int h = tvm_enhancement_predict(m, c, bl, y, u, v) + tvm_enhancement_residual(m, c, el);
-    h = (h + (1 << (15 - m->vdrDepth))) >> (16 - m->vdrDepth);
-    const int most = (1 << m->vdrDepth) - 1;
-    return h < 0 ? 0 : h > most ? most : h;
-}
-
-long tvm_dovi_layers(const uint8_t *data, size_t size, int lengthSize, uint8_t *layer, size_t capacity,
-                     const uint8_t **rpu, size_t *rpuSize) {
-    if (lengthSize < 0 || lengthSize > 4) return -1;
-    size_t at = 0, read = 0;
-    *rpu = NULL; *rpuSize = 0;
-    if (!lengthSize) {
-        read = start_code(data, size, 0);
-        if (read == size) return -1;
-        read += 3;
+long tvm_dovi_extract_el(const uint8_t *data, size_t size, int lengthSize, uint8_t *out, size_t capacity) {
+    Nals n;
+    if (nals_begin(&n, data, size, lengthSize) < 0) return -1;
+    const uint8_t *nal;
+    size_t length, at = 0;
+    int step;
+    while ((step = nals_next(&n, &nal, &length)) > 0) {
+        if (nal_type(nal) != 63 || length <= 2) continue;
+        if (at + 4 + (length - 2) > capacity) return -2;
+        out[at++] = 0; out[at++] = 0; out[at++] = 0; out[at++] = 1;
+        memcpy(out + at, nal + 2, length - 2);
+        at += length - 2;
     }
-    while (read < size) {
-        size_t nal = read, length;
-        if (lengthSize) {
-            if (size - read < (size_t)lengthSize) return -1;
-            length = 0;
-            for (int i = 0; i < lengthSize; i++) length = length << 8 | data[read + i];
-            nal = read + lengthSize;
-            if (length > size - nal) return -1;
-            read = nal + length;
-        } else {
-            size_t next = start_code(data, size, nal);
-            read = next == size ? size : next + 3;
-            while (next > nal && data[next - 1] == 0) next--;
-            length = next - nal;
+    return step < 0 ? -1 : (long)at;
+}
+
+long tvm_dovi_rpu_p81(const uint8_t *data, size_t size, int lengthSize, uint8_t *out, size_t capacity) {
+    Nals n;
+    if (nals_begin(&n, data, size, lengthSize) < 0) return -1;
+    const uint8_t *nal;
+    size_t length;
+    int step;
+    while ((step = nals_next(&n, &nal, &length)) > 0) {
+        if (nal_type(nal) != 62) continue;
+        long written = nal_p81(nal, length, out, capacity);
+        if (written > 0) return written;
+        if (written == 0) {   // not profile 7's: it is already the RPU a composed picture carries
+            if (length > capacity) return -2;
+            memcpy(out, nal, length);
+            return (long)length;
         }
-        if (length < 3) continue;
-        const int type = (data[nal] >> 1) & 0x3f;
-        if (type == 62) { *rpu = data + nal; *rpuSize = length; }
-        if (type != 63) continue;
-        // The layer's own NAL unit follows the two bytes that wrap it.
-        const size_t inner = length - 2;
-        if (at + 4 + inner > capacity) return -2;
-        layer[at] = (uint8_t)(inner >> 24); layer[at + 1] = (uint8_t)(inner >> 16); layer[at + 2] = (uint8_t)(inner >> 8); layer[at + 3] = (uint8_t)inner;
-        memcpy(layer + at + 4, data + nal + 2, inner);
-        at += 4 + inner;
+        if (capacity < 2 * length + 64) return -2;
+        return 0;   // an RPU that can't be read: the composed picture goes without one this frame
     }
-    return (long)at;
+    return step < 0 ? -1 : 0;
+}
+
+long tvm_dovi_unit_base(const uint8_t *data, size_t size, int lengthSize, uint8_t *out, size_t capacity) {
+    Nals n;
+    if (nals_begin(&n, data, size, lengthSize) < 0) return -1;
+    const uint8_t *nal;
+    size_t length, at = 0;
+    int step;
+    while ((step = nals_next(&n, &nal, &length)) > 0) {
+        const int type = nal_type(nal);
+        if (type == 62 || type == 63) continue;   // the RPU and the enhancement layer: HDR10 alone
+        const size_t prefix = lengthSize ? (size_t)lengthSize : 4;
+        if (at + prefix + length > capacity) return -2;
+        for (size_t i = 0; i < prefix; i++)
+            out[at + i] = lengthSize ? (uint8_t)(length >> (8 * (prefix - 1 - i))) : i == prefix - 1;
+        memcpy(out + at + prefix, nal, length);
+        at += prefix + length;
+    }
+    return step < 0 ? -1 : (long)at;
+}
+
+// MARK: FEL composition, on the CPU
+
+static float clamp01(float value) { return value < 0 ? 0 : value > 1 ? 1 : value; }
+
+/// One component reshaped by its curve: the piece the sample falls in, its polynomial or regression on all
+/// three components. The same steps as `reshape` in DolbyVision.m (libplacebo's), without the colour
+/// conversion after them: a profile 7 base is already BT.2020 PQ YCbCr.
+static float fel_reshape(const TVMReshaping *curves, int c, const float sig[3]) {
+    int pieces = curves->pieces[c];
+    if (pieces <= 0) return sig[c];
+    float s = sig[c];
+    int i = 0;
+    while (i < pieces - 1 && s >= curves->pivots[c][i + 1]) i++;
+    float r;
+    if (curves->method[c][i] == 0) {
+        const float *poly = curves->poly[c][i];
+        r = (poly[2] * s + poly[1]) * s + poly[0];
+    } else {
+        const float cross[4] = {sig[0] * sig[1], sig[0] * sig[2], sig[1] * sig[2], sig[0] * sig[1] * sig[2]};
+        float a[3] = {sig[0], sig[1], sig[2]}, b[4] = {cross[0], cross[1], cross[2], cross[3]};
+        r = curves->mmrConstant[c][i];
+        for (int k = 0; k < curves->order[c][i]; k++) {
+            const float *w = curves->mmr[c][i][k];
+            r += w[0] * a[0] + w[1] * a[1] + w[2] * a[2] + w[3] * b[0] + w[4] * b[1] + w[5] * b[2] + w[6] * b[3];
+            for (int j = 0; j < 3; j++) a[j] *= sig[j];
+            for (int j = 0; j < 4; j++) b[j] *= cross[j];
+        }
+    }
+    return clamp01(r);
+}
+
+void tvm_fel_pixel(const TVMFelMapping *mapping, const float base[3], const float enhancement[3], float out[3]) {
+    // Every component is held within its own curve's bounds, also where another one's regression reads it.
+    float sig[3];
+    for (int c = 0; c < 3; c++) {
+        const TVMReshaping *curves = &mapping->curves;
+        float lo = curves->pieces[c] > 0 ? curves->pivots[c][0] : 0;
+        float hi = curves->pieces[c] > 0 ? curves->pivots[c][curves->pieces[c]] : 1;
+        sig[c] = base[c] < lo ? lo : base[c] > hi ? hi : base[c];
+    }
+    for (int c = 0; c < 3; c++) {
+        float value = fel_reshape(&mapping->curves, c, sig);
+        if (!mapping->disableResidual && mapping->nlqSlope[c] != 0) {
+            // The NLQ inverse (ETSI GS CCM 001): the dead zone around the offset, widened by its threshold,
+            // clamped to the range the residual was quantized into. The half-step the spec adds before the
+            // slope is in the slope's own units here, as libplacebo has it.
+            float delta = enhancement[c] - (float)mapping->nlqOffset[c];
+            float residual = delta * mapping->nlqSlope[c];
+            if (delta > 0) residual += mapping->nlqThreshold[c];
+            else if (delta < 0) residual -= mapping->nlqThreshold[c];
+            if (residual > mapping->nlqMax[c]) residual = mapping->nlqMax[c];
+            if (residual < -mapping->nlqMax[c]) residual = -mapping->nlqMax[c];
+            value += residual;
+        }
+        out[c] = clamp01(value);
+    }
 }

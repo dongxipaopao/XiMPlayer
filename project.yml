@@ -16,11 +16,11 @@ settings:
     # a view there is safe, so keep the compile-time checks and drop the runtime trap.
     # https://developer.apple.com/forums/thread/802729
     OTHER_SWIFT_FLAGS: $(inherited) -Xfrontend -disable-dynamic-actor-isolation
-    MARKETING_VERSION: '1.8.32'
+    MARKETING_VERSION: '1.8.33'
     CURRENT_PROJECT_VERSION: '120'
     # The package build that first carried this MARKETING_VERSION: it is the version's R1, and every later build
     # on the same base raises the R revision (Settings shows "1.8.32 R1"). Change it with MARKETING_VERSION.
-    XI_BASE_BUILD: '71'
+    XI_BASE_BUILD: '120'
     INFOPLIST_KEY_XiRevisionBaseBuild: '$(XI_BASE_BUILD)'
     GENERATE_INFOPLIST_FILE: YES
     INFOPLIST_KEY_CFBundleDisplayName: XiMPlayer

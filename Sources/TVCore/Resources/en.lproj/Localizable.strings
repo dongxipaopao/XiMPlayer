@@ -2558,17 +2558,11 @@
 /* 网易云分享歌单 */
 "Reading the link" = "Reading the link";
 "This link is no longer valid" = "This link is no longer valid";
-"Original Quality (Quark TV Sign-In)" = "Original Quality (Quark TV Sign-In)";
-"Original Quality (UC TV Sign-In)" = "Original Quality (UC TV Sign-In)";
-"Yingxia signs in as the drive's TV app, which plays original files for free accounts too." = "Yingxia signs in as the drive's TV app, which plays original files for free accounts too.";
-"Original Quality" = "Original Quality";
-"Free Quark and UC accounts get only a compressed copy of large videos through the web sign-in: lower resolution, without HDR, extra sound tracks or subtitles. Sign in as the drive's TV app too, and Cloud Files and Quark/UC share links play the original file. That sign-in goes through the TV app's partner service." = "Free Quark and UC accounts get only a compressed copy of large videos through the web sign-in: lower resolution, without HDR, extra sound tracks or subtitles. Sign in as the drive's TV app too, and Cloud Files and Quark/UC share links play the original file. That sign-in goes through the TV app's partner service.";
-"Playing a compressed copy" = "Playing a compressed copy";
-"Play Original Quality…" = "Play Original Quality…";
-"Quark TV Sign-In" = "Quark TV Sign-In";
-"UC TV Sign-In" = "UC TV Sign-In";
-"Couldn't save the sign-in. Try again." = "Couldn't save the sign-in. Try again.";
-"With the drive's TV sign-in, a Quark or UC share plays in original quality; the video may be saved into the “%@” folder of your drive first, and deleted again after 24 hours." = "With the drive's TV sign-in, a Quark or UC share plays in original quality; the video may be saved into the “%@” folder of your drive first, and deleted again after 24 hours.";
+/* 夸克/UC 原画与转码提示 */
+"Playing the drive's transcoded copy" = "Playing the drive's transcoded copy";
+"Original-quality playback" = "Original-quality playback";
+"TV sign-in (scan the code)" = "TV sign-in (scan the code)";
+"A UC share plays straight from the share. Only when the original can't play does the drive's transcoded copy play instead." = "A UC share plays straight from the share. Only when the original can't play does the drive's transcoded copy play instead.";
 
 "Full Dolby Vision (FEL)" = "Full Dolby Vision (FEL)";
-"Dolby Vision profile 7 with a full enhancement layer (FEL, the two-layer format of UHD Blu-ray discs) is composed from both layers while it plays, as it was graded, and re-encoded as HDR10 (or SDR on a screen without HDR). Off, or where this device can't compose it in real time, only its base layer plays, as Dolby Vision 8.1." = "Dolby Vision profile 7 with a full enhancement layer (FEL, the two-layer format of UHD Blu-ray discs) is composed from both layers while it plays, as it was graded, and re-encoded as HDR10 (or SDR on a screen without HDR). Off, or where this device can't compose it in real time, only its base layer plays, as Dolby Vision 8.1.";
+"Profile 7 titles with a full enhancement layer (FEL, as on UHD Blu-ray) are composed from both layers, keeping the detail the enhancement layer carries. Picture in Picture and AirPlay are unavailable while one plays. When this device cannot compose it, playback falls back to profile 8.1, then HDR10, then SDR." = "Profile 7 titles with a full enhancement layer (FEL, as on UHD Blu-ray) are composed from both layers, keeping the detail the enhancement layer carries. Picture in Picture and AirPlay are unavailable while one plays. When this device cannot compose it, playback falls back to profile 8.1, then HDR10, then SDR.";
