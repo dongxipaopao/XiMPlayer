@@ -14,7 +14,7 @@ actor QuarkFiles {
     static let userAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36"
 
     let service: Service
-    let guest: Bool
+    nonisolated let guest: Bool
     private let session: URLSession
     private let account: @Sendable () -> String
     /// The saved cookie the jar was built from; signing in again starts a new jar.

@@ -115,7 +115,7 @@ private func code(_ text: String) -> UInt32 { text.utf8.reduce(0) { $0 << 8 | UI
                            (.hdr10, "FEL→HDR10"), (.sdr, "FEL→SDR")] {
         info.dolbyVisionFELRoute = route
         #expect(info.badges.first == label, "\(route)")
-        #expect(info.video.contains(label), "\(route) \(info.video)")
+        #expect(info.video?.contains(label) == true, "\(route) \(info.video)")
     }
     info.dolbyVisionFELRoute = nil
     #expect(info.badges.first == "DV P7→P8.1")
