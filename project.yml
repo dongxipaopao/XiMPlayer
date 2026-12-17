@@ -1,6 +1,6 @@
 name: XiMPlayer
 options:
-  bundleIdPrefix: com.dongxipaopao
+  bundleIdPrefix: com.dongxipaopao.ximplayer
   developmentLanguage: en
   knownRegions: [en, zh-Hans, zh-Hant, ja]
   deploymentTarget:
