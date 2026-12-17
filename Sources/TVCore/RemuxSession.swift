@@ -367,7 +367,8 @@ final class RemuxSession: @unchecked Sendable {
         var tracks = plan.tracks.map { track in
             TVMTrack(stream: Int32(track.stream.index), mode: track.mode.rawValue, bitRate: Int32(track.bitRate),
                      channels: Int32(track.channels), dolbyVision: track.dolbyVision.rawValue, toneMap: track.toneMap ? 1 : 0,
-                     width: Int32(track.width), height: Int32(track.height), deinterlace: 0)
+                     width: Int32(track.width), height: Int32(track.height), deinterlace: 0,
+                     composeFEL: track.composeFEL ? 1 : 0)
         }
         guard let cursor = tvm_cursor_create(input, &tracks, Int32(tracks.count), Self.offset) else { throw TVError.unsupported("remux cursor") }
         self.cursor = cursor
@@ -388,7 +389,12 @@ final class RemuxSession: @unchecked Sendable {
         // The Dolby Vision choices, for green-picture reports (#T506): the source's profile and compatibility, the
         // plan's serving mode (drop, hvc1, dvh1, profile81) and whether this device takes Dolby Vision at all.
         let videoTrack = plan.tracks[0]
-        let dv = videoTrack.stream.doviProfile > 0 ? " dv=\(videoTrack.stream.doviProfile).\(videoTrack.stream.doviCompatibility)>\(videoTrack.dolbyVision) devdv=\(device.dolbyVision)" : ""
+        let dv = videoTrack.stream.dolbyVisionProfile > 0
+            ? " dv=\(videoTrack.stream.dolbyVisionProfile).\(videoTrack.stream.doviCompatibility)"
+                + "\([0: "", 1: " mel", 2: " fel"][videoTrack.stream.doviEnhancement] ?? "")"
+                + "\(videoTrack.stream.doviSeparateLayer ? " separate" : "")>\(videoTrack.composeFEL ? "fel" : "\(videoTrack.dolbyVision)")"
+                + " devdv=\(device.dolbyVision) felflag=\(device.dolbyVisionFEL)"
+            : ""
         Diagnostics.shared.record(.info, "remux", "open format=\(format) tracks=\(summary) segments=\(plan.segments) keyframes=\(keyframes.count) size=\(source.length) transfer=\(plan.tracks[0].stream.colorTransfer) hdr=\(device.hdr)\(dv) ms=\(Int(Date().timeIntervalSince(began) * 1000))")
     }
 
@@ -611,6 +617,7 @@ final class RemuxSession: @unchecked Sendable {
                                       hevcEncoder: VTIsHardwareDecodeSupported(kCMVideoCodecType_HEVC),
                                       hdr: AVPlayer.eligibleForHDRPlayback && !Remux.refusesHDR && !Remux.screenCaptured)
         device.dolbyVision = device.hdr && !Remux.refusesDolbyVision
+        device.dolbyVisionFEL = DolbyVisionFEL.isOn() && device.hevc && device.hevcEncoder
         device.bitmapSubtitles = tvm_bitmap_available("hdmv_pgs_subtitle") != 0
         #if !os(macOS)
         device.deinterlace = true
@@ -634,7 +641,9 @@ final class RemuxSession: @unchecked Sendable {
         return RemuxPlan.Stream(index: index, kind: kind, codec: text(raw.codec), profile: Int(raw.profile), level: Int(raw.level),
                                 width: Int(raw.width), height: Int(raw.height), bitDepth: Int(raw.bitDepth), chroma: Int(raw.chroma),
                                 frameRate: raw.frameRate, colorTransfer: Int(raw.colorTransfer), doviProfile: Int(raw.doviProfile),
-                                doviCompatibility: Int(raw.doviCompatibility), intraRefresh: raw.intraRefresh != 0, interlaced: raw.interlaced != 0,
+                                doviCompatibility: Int(raw.doviCompatibility), doviEnhancement: Int(raw.doviEnhancement),
+                                doviSeparateLayer: raw.doviSeparateLayer != 0, doviLayerOnly: raw.doviLayerOnly != 0,
+                                intraRefresh: raw.intraRefresh != 0, interlaced: raw.interlaced != 0,
                                 sampleRate: Int(raw.sampleRate), channels: Int(raw.channels),
                                 bitRate: raw.bitRate, language: text(raw.language), title: text(raw.title),
                                 isDefault: raw.isDefault != 0, isForced: raw.isForced != 0, isText: raw.isText != 0, pid: Int(raw.id))

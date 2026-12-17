@@ -157,7 +157,11 @@ public enum HLSRemux {
     /// decode it, else converted (`RemuxPlan.videoTrack`): 4:2:2 or deeper-than-10-bit HEVC is re-encoded to 4:2:0
     /// Main10, so an iPhone that lists the track but shows no picture gets one. An HDR picture is tone mapped to SDR
     /// when `device` shows no HDR. Times stay the segment's own, so segments line up as they did.
-    static func repackage(_ data: Data, device: RemuxPlan.Device = .init()) throws -> Output {
+    static func repackage(_ data: Data, device original: RemuxPlan.Device = .init()) throws -> Output {
+        // A segment on its own is never composed from both layers: it may begin mid-GOP, and its enhancement layer
+        // with it. Dolby Vision 7 in a segmented stream plays its base layer (8.1 where it can), as before.
+        var device = original
+        device.dolbyVisionFEL = false
         RemuxSession.installLog()
         let memory = MemoryMedia(data)
         let context = Unmanaged.passUnretained(memory).toOpaque()
@@ -183,7 +187,8 @@ public enum HLSRemux {
                 }
                 video = TVMTrack(stream: index, mode: track.mode.rawValue, bitRate: Int32(track.bitRate), channels: 0,
                                  dolbyVision: Int32(TVMDolbyVisionDrop), toneMap: track.toneMap ? 1 : 0,
-                                 width: Int32(track.width), height: Int32(track.height), deinterlace: deinterlace ? 1 : 0)
+                                 width: Int32(track.width), height: Int32(track.height), deinterlace: deinterlace ? 1 : 0,
+                                 composeFEL: 0)
                 output.deinterlaced = deinterlace
                 output.video = codec
                 output.picture = track.mode == .copy ? codec : track.mode == .hevc ? "hevc" : "h264"
@@ -196,7 +201,7 @@ public enum HLSRemux {
                 let copy = ["aac", "ac3", "eac3"].contains(codec)
                 audio = TVMTrack(stream: index, mode: Int32(copy ? TVMModeCopy : TVMModeAAC), bitRate: 192_000,
                                  channels: raw.channels >= 6 && RemuxPlan.surroundAAC ? 6 : raw.channels == 1 ? 1 : 2, dolbyVision: 0, toneMap: 0, width: 0, height: 0,
-                                 deinterlace: 0)
+                                 deinterlace: 0, composeFEL: 0)
                 output.audio = copy ? codec : "aac"
                 output.audioConverted = !copy
                 output.audioProfile = copy ? Int(raw.profile) : 1

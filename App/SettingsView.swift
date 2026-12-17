@@ -615,6 +615,7 @@ struct FormSettingsView: View {
     @AppStorage(TMDBMatch.key) private var looksUpTMDB = true
     @AppStorage(MediaBadgeSetting.key) private var showsMediaBadges = true
     @AppStorage(VideoEnhancement.hdrKey) private var convertsToHDR = false
+    @AppStorage(DolbyVisionFEL.key) private var composesDolbyVisionFEL = true
     @AppStorage(CloudSync.enabledKey) private var syncsWithICloud = true
     #if os(macOS)
     @State private var choosesFile = false
@@ -945,6 +946,13 @@ struct FormSettingsView: View {
                     .settingsAnchor(.subtitleSources)
                 FormLink(symbol: "play.fill", tint: Brand.indigo, title: L10n.text("Play a URL")) { PlayURLView() }
                     .settingsAnchor(.playURL)
+                // Dolby Vision 7 with a full enhancement layer: both layers composed while it plays.
+                Toggle(isOn: $composesDolbyVisionFEL) {
+                    FormLabel(symbol: "rectangle.stack.fill", tint: .indigo, title: L10n.text("Full Dolby Vision (FEL)"),
+                              subtitle: DolbyVisionFEL.note)
+                }
+                .settingsSwitch()
+                .accessibilityIdentifier("settings.dolbyVisionFEL")
             } header: {
                 Text(L10n.text("Playback"))
             }
@@ -1612,6 +1620,7 @@ private struct PressableStyle: ButtonStyle {
 struct PlaybackSettingsView: View {
     @Environment(Store.self) private var store
     @AppStorage(VideoEnhancement.hdrKey) private var convertsToHDR = false
+    @AppStorage(DolbyVisionFEL.key) private var composesDolbyVisionFEL = true
     @AppStorage(SpeedBoost.key) private var holdSpeed = SpeedBoost.standard
     @AppStorage(PictureLevel.key) private var slidesLevels = true
     @AppStorage(PictureDoubleTap.key) private var doubleTapSkips = PictureDoubleTap.standard
@@ -1756,6 +1765,14 @@ struct PlaybackSettingsView: View {
                     FormLabel(symbol: "forward.end.fill", tint: .red, title: L10n.text("Skip Ad Segments"))
                 }
                 .settingsSwitch()
+            }
+            // Dolby Vision 7 with a full enhancement layer: both layers composed while it plays.
+            SettingsGroup(title: L10n.text("Picture"), footer: DolbyVisionFEL.note) {
+                Toggle(isOn: $composesDolbyVisionFEL) {
+                    FormLabel(symbol: "rectangle.stack.fill", tint: .indigo, title: L10n.text("Full Dolby Vision (FEL)"))
+                }
+                .settingsSwitch()
+                .accessibilityIdentifier("settings.dolbyVisionFEL")
             }
             // SDR to HDR (T270c).
             if VideoEnhancement.canConvertHDR {
@@ -2579,6 +2596,7 @@ struct TVSettingsView: View {
     @AppStorage(PlaybackInfo.key) private var showsPlaybackInfo = true
     @AppStorage(StartBadgeSetting.key) private var showsStartBadge = true
     @AppStorage(VideoEnhancement.hdrKey) private var convertsToHDR = false
+    @AppStorage(DolbyVisionFEL.key) private var composesDolbyVisionFEL = true
     @AppStorage(ErrorReports.key) private var sendsErrorReports = true
     @AppStorage(TMDBMatch.key) private var looksUpTMDB = true
     @AppStorage(CloudSync.enabledKey) private var syncsWithICloud = true
@@ -2695,6 +2713,11 @@ struct TVSettingsView: View {
                     }
                 TVSettingsLink(title: L10n.text("Play a URL"), symbol: "link", tint: .teal) { TVPlayURLPage() }
                 TVStallLimitRow()
+            }
+            // Dolby Vision 7 with a full enhancement layer: both layers composed while it plays.
+            TVSettingsSection(title: L10n.text("Picture"), footer: DolbyVisionFEL.note) {
+                TVSettingsToggle(title: L10n.text("Full Dolby Vision (FEL)"), isOn: $composesDolbyVisionFEL)
+                    .accessibilityIdentifier("settings.dolbyVisionFEL")
             }
             // SDR to HDR (T270c): the strength row shows while the switch is on.
             if VideoEnhancement.canConvertHDR {

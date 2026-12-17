@@ -39,6 +39,8 @@ struct MobilePlayerView: View {
     @State private var importsSubtitleFile = false
     @State private var asksSubtitleAddress = false
     @State private var searchesSubtitles = false
+    /// The TV sign-in that plays this Quark or UC file's original instead of the drive's compressed copy.
+    @State private var tvSignIn: CloudDriveQRLogin.Drive?
     @State private var nowPlaying = VideoNowPlaying()
     /// Save Frame in the options (#1342).
     @State private var frames = FrameSaver()
@@ -262,6 +264,7 @@ struct MobilePlayerView: View {
                                        canSeek: seekable, canBoost: boosts && !holding, item: clock.item.map(ObjectIdentifier.init),
                                        action: keyboardAction))
         .subtitleImport(files: $importsSubtitleFile, address: $asksSubtitleAddress, search: $searchesSubtitles, subtitles: session.externalSubtitles)
+        .driveTVSignIn($tvSignIn) {}
         .playerEpisodesSheet(isPresented: $showsEpisodes, channel: channel)
         .sheet(isPresented: $showsSkip) { EpisodeSkipSettingsView(session: session).playerSheet().environment(store) }
         .animation(.easeOut(duration: 0.2), value: showsChannels)
@@ -274,7 +277,7 @@ struct MobilePlayerView: View {
     private var keyboardEnabled: Bool {
         UIDevice.current.userInterfaceIdiom == .pad && scenePhase == .active && !locked && !pip.active && playingOn == nil
             && !importsSubtitleFile && !asksSubtitleAddress && !searchesSubtitles && !showsEpisodes && !showsChannels
-            && !showsSkip
+            && !showsSkip && tvSignIn == nil
     }
 
     private func keyboardAction(_ action: PlaybackKeyboard.Action) {
@@ -900,6 +903,13 @@ struct MobilePlayerView: View {
     private var optionsMenu: some View {
         Menu {
             if session.qualities.count > 1 { Menu(L10n.text("Quality")) { QualityPicker(session: session) } }
+            // A Quark or UC file playing as the drive's compressed copy: its TV sign-in plays the original.
+            if session.playsDriveCopy, let drive = DriveTVSignIn.offered(for: channel) {
+                Section(L10n.text("Playing a compressed copy")) {
+                    Button { tvSignIn = drive } label: { Label(L10n.text("Play Original Quality…"), systemImage: "tv") }
+                        .accessibilityIdentifier("player.tvSignIn")
+                }
+            }
             // SDR to HDR (T270c): the only Picture switch the fork carries.
             if VideoEnhancement.canConvertHDR {
                 Section(L10n.text("Picture")) {

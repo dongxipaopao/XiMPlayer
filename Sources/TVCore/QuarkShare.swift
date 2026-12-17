@@ -1,8 +1,9 @@
 import Foundation
 
-/// A Quark share link played by saving the one video into the viewer's own Quark drive, then playing that copy.
-/// The saved copies go in one folder (`transferFolderName`) so they can be found and cleared: playing a share
-/// uses the viewer's drive space until they clear it.
+/// A Quark or UC share link played from the share itself where it can be: with the drive's TV sign-in (`QuarkTV`)
+/// the original comes first (the TV interface asked for the share file, else for a copy saved into the viewer's
+/// drive), then the share's preview links, and only lastly a saved copy played through the web sign-in. Saved
+/// copies go in one folder (`transferFolderName`) so they can be found and cleared, and are deleted after 24 hours.
 public enum QuarkShare {
     public static let transferFolderName = "XiMPlayer转存"
     static let host = "pan.quark.cn"
@@ -67,26 +68,35 @@ public enum QuarkShare {
         return Array(found.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }.prefix(limit))
     }
 
-    /// Saves one video of a share into the transfer folder and gives the local address that plays it.
-    static func play(_ text: String, drive: QuarkFiles? = nil) async throws -> URL {
+    /// Plays one video of a share. With the drive's TV sign-in the original is tried first, for every share link
+    /// that reaches here (a Telegram channel's included), not only for files already in the viewer's drive: the TV
+    /// interface is asked for the share file itself, and when it won't serve a file that isn't in the drive, the
+    /// video is saved into the transfer folder and the TV interface serves that copy. Only when the TV route fails
+    /// (or there is no TV sign-in) do the share's preview links and the older save-and-play chain run.
+    static func play(_ text: String, drive injected: QuarkFiles? = nil, tv injectedTV: QuarkTV? = nil) async throws -> URL {
         guard let share = address(text) else { throw TVError.invalidURL }
-        let drive = drive ?? (share.uc ? QuarkFiles.uc : QuarkFiles.quark)
-        let stoken = try await drive.shareToken(share)
-        var target: ShareFile?
-        var folders: [String] = ["0"]
-        var depth = 0
-        while target == nil, !folders.isEmpty, depth < 3 {
-            var next: [String] = []
-            for folder in folders {
-                for file in try await drive.shareList(share, stoken: stoken, folder: folder) {
-                    if file.isFolder { next.append(file.fid) }
-                    else if let wanted = share.fid { if file.fid == wanted { target = file } }
-                    else if target == nil, CloudFile.kind(of: file.name) == .video { target = file }
-                }
-            }
-            folders = next; depth += 1
+        let service: QuarkTV.Service = share.uc ? .uc : .quark
+        let tv = injectedTV ?? QuarkTV.shared(service)
+        let tvSignedIn = await tv.signedIn
+        let drive = injected ?? (share.uc ? QuarkFiles.uc : QuarkFiles.quark)
+        let account = injected ?? (share.uc ? QuarkFiles.uc : QuarkFiles.quark)
+        let found: (file: ShareFile, stoken: String)
+        do {
+            found = try await target(of: share, drive: drive)
+        } catch CloudFilesError.signInRequired(let name) {
+            // Signed in only as the TV app (no web cookie, or an expired one): a public share still lists without
+            // an account, and the TV route below needs no cookie unless it has to save a copy first.
+            guard tvSignedIn, injected == nil else { throw CloudFilesError.signInRequired(name) }
+            Diagnostics.shared.record(.info, "files", "\(service) share: no web sign-in, listing the share without an account for the TV route")
+            found = try await target(of: share, drive: share.uc ? QuarkFiles.ucGuest : QuarkFiles.quarkGuest)
         }
-        guard let file = target else { throw TVError.unsupported(L10n.text("This Quark share has no playable video.")) }
+        let file = found.file, stoken = found.stoken
+        if tvSignedIn, CloudFile.playsOriginal(file.name) {
+            if let url = try await playTVOriginal(file, share: share, stoken: stoken, account: account, tv: tv) {
+                return url
+            }
+            Diagnostics.shared.record(.info, "files", "\(service) share: TV original not served, falling back to the share's own links")
+        }
         // A UC share plays straight from the share, with nothing saved to the viewer's drive.
         if share.uc { return try await drive.playShared(file, share: share, stoken: stoken) }
         // A Quark share plays from the share's own preview link, with no sign-in and nothing saved to a drive.
@@ -105,7 +115,6 @@ public enum QuarkShare {
         }
         Diagnostics.shared.record(.info, "files", "quark share: no transcoded preview, trying the account's direct link")
         // No no-save preview at all: the signed-in account asks the share for its download link (still no save).
-        let account = QuarkFiles.quark
         do { return try await account.playShared(file, share: share, stoken: stoken) }
         catch CloudFilesError.signInRequired(let name) { throw CloudFilesError.signInRequired(name) }
         catch {
@@ -138,13 +147,65 @@ public enum QuarkShare {
             }
         }
     }
+
+    /// The one video a share address names (its `fid`, else the first video), with the stoken it was listed under.
+    private static func target(of share: Address, drive: QuarkFiles) async throws -> (file: ShareFile, stoken: String) {
+        let stoken = try await drive.shareToken(share)
+        var target: ShareFile?
+        var folders: [String] = ["0"]
+        var depth = 0
+        while target == nil, !folders.isEmpty, depth < 3 {
+            var next: [String] = []
+            for folder in folders {
+                for file in try await drive.shareList(share, stoken: stoken, folder: folder) {
+                    if file.isFolder { next.append(file.fid) }
+                    else if let wanted = share.fid { if file.fid == wanted { target = file } }
+                    else if target == nil, CloudFile.kind(of: file.name) == .video { target = file }
+                }
+            }
+            folders = next; depth += 1
+        }
+        guard let file = target else { throw TVError.unsupported(L10n.text("This Quark share has no playable video.")) }
+        return (file, stoken)
+    }
+
+    /// The share file's original through the TV sign-in: asked of the TV interface by the share's own file id first,
+    /// and when that isn't served (the file isn't in the viewer's drive), of a copy saved into the transfer folder,
+    /// which the TV interface serves as the viewer's own file. nil when neither works, so the caller falls back to
+    /// the share's preview links; a copy saved along the way is deleted by the usual 24-hour clean-up.
+    private static func playTVOriginal(_ file: ShareFile, share: Address, stoken: String, account: QuarkFiles, tv: QuarkTV) async throws -> URL? {
+        let service: QuarkTV.Service = share.uc ? .uc : .quark
+        do {
+            let source = try await tv.original(file.fid, name: file.name)
+            Diagnostics.shared.record(.info, "files", "\(service) share: route=tv-share-direct")
+            return CloudStreams.register(source) { try? await tv.original(file.fid, name: file.name) }
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            Diagnostics.shared.record(.info, "files", "\(service) share: TV interface won't serve the share file (\(QuarkTV.describe(error))), saving a copy for it")
+        }
+        do {
+            let saved = try await account.save(file, share: share, stoken: stoken)
+            let source = try await tv.original(saved, name: file.name)
+            Diagnostics.shared.record(.info, "files", "\(service) share: route=tv-share-saved")
+            return CloudStreams.register(source) { try? await tv.original(saved, name: file.name) }
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            Diagnostics.shared.record(.warning, "files", "\(service) share: saved-copy TV original failed: \(QuarkTV.describe(error))")
+            return nil
+        }
+    }
 }
 
 extension QuarkShare {
     /// Clears the saved videos from the transfer folder of the signed-in Quark drive.
     public static func clearTransfers() async throws -> Int { try await QuarkFiles.quark.clearTransfers() }
-    /// Deletes the copies this app saved to the signed-in Quark drive more than 24 hours ago (run at launch and before each save).
-    public static func purgeExpiredTransfers() async { _ = try? await QuarkFiles.quark.purgeExpiredTransfers() }
+    /// Deletes the copies this app saved to the signed-in Quark or UC drive more than 24 hours ago (run at launch and before each save).
+    public static func purgeExpiredTransfers() async {
+        _ = try? await QuarkFiles.quark.purgeExpiredTransfers()
+        _ = try? await QuarkFiles.uc.purgeExpiredTransfers()
+    }
 }
 
 extension QuarkFiles {
@@ -255,12 +316,13 @@ extension QuarkFiles {
     }
 
     /// The copies this app saved, with when (fid to seconds since 1970), so the 24-hour clean-up deletes only those.
-    private static let ledgerKey = "quark.transferLedger"
+    /// Each drive's saved copies are ledgered apart: a UC copy's id means nothing in the Quark drive.
+    private var ledgerKey: String { service == .quark ? "quark.transferLedger" : "uc.transferLedger" }
     static let transferLifetime: TimeInterval = 24 * 3600
-    nonisolated static func recordTransfer(_ fid: String) {
-        var ledger = UserDefaults.standard.dictionary(forKey: ledgerKey) as? [String: Double] ?? [:]
+    nonisolated static func recordTransfer(_ fid: String, key: String) {
+        var ledger = UserDefaults.standard.dictionary(forKey: key) as? [String: Double] ?? [:]
         ledger[fid] = Date().timeIntervalSince1970
-        UserDefaults.standard.set(ledger, forKey: ledgerKey)
+        UserDefaults.standard.set(ledger, forKey: key)
     }
 
     /// Deletes the copies this app saved more than 24 hours ago. Files the viewer put in the folder themselves are
@@ -295,8 +357,8 @@ extension QuarkFiles {
             let data = state["data"] as? [String: Any]
             switch (data?["status"] as? NSNumber)?.intValue ?? 0 {
             case 2:
-                if let fid = ((data?["save_as"] as? [String: Any])?["save_as_top_fids"] as? [String])?.first { Self.recordTransfer(fid); return fid }
-                if let copy = try await list(folder).first(where: { !$0.isFolder && $0.name == file.name }) { Self.recordTransfer(copy.id); return copy.id }
+                if let fid = ((data?["save_as"] as? [String: Any])?["save_as_top_fids"] as? [String])?.first { Self.recordTransfer(fid, key: ledgerKey); return fid }
+                if let copy = try await list(folder).first(where: { !$0.isFolder && $0.name == file.name }) { Self.recordTransfer(copy.id, key: ledgerKey); return copy.id }
                 throw TVError.unsupported(L10n.text("Quark didn't start saving this video."))
             case 3, 4, 5:
                 throw TVError.unsupported((data?["message"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? L10n.text("Quark couldn't save this video to your drive (is there space left?)."))

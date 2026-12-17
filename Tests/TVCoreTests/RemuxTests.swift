@@ -96,6 +96,38 @@ import VideoToolbox
         // Dolby Vision 5 keeps its own sample entry, 8 its HDR10 base with the configuration, 7 becomes 8.1.
         let vision = { (profile: Int) in RemuxPlan.videoTrack(Stream(index: 0, kind: .video, codec: "hevc", width: 3840, height: 2160, bitDepth: 10, doviProfile: profile), device: device).dolbyVision }
         #expect(vision(5) == .dvh1 && vision(8) == .hvc1 && vision(7) == .profile81 && vision(4) == .drop && vision(-1) == .drop)
+        // Dolby Vision 7 FEL composed from both layers where the setting and the device allow it: re-encoded as
+        // HDR10, or tone mapped to SDR where HDR doesn't show. Off, a minimal layer, or too fast a picture falls
+        // back to the base layer alone (8.1, or SDR), never to a composed name.
+        var felDevice = device
+        felDevice.dolbyVisionFEL = true
+        let fel = Stream(index: 0, kind: .video, codec: "hevc", width: 3840, height: 2160, bitDepth: 10,
+                         frameRate: 23.976, colorTransfer: 16, doviProfile: 7, doviEnhancement: 2)
+        let composed = RemuxPlan.videoTrack(fel, device: felDevice)
+        #expect(composed.composeFEL && composed.mode == .hevc && !composed.toneMap && composed.dolbyVision == .drop && composed.bitRate >= 16_000_000)
+        #expect(RemuxPlan(tracks: [composed], bounds: [0, 1_000_000]).videoRange == "PQ")
+        var felSDR = felDevice
+        felSDR.hdr = false
+        (felSDR.toneMapWidth, felSDR.toneMapHeight) = (1920, 1080)
+        let composedSDR = RemuxPlan.videoTrack(fel, device: felSDR)
+        #expect(composedSDR.composeFEL && composedSDR.toneMap && composedSDR.width == 1920 && composedSDR.height == 1080)
+        let off = RemuxPlan.videoTrack(fel, device: device)
+        #expect(!off.composeFEL && off.mode == .copy && off.dolbyVision == .profile81)
+        var mel = fel
+        mel.doviEnhancement = 1
+        #expect(!RemuxPlan.videoTrack(mel, device: felDevice).composeFEL)
+        var fast = fel
+        fast.frameRate = 59.94
+        let fastTrack = RemuxPlan.videoTrack(fast, device: felDevice)
+        #expect(!fastTrack.composeFEL && fastTrack.dolbyVision == .profile81)
+        // A base layer whose enhancement layer is a stream of its own composes too; without composing it is HDR10,
+        // with nothing to make 8.1 of.
+        var separate = fel
+        separate.doviProfile = -1
+        separate.doviSeparateLayer = true
+        #expect(separate.dolbyVisionProfile == 7 && RemuxPlan.videoTrack(separate, device: felDevice).composeFEL)
+        let separateOff = RemuxPlan.videoTrack(separate, device: device)
+        #expect(!separateOff.composeFEL && separateOff.mode == .copy && separateOff.dolbyVision == .drop)
         // Where AVPlayer shows no HDR, HDR10 and HLG pictures are converted to SDR and declared so.
         let sdr = RemuxPlan.Device(hevc: true, av1: false, hevcEncoder: true, hdr: false)
         let hdr10 = Stream(index: 0, kind: .video, codec: "hevc", width: 3840, height: 1608, bitDepth: 10, frameRate: 25, colorTransfer: 16)

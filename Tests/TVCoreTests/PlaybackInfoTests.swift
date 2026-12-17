@@ -143,3 +143,56 @@ private func code(_ text: String) -> UInt32 { text.utf8.reduce(0) { $0 << 8 | UI
     info.width = 1920; info.height = 1080; info.audioCodec = code("ec-3")
     #expect(info.startBadge?.resolution == "1080p" && info.startBadge?.audio == "DD+")
 }
+
+
+/// Dolby Vision 7 says which enhancement layer it has (FEL or MEL) and what became of it: both layers composed,
+/// made 8.1, its HDR10 base alone, or converted to SDR. No arrow only where both layers are in the picture as HDR.
+@Test func dolbyVision7TellsItsLayerAndWhatPlays() {
+    var info = PlaybackInfo()
+    info.videoCodec = code("hvc1"); info.width = 3840; info.height = 2160; info.frameRate = 23.976
+    info.transferFunction = "SMPTE_ST_2084_PQ"
+    info.dolbyVisionLayer = "FEL"; info.droppedDolbyVisionProfile = 7
+    // The base layer alone in HDR.
+    #expect(info.badges == ["DV P7 FEL→HDR10", "H265", "4K", "24FPS"])
+    #expect(info.video?.hasPrefix("Dolby Vision 7 FEL→HDR10 (HEVC) · 3840×2160") == true)
+    // 8.1: the base layer and the converted RPU.
+    info.dolbyVisionProfile = 8
+    #expect(info.badges == ["DV P7 FEL→P8.1", "H265", "4K", "24FPS"])
+    #expect(info.video == "Dolby Vision 7 FEL→8.1 (HEVC) · 3840×2160 · 23.98 fps")
+    // Both layers composed, shown in HDR: no arrow, and no profile 8 picture behind it.
+    info.dolbyVisionProfile = nil; info.dolbyVisionComposed = true
+    #expect(info.badges == ["DV P7 FEL", "H265", "4K", "24FPS"])
+    #expect(info.video == "Dolby Vision 7 FEL (HEVC) · 3840×2160 · 23.98 fps")
+    #expect(PlaybackInfo.badgeImageID("DV P7 FEL") == PlaybackInfo.badgeImageID("DV P7"))
+    // Composed, then tone mapped for an SDR screen.
+    info.dolbyVisionComposedToSDR = true; info.transferFunction = "ITU_R_709_2"
+    #expect(info.badges[0] == "DV P7 FEL→SDR")
+    info.dolbyVisionComposed = false; info.dolbyVisionComposedToSDR = false
+    // The base layer alone converted to SDR.
+    #expect(info.badges[0] == "DV P7 FEL→SDR")
+    info.transferFunction = "SMPTE_ST_2084_PQ"; info.dolbyVisionProfile = 8; info.dolbyVisionLayer = "MEL"
+    #expect(info.badges[0] == "DV P7 MEL→P8.1")
+    // A layer that isn't known yet says nothing of it.
+    info.dolbyVisionLayer = nil
+    #expect(info.badges[0] == "DV P7→P8.1")
+}
+
+/// Full Dolby Vision (FEL) is on unless turned off, and composes only profile 7 FEL within its real-time bounds.
+@Test func fullDolbyVisionSettingAndConditions() {
+    let defaults = UserDefaults(suiteName: "dolby-vision-fel-\(UUID().uuidString)")!
+    #expect(DolbyVisionFEL.isOn(defaults))
+    defaults.set(false, forKey: DolbyVisionFEL.key)
+    #expect(!DolbyVisionFEL.isOn(defaults))
+    func can(profile: Int = 7, enhancement: Int = 2, on: Bool = true, hardware: Bool = true,
+             width: Int = 3840, height: Int = 2160, rate: Double = 23.976, depth: Int = 10, chroma: Int = 420) -> Bool {
+        DolbyVisionFEL.canCompose(profile: profile, enhancement: enhancement, isOn: on, hardwareHEVC: hardware,
+                                  width: width, height: height, frameRate: rate, bitDepth: depth, chroma: chroma)
+    }
+    #expect(can())
+    #expect(!can(enhancement: 1) && !can(profile: 8) && !can(on: false) && !can(hardware: false))
+    #expect(!can(width: 7680) && !can(rate: 59.94) && !can(depth: 8) && !can(chroma: 422))
+    #expect(DolbyVisionSource(profile: 7, enhancement: 2).layer == "FEL")
+    #expect(DolbyVisionSource(profile: 7, enhancement: 1).layer == "MEL")
+    #expect(DolbyVisionSource(profile: 8, enhancement: 2).layer == nil)
+    #expect(DolbyVisionSource.profile(record: Data([1, 0, 0x0E, 0x37, 0x60])) == 7)
+}

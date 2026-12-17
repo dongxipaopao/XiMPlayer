@@ -20,7 +20,7 @@ public enum Rewrap {
     /// What goes into the MP4, or nil when the file plays as well through the repackager: an SDR picture, one
     /// an MP4 can't hold or the device doesn't decode, or no sound left.
     static func select(_ streams: [RemuxPlan.Stream], hevc: Bool) -> Selection? {
-        guard let video = streams.first(where: { $0.kind == .video && $0.width > 0 && $0.height > 0 }),
+        guard let video = streams.first(where: { $0.kind == .video && $0.width > 0 && $0.height > 0 && !$0.doviLayerOnly }),
               [16, 18].contains(video.colorTransfer), video.doviProfile != 5,
               video.codec == "hevc", hevc, video.bitDepth <= 10, video.chroma == 420 || video.chroma == 0 else { return nil }
         let audio = streams.filter { $0.kind == .audio && $0.channels > 0 }
@@ -29,7 +29,8 @@ public enum Rewrap {
         let text = streams.filter { $0.kind == .subtitle && $0.isText }
         let dropped = audio.filter { !kept.contains($0) } + streams.filter { $0.kind == .subtitle && !$0.isText }
         // Profile 8 keeps its Dolby Vision configuration on an HDR10 picture, and 7 becomes 8.1, as in the repackager.
-        let dolbyVision: RemuxPlan.DolbyVision = video.doviProfile == 8 ? .hvc1 : video.doviProfile == 7 ? .profile81 : .drop
+        let dolbyVision: RemuxPlan.DolbyVision = video.doviSeparateLayer ? .drop : video.doviProfile == 8 ? .hvc1
+            : video.doviProfile == 7 ? .profile81 : .drop
         return Selection(streams: [video] + kept + text, dolbyVision: dolbyVision, dropped: dropped)
     }
 

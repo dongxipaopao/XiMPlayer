@@ -20,6 +20,17 @@ struct RemuxPlan: Sendable, Equatable {
         /// FFmpeg's AVColorTransferCharacteristic: 16 is PQ, 18 is HLG.
         var colorTransfer = 2
         var doviProfile = -1, doviCompatibility = -1
+        /// Dolby Vision 7's enhancement layer, as its first RPU says (`TVMStream.doviEnhancement`): 2 full (FEL), 1
+        /// minimal (MEL), 0 unknown.
+        var doviEnhancement = 0
+        /// Dolby Vision 7 whose enhancement layer is a stream of its own (`TVMStream.doviSeparateLayer`): a UHD
+        /// Blu-ray's PID 0x1015, a second track. This stream is the base layer, with no RPUs of its own.
+        var doviSeparateLayer = false
+        /// This stream is the enhancement layer alone: never the picture to play by itself.
+        var doviLayerOnly = false
+        /// The Dolby Vision profile of the source the picture comes from: the stream's record, or 7 for a base layer
+        /// whose enhancement layer is a stream of its own; -1 when none.
+        var dolbyVisionProfile: Int { doviProfile > 0 ? doviProfile : doviSeparateLayer ? 7 : -1 }
         /// x264's intra refresh: its keyframes are recovery points, where AVPlayer can't start a segment.
         var intraRefresh = false
         /// Two fields to each frame, a moment apart (broadcast 1080i).
@@ -44,6 +55,9 @@ struct RemuxPlan: Sendable, Equatable {
         var bitRate = 0
         var channels = 0
         var dolbyVision: DolbyVision = .drop
+        /// Dolby Vision 7 FEL composed from both layers while converting (`DolbyVisionFEL`): re-encoded as HDR10, or
+        /// tone mapped to SDR with `toneMap`. The output carries no Dolby Vision configuration.
+        var composeFEL = false
         /// Converted HDR video becomes SDR (BT.709), for a device that doesn't show HDR.
         var toneMap = false
         /// The size converted video is made at; 0 keeps the stream's.
@@ -58,6 +72,9 @@ struct RemuxPlan: Sendable, Equatable {
         var hdr = true
         /// Whether it plays Dolby Vision 5 as well; without it, that is converted to SDR.
         var dolbyVision = true
+        /// Whether Dolby Vision 7 FEL is composed from both layers (Settings › Full Dolby Vision (FEL), on unless
+        /// turned off, and hardware HEVC to decode both layers and encode the result).
+        var dolbyVisionFEL = false
         /// The largest picture tone mapping makes, which costs the CPU by the pixel; 0 for no limit.
         var toneMapWidth = 0, toneMapHeight = 0
         /// Whether the player draws bitmap subtitles (PGS, VobSub) itself, so they are offered as (empty) renditions.
@@ -130,7 +147,8 @@ struct RemuxPlan: Sendable, Equatable {
     }
 
     static func make(streams: [Stream], keyframes: [Int64], start: Int64, duration: Int64, size: Int64, device: Device) -> RemuxPlan? {
-        guard duration > 0, let video = streams.first(where: { $0.kind == .video && $0.width > 0 && $0.height > 0 }) else { return nil }
+        guard duration > 0, let video = streams.first(where: { $0.kind == .video && $0.width > 0 && $0.height > 0 && !$0.doviLayerOnly })
+            ?? streams.first(where: { $0.kind == .video && $0.width > 0 && $0.height > 0 }) else { return nil }
         var tracks = [videoTrack(video, device: device)]
         // A sound FFmpeg can't name ("none": a codec it doesn't know, such as some Matroska files' first track) can be
         // neither copied nor decoded to AAC; planned anyway, it failed every segment and nothing played (#4832).
@@ -144,6 +162,31 @@ struct RemuxPlan: Sendable, Equatable {
     static func videoTrack(_ stream: Stream, device: Device) -> Track {
         var track = Track(stream: stream)
         let plain = stream.chroma == 420 || stream.chroma == 0
+        // Dolby Vision 7 with a full enhancement layer, composed from both layers (`DolbyVisionFEL.canCompose`):
+        // decoded and re-encoded as HDR10, or tone mapped to SDR where HDR doesn't show. Where it can't be composed,
+        // the paths below play the base layer alone (8.1, HDR10 or SDR), and the tags say which.
+        if stream.codec == "hevc", device.hevc, device.hevcEncoder,
+           DolbyVisionFEL.canCompose(profile: stream.dolbyVisionProfile, enhancement: stream.doviEnhancement,
+                                     isOn: device.dolbyVisionFEL, hardwareHEVC: true, width: stream.width,
+                                     height: stream.height, frameRate: stream.frameRate, bitDepth: stream.bitDepth,
+                                     chroma: stream.chroma) {
+            track.mode = .hevc
+            track.composeFEL = true
+            var sized = stream
+            if !device.hdr {
+                track.toneMap = true
+                if device.toneMapWidth > 0, stream.width > device.toneMapWidth || stream.height > device.toneMapHeight {
+                    let scale = min(Double(device.toneMapWidth) / Double(stream.width), Double(device.toneMapHeight) / Double(stream.height))
+                    (track.width, track.height) = (Int(Double(stream.width) * scale / 2) * 2, Int(Double(stream.height) * scale / 2) * 2)
+                    (sized.width, sized.height) = (track.width, track.height)
+                }
+                track.bitRate = videoBitRate(sized, hevc: true)
+            } else {
+                // The whole picture re-encoded: enough bits that the grade the layers make isn't the first thing lost.
+                track.bitRate = min(60_000_000, max(videoBitRate(stream, hevc: true) * 2, 16_000_000))
+            }
+            return track
+        }
         // Dolby Vision 5 has no HDR10 picture to map: its frames are reshaped into one first (`tvm_compose`), whatever
         // transfer the stream names (often none). It no longer counts as HDR, nor as Dolby Vision.
         let vision5 = stream.doviProfile == 5 && (!device.hdr || !device.dolbyVision)
@@ -164,7 +207,9 @@ struct RemuxPlan: Sendable, Equatable {
         case "hevc" where device.hevc && stream.bitDepth <= 10 && plain:
             // Profile 5 is Dolby Vision alone; 8 has an HDR10 (or SDR, HLG) base. 7 adds an enhancement layer to an
             // HDR10 base, which Apple devices don't decode: without it, it is 8.1. Others keep their base only.
-            track.dolbyVision = stream.doviProfile == 5 ? .dvh1 : stream.doviProfile == 8 ? .hvc1 : stream.doviProfile == 7 ? .profile81 : .drop
+            // A base layer whose enhancement layer, RPUs included, is a stream of its own has nothing to make 8.1 of.
+            track.dolbyVision = stream.doviSeparateLayer ? .drop : stream.doviProfile == 5 ? .dvh1 : stream.doviProfile == 8 ? .hvc1
+                : stream.doviProfile == 7 ? .profile81 : .drop
             return track
         case "av1" where device.av1 && stream.bitDepth <= 10 && plain: return track
         default: break
@@ -350,6 +395,7 @@ struct RemuxPlan: Sendable, Equatable {
     var videoRange: String {
         let stream = tracks[0].stream
         if tracks[0].toneMap { return "SDR" }
+        if tracks[0].composeFEL { return "PQ" }
         if tracks[0].mode == .copy, tracks[0].dolbyVision == .dvh1 { return "PQ" }
         return stream.colorTransfer == 16 ? "PQ" : stream.colorTransfer == 18 ? "HLG" : "SDR"
     }

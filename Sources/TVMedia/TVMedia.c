@@ -76,6 +76,12 @@ struct TVMInput {
     int intraRefresh;
     /// Tone-mapped video too slow for its frame rate is made at half the rate (every other frame) from then on.
     int halveVideo;
+    /// Dolby Vision 7's base stream and what its first RPUs say its enhancement layer is (`TVMStream.doviEnhancement`);
+    /// `doviSeparate` when the layer is a stream of its own (`doviElStream`, else the base stream itself).
+    int doviLayerStream, doviLayer, doviSeparate, doviElStream;
+    /// The stream whose Dolby Vision configuration is stale: profile 7 declared, but no RPU in its first frames (a base
+    /// layer kept alone, its RPUs and enhancement layer stripped). It is the HDR10 base it is; -1 when none.
+    int doviAbsent;
 };
 
 static int input_read(void *opaque, uint8_t *buffer, int size) {
@@ -145,6 +151,89 @@ static void restore_dolby_vision(AVStream *st, const AVFrame *frame) {
     record->dv_level = dolby_vision_level(par->width, par->height, st->avg_frame_rate.num ? st->avg_frame_rate : st->r_frame_rate);
     record->rpu_present_flag = 1; record->bl_present_flag = 1;
     if (!av_packet_side_data_add(&par->coded_side_data, &par->nb_coded_side_data, AV_PKT_DATA_DOVI_CONF, record, size, 0)) av_free(record);
+}
+
+
+/// Dolby Vision 7 has two kinds of enhancement layer, which only its RPUs tell apart: a full one (FEL) that adds a
+/// residual to the base layer, and a minimal one (MEL) that adds nothing. The stream's first RPUs say which: a FEL
+/// frame can carry a residual of nothing (a black one), so a full layer in any of the first eight makes it a FEL.
+///
+/// The layer is in the base layer's own stream (NAL units of type 63, as MakeMKV writes it) or a stream of its own:
+/// a UHD Blu-ray's transport stream has the base layer on PID 0x1011 and the enhancement layer, RPUs included, on
+/// 0x1015, with no Dolby Vision descriptor on either; a dual-track MKV or MP4 marks the layer's track as profile 7
+/// with the enhancement layer alone, and its base track as profile 7 with the base layer, or (Dolby's MP4) not at all.
+static void probe_dovi_layer(TVMInput *input) {
+    AVFormatContext *format = input->format;
+    const int transport = format->iformat && !strcmp(format->iformat->name, "mpegts");
+    int base = -1, layer = -1, separateBase = -1, separateLayer = -1, unmarked = -1, unmarkedCount = 0, layers = 0;
+    for (unsigned i = 0; i < format->nb_streams; i++) {
+        const AVStream *stream = format->streams[i];
+        const AVCodecParameters *par = stream->codecpar;
+        if (par->codec_type != AVMEDIA_TYPE_VIDEO || par->codec_id != AV_CODEC_ID_HEVC) continue;
+        if (transport) {
+            if (stream->id == 0x1011) separateBase = (int)i;
+            if (stream->id == 0x1015) separateLayer = (int)i;
+            continue;
+        }
+        const AVPacketSideData *conf = av_packet_side_data_get(par->coded_side_data, par->nb_coded_side_data, AV_PKT_DATA_DOVI_CONF);
+        const AVDOVIDecoderConfigurationRecord *record = conf && conf->size >= sizeof(AVDOVIDecoderConfigurationRecord)
+            ? (const AVDOVIDecoderConfigurationRecord *)conf->data : NULL;
+        if (!record) { unmarked = (int)i; unmarkedCount++; continue; }
+        if (record->dv_profile != 7) continue;
+        if (record->el_present_flag && !record->bl_present_flag) { separateLayer = (int)i; layers++; }
+        else if (base < 0) base = (int)i;
+    }
+    if (transport) {
+        if (separateBase < 0 || separateLayer < 0) return;
+        base = separateBase; layer = separateLayer;
+    } else if (layers == 1) {
+        // Dolby's dual-track MP4 leaves the base track unmarked: the one HEVC track without a record stands in.
+        if (base < 0 && unmarkedCount == 1) base = unmarked;
+        if (base < 0) return;
+        layer = separateLayer;
+    } else if (layers == 0 && base >= 0) {
+        layer = base;
+    } else return;
+    // A layer of its own is read from the start: `probe_colors` may have read past its first packets (a short file's all).
+    if (layer != base) {
+        int64_t first = format->start_time == AV_NOPTS_VALUE ? 0 : format->start_time;
+        av_seek_frame(format, -1, first, AVSEEK_FLAG_BACKWARD);
+    }
+    const AVCodecParameters *par = format->streams[layer]->codecpar;
+    const int lengthSize = par->extradata_size > 22 && par->extradata[0] == 1 ? (par->extradata[21] & 3) + 1 : 0;
+    AVPacket *packet = av_packet_alloc();
+    TVMEnhancement *mapping = malloc(sizeof(TVMEnhancement));
+    int seen = 0, parsed = 0, rpus = 0, kind = 0;
+    // A transport stream interleaves every audio track of the disc: more packets go by before eight of the layer's.
+    const int budget = layer == base ? 64 : 1024;
+    for (int count = 0; packet && mapping && count < budget && seen < 8 && av_read_frame(format, packet) >= 0; count++) {
+        if (packet->stream_index != layer) { av_packet_unref(packet); continue; }
+        seen++;
+        uint8_t *split = malloc(packet->size + 4);
+        const uint8_t *rpu = NULL;
+        size_t rpuSize = 0;
+        if (split && tvm_dovi_layers(packet->data, packet->size, lengthSize, split, packet->size + 4, &rpu, &rpuSize) >= 0) parsed++;
+        if (rpu) rpus++;
+        if (rpu) {
+            const int found = tvm_dovi_enhancement(rpu, rpuSize, mapping);
+            if (found == 1) kind = 2;
+            else if (found == 0 && kind == 0) kind = 1;
+        }
+        free(split);
+        av_packet_unref(packet);
+        if (kind == 2) break;
+    }
+    free(mapping);
+    av_packet_free(&packet);
+    // Dolby Vision has an RPU in every frame: a profile 7 stream whose first frames, all read, have none is a base
+    // layer whose RPUs were stripped with its enhancement layer, and only HDR10 (a remux that kept the old record).
+    if (layer == base && seen > 0 && parsed == seen && rpus == 0) { input->doviAbsent = base; return; }
+    // A separate layer is Dolby Vision 7 whatever its RPUs said; one inside the base layer counts once one was read.
+    if (kind == 0 && layer == base) return;
+    input->doviLayerStream = base;
+    input->doviLayer = kind;
+    input->doviSeparate = layer != base;
+    input->doviElStream = layer;
 }
 
 /// A picture whose container doesn't say how its colours are coded (an x265 encode in MKV, often) says it in
@@ -257,6 +346,7 @@ static TVMInput *open_input(void *context, TVMReadFunction read, TVMInterruptFun
     input->context = context; input->read = read; input->interrupted = interrupted; input->size = size;
     input->descriptor = -1;
     input->intraRefresh = -1;
+    input->doviLayerStream = input->doviElStream = input->doviAbsent = -1;
     const int bufferSize = 256 << 10;
     uint8_t *buffer = av_malloc(bufferSize);
     input->io = buffer ? avio_alloc_context(buffer, bufferSize, 0, input, input_read, NULL, size >= 0 ? input_seek : NULL) : NULL;
@@ -280,6 +370,8 @@ static TVMInput *open_input(void *context, TVMReadFunction read, TVMInterruptFun
     if (status < 0) { tvm_close(input); fail(error, errorSize, status, "stream info"); return NULL; }
     if (!prepare) return input;
     if (size >= 0) probe_colors(format);
+    // Any of its packets tells (the first read, or one after those `probe_colors` decoded); the rewind below follows.
+    if (size >= 0) probe_dovi_layer(input);
     if (size >= 0) probe_end(input);
     // Matroska reads its Cues (the keyframe index) at the first seek; back to the start does it now.
     int64_t first = format->start_time == AV_NOPTS_VALUE ? 0 : format->start_time;
@@ -356,7 +448,12 @@ int tvm_stream(const TVMInput *input, int index, TVMStream *out) {
         const AVDOVIDecoderConfigurationRecord *record = (const AVDOVIDecoderConfigurationRecord *)dovi->data;
         out->doviProfile = record->dv_profile; out->doviLevel = record->dv_level;
         out->doviCompatibility = record->dv_bl_signal_compatibility_id;
+        out->doviLayerOnly = record->dv_profile == 7 && record->el_present_flag && !record->bl_present_flag;
     }
+    if (input->doviAbsent == index) out->doviProfile = out->doviLevel = out->doviCompatibility = -1;
+    out->doviEnhancement = input->doviLayerStream == index ? input->doviLayer : 0;
+    out->doviSeparateLayer = input->doviLayerStream == index && input->doviSeparate;
+    if (input->doviSeparate && input->doviElStream == index) out->doviLayerOnly = 1;
     out->sampleRate = par->sample_rate;
     out->channels = par->ch_layout.nb_channels;
     out->bitRate = par->bit_rate;
@@ -440,6 +537,19 @@ typedef struct Track {
     int profile5;
     TVMComposer *composer;
     CVPixelBufferPoolRef composedPool;
+    /// Dolby Vision 7 FEL composed while converting (`TVMTrack.composeFEL`): the enhancement layer's own decoder, its
+    /// decoded pictures and each frame's RPU mapping queued by presentation time (the base stream's clock) until the
+    /// base layer's picture of that time is encoded, and the pool composed pictures are made in.
+    AVCodecContext *elDecoder;
+    AVFrame *elFrames[64];
+    int64_t elPts[64];
+    int elCount;
+    struct { int64_t pts; TVMEnhancement mapping; } felMaps[64];
+    int felMapCount;
+    /// The last frame's mapping, for a frame whose RPU reuses it.
+    TVMEnhancement felMapping;
+    int felMappingValid, felComposed;
+    CVPixelBufferPoolRef felPool;
     /// A tone-mapped picture over 30 fps that converts slower than it plays is made at half its rate (every other
     /// frame) from the next segment on (`TVMInput.halveVideo`): the SDR stand-in only has to keep up.
     int halve, parity;
@@ -1020,8 +1130,9 @@ static int open_decoder(Track *track) {
     track->profile5 = dovi && dovi->size >= sizeof(AVDOVIDecoderConfigurationRecord) && ((const AVDOVIDecoderConfigurationRecord *)dovi->data)->dv_profile == 5;
     decoder->thread_count = 0;
     decoder->thread_type = FF_THREAD_FRAME | FF_THREAD_SLICE;
-    // A picture tone mapped on the media engine is decoded there too; FFmpeg decodes it itself when it can't.
-    if (track->spec.toneMap && hardware_device(track)) {
+    // A picture tone mapped on the media engine is decoded there too; FFmpeg decodes it itself when it can't. A
+    // composed FEL picture is put together on the GPU from the decoder's own pictures, so it is decoded there too.
+    if ((track->spec.toneMap || track->spec.composeFEL) && hardware_device(track)) {
         decoder->hw_device_ctx = av_buffer_ref(track->hwDevice);
         decoder->get_format = hardware_format;
     }
@@ -1060,6 +1171,13 @@ static int open_video_encoder(Track *track, AVCodecContext **out) {
     encoder->color_primaries = par->color_primaries;
     encoder->color_trc = par->color_trc;
     encoder->colorspace = par->color_space;
+    // A composed FEL picture is BT.2020 PQ whatever its base layer's container named.
+    if (track->spec.composeFEL && !track->spec.toneMap) {
+        encoder->color_range = AVCOL_RANGE_MPEG;
+        encoder->color_primaries = AVCOL_PRI_BT2020;
+        encoder->color_trc = AVCOL_TRC_SMPTE2084;
+        encoder->colorspace = AVCOL_SPC_BT2020_NCL;
+    }
     if (track->spec.toneMap) {
         encoder->color_range = AVCOL_RANGE_MPEG;
         encoder->color_primaries = AVCOL_PRI_BT709;
@@ -1124,9 +1242,18 @@ static int hold(Track *track, const AVFrame *frame) {
 }
 
 /// Forgets the reader's state after a seek: codecs restart and nothing carries over.
+static void fel_clear(Track *track) {
+    for (int i = 0; i < track->elCount; i++) av_frame_free(&track->elFrames[i]);
+    track->elCount = 0;
+    track->felMapCount = 0;
+    track->felMappingValid = 0;
+}
+
 static void reset_track(Track *track) {
     track->started = track->ended = 0;
     if (track->decoder) avcodec_flush_buffers(track->decoder);
+    if (track->elDecoder) avcodec_flush_buffers(track->elDecoder);
+    fel_clear(track);
     mapper_discard(track->mapper);
     if (track->type == AVMEDIA_TYPE_AUDIO) avcodec_free_context(&track->encoder);
     swr_free(&track->resampler);
@@ -1212,6 +1339,10 @@ TVMCursor *tvm_cursor_create(TVMInput *input, const TVMTrack *tracks, int count,
     // The demuxer skips what isn't written: other audio languages, cover art, fonts.
     for (int i = 0; i < streams; i++)
         input->format->streams[i]->discard = cursor->trackOf[i] >= 0 ? AVDISCARD_DEFAULT : AVDISCARD_ALL;
+    // A composed FEL picture reads its enhancement layer's stream too, though no track writes it.
+    for (int i = 0; i < count; i++)
+        if (tracks[i].composeFEL && input->doviElStream >= 0)
+            input->format->streams[input->doviElStream]->discard = AVDISCARD_DEFAULT;
     return cursor;
 }
 
@@ -1244,6 +1375,9 @@ void tvm_cursor_free(TVMCursor *cursor) {
         if (track->shrink) { VTPixelTransferSessionInvalidate(track->shrink); CFRelease(track->shrink); }
         if (track->shrinkPool) CVPixelBufferPoolRelease(track->shrinkPool);
         if (track->composedPool) CVPixelBufferPoolRelease(track->composedPool);
+        if (track->felPool) CVPixelBufferPoolRelease(track->felPool);
+        avcodec_free_context(&track->elDecoder);
+        fel_clear(track);
         tvm_composer_free(track->composer);
         mapper_free(&track->mapper);
         av_buffer_unref(&track->hwFrames);
@@ -1593,6 +1727,377 @@ static int mapper_queue(TVMCursor *cursor, Track *track, const AVFrame *frame, i
 
 static int deinterlace(Track *track, AVFrame **input);
 
+// MARK: Dolby Vision 7 FEL composed
+
+/// The size of each NAL unit's length field in a stream's hvcC, 0 for start codes.
+static int fel_length_size(const AVCodecParameters *par) {
+    return par->extradata_size > 22 && par->extradata[0] == 1 ? (par->extradata[21] & 3) + 1 : 0;
+}
+
+/// Whether a mapping adds no residual (a frame of a full layer that carries none): its layer picture isn't needed.
+static int fel_minimal(const TVMEnhancement *mapping) {
+    for (int c = 0; c < 3; c++)
+        if (mapping->offset[c] || mapping->slope[c] || mapping->threshold[c]) return 0;
+    return 1;
+}
+
+static void fel_queue_mapping(Track *track, int64_t pts, const TVMEnhancement *mapping) {
+    if (track->felMapCount == 64) {
+        memmove(track->felMaps, track->felMaps + 1, 63 * sizeof track->felMaps[0]);
+        track->felMapCount--;
+    }
+    track->felMaps[track->felMapCount].pts = pts;
+    track->felMaps[track->felMapCount].mapping = *mapping;
+    track->felMapCount++;
+}
+
+static int fel_queue_frame(Track *track, AVFrame *frame) {
+    AVFrame *copy = av_frame_clone(frame);
+    if (!copy) return AVERROR(ENOMEM);
+    if (track->elCount == 64) {
+        av_frame_free(&track->elFrames[0]);
+        memmove(track->elFrames, track->elFrames + 1, 63 * sizeof track->elFrames[0]);
+        memmove(track->elPts, track->elPts + 1, 63 * sizeof track->elPts[0]);
+        track->elCount--;
+    }
+    track->elFrames[track->elCount] = copy;
+    track->elPts[track->elCount] = frame->best_effort_timestamp != AV_NOPTS_VALUE ? frame->best_effort_timestamp : frame->pts;
+    track->elCount++;
+    return 0;
+}
+
+/// Takes what the enhancement layer's decoder has made into the queue.
+static int fel_collect(Track *track) {
+    AVFrame *frame = av_frame_alloc();
+    if (!frame) return AVERROR(ENOMEM);
+    int status;
+    while ((status = avcodec_receive_frame(track->elDecoder, frame)) >= 0) {
+        status = fel_queue_frame(track, frame);
+        av_frame_unref(frame);
+        if (status < 0) break;
+    }
+    av_frame_free(&frame);
+    return status == AVERROR(EAGAIN) || status == AVERROR_EOF ? 0 : status;
+}
+
+/// The enhancement layer's parameter sets from the base stream's hvcC, where its arrays of type 63 hold them wrapped,
+/// as Annex B for its decoder. NULL when it holds none (they then come in band, with the layer's keyframes).
+static uint8_t *fel_parameter_sets(const AVCodecParameters *par, int *size) {
+    *size = 0;
+    const uint8_t *data = par->extradata;
+    if (par->codec_id != AV_CODEC_ID_HEVC || par->extradata_size < 23 || data[0] != 1) return NULL;
+    uint8_t *out = av_malloc(par->extradata_size + 64);
+    if (!out) return NULL;
+    int at = 23, written = 0;
+    for (int array = 0; array < data[22] && at + 3 <= par->extradata_size; array++) {
+        int type = data[at] & 0x3f, count = AV_RB16(data + at + 1);
+        at += 3;
+        for (int i = 0; i < count && at + 2 <= par->extradata_size; i++) {
+            int length = AV_RB16(data + at);
+            at += 2;
+            if (at + length > par->extradata_size) { av_free(out); return NULL; }
+            if (type == 63 && length > 2) {
+                memcpy(out + written, "\0\0\0\1", 4);
+                memcpy(out + written + 4, data + at + 2, length - 2);
+                written += 4 + length - 2;
+            }
+            at += length;
+        }
+    }
+    if (!written) { av_free(out); return NULL; }
+    *size = written;
+    return out;
+}
+
+static int open_el_decoder(Track *track) {
+    const AVCodec *codec = avcodec_find_decoder(AV_CODEC_ID_HEVC);
+    if (!codec) return AVERROR_DECODER_NOT_FOUND;
+    AVCodecContext *decoder = avcodec_alloc_context3(codec);
+    if (!decoder) return AVERROR(ENOMEM);
+    TVMInput *input = track->owner->input;
+    int separate = input->doviSeparate && input->doviElStream >= 0 && input->doviElStream != track->in->index;
+    int status = 0;
+    if (separate) status = avcodec_parameters_to_context(decoder, input->format->streams[input->doviElStream]->codecpar);
+    else {
+        int size = 0;
+        uint8_t *sets = fel_parameter_sets(track->in->codecpar, &size);
+        if (sets) {
+            decoder->extradata = av_mallocz(size + AV_INPUT_BUFFER_PADDING_SIZE);
+            if (decoder->extradata) { memcpy(decoder->extradata, sets, size); decoder->extradata_size = size; }
+            av_free(sets);
+        }
+    }
+    if (status < 0) { avcodec_free_context(&decoder); return status; }
+    // Its pictures are queued by the base layer's clock, and one thread keeps them from lagging the base layer's.
+    decoder->pkt_timebase = track->in->time_base;
+    decoder->thread_count = 1;
+    if (hardware_device(track)) {
+        decoder->hw_device_ctx = av_buffer_ref(track->hwDevice);
+        decoder->get_format = hardware_format;
+    }
+    status = avcodec_open2(decoder, codec, NULL);
+    if (status < 0) { avcodec_free_context(&decoder); return status; }
+    track->elDecoder = decoder;
+    return 0;
+}
+
+static int fel_send_layer(Track *track, AVPacket *packet) {
+    if (!track->elDecoder) {
+        int status = open_el_decoder(track);
+        if (status < 0) return status;
+    }
+    int status = avcodec_send_packet(track->elDecoder, packet);
+    if (status == AVERROR(EAGAIN)) {
+        if ((status = fel_collect(track)) < 0) return status;
+        status = avcodec_send_packet(track->elDecoder, packet);
+    }
+    // A damaged layer packet is not skipped quietly: its picture is part of the frame it belongs to, and composing
+    // without it would show the base layer under an FEL name. The segment fails instead.
+    if (status < 0 && status != AVERROR_EOF) {
+        av_log(NULL, AV_LOG_WARNING, "dolby vision fel: enhancement layer packet refused: %d\n", status);
+        return status;
+    }
+    return fel_collect(track);
+}
+
+/// Queues a frame's RPU mapping by its presentation time. A frame that reuses the previous mapping queues that one; a
+/// minimal frame (no residual) queues its own, whose prediction still applies.
+static int fel_feed_rpu(Track *track, const uint8_t *rpu, size_t size, int64_t pts) {
+    if (!rpu) {
+        av_log(NULL, AV_LOG_WARNING, "dolby vision fel: frame without an RPU\n");
+        return AVERROR_INVALIDDATA;
+    }
+    TVMEnhancement *mapping = malloc(sizeof(TVMEnhancement));
+    if (!mapping) return AVERROR(ENOMEM);
+    int found = tvm_dovi_enhancement(rpu, size, mapping);
+    int status = 0;
+    if (found == 1 || (found == 0 && mapping->pivots[0] >= 2)) {
+        track->felMapping = *mapping;
+        track->felMappingValid = 1;
+        fel_queue_mapping(track, pts, mapping);
+    } else if (found == 2 && track->felMappingValid) fel_queue_mapping(track, pts, &track->felMapping);
+    else {
+        av_log(NULL, AV_LOG_WARNING, "dolby vision fel: RPU not a full enhancement layer's (%d)\n", found);
+        status = AVERROR_INVALIDDATA;
+    }
+    free(mapping);
+    return status;
+}
+
+/// A base layer packet of a single-stream file: its enhancement layer and RPU are split out and fed to the layer's
+/// decoder, the layer's units unwrapped as Annex B. The packet itself goes to the base decoder unchanged.
+static int fel_feed_base_packet(Track *track, const AVPacket *packet) {
+    size_t capacity = (size_t)packet->size + 4;
+    uint8_t *layer = malloc(capacity);
+    if (!layer) return AVERROR(ENOMEM);
+    const uint8_t *rpu = NULL;
+    size_t rpuSize = 0;
+    long written = tvm_dovi_layers(packet->data, packet->size, fel_length_size(track->in->codecpar), layer, capacity, &rpu, &rpuSize);
+    int64_t pts = packet->pts != AV_NOPTS_VALUE ? packet->pts : packet->dts;
+    int status = written < 0 ? AVERROR_INVALIDDATA : fel_feed_rpu(track, rpu, rpuSize, pts);
+    if (status >= 0 && written > 0) {
+        // Length-prefixed units to Annex B, which the layer's decoder reads with its parameter sets.
+        uint8_t *annex = malloc(written + 64);
+        AVPacket *el = av_packet_alloc();
+        if (!annex || !el) status = AVERROR(ENOMEM);
+        else {
+            size_t at = 0, out = 0;
+            while (at + 4 <= (size_t)written) {
+                size_t length = AV_RB32(layer + at);
+                at += 4;
+                if (length > (size_t)written - at) { status = AVERROR_INVALIDDATA; break; }
+                memcpy(annex + out, "\0\0\0\1", 4);
+                memcpy(annex + out + 4, layer + at, length);
+                out += 4 + length;
+                at += length;
+            }
+            if (status >= 0 && (status = av_new_packet(el, (int)out)) >= 0) {
+                memcpy(el->data, annex, out);
+                el->pts = el->dts = pts;
+                el->duration = packet->duration;
+                status = fel_send_layer(track, el);
+            }
+        }
+        av_packet_free(&el);
+        free(annex);
+    }
+    free(layer);
+    return status;
+}
+
+/// A packet of the enhancement layer's own stream: its RPU is queued and the packet fed to the layer's decoder as it
+/// is, retimed onto the base layer's clock.
+static int fel_feed_el_packet(Track *track, AVPacket *packet) {
+    TVMInput *input = track->owner->input;
+    AVStream *el = input->format->streams[input->doviElStream];
+    int64_t pts = packet->pts != AV_NOPTS_VALUE ? packet->pts : packet->dts;
+    int64_t basePts = pts == AV_NOPTS_VALUE ? AV_NOPTS_VALUE : av_rescale_q(pts, el->time_base, track->in->time_base);
+    uint8_t *split = malloc(packet->size + 4);
+    if (!split) return AVERROR(ENOMEM);
+    const uint8_t *rpu = NULL;
+    size_t rpuSize = 0;
+    long written = tvm_dovi_layers(packet->data, packet->size, fel_length_size(el->codecpar), split, packet->size + 4, &rpu, &rpuSize);
+    free(split);
+    int status = written < 0 ? AVERROR_INVALIDDATA : fel_feed_rpu(track, rpu, rpuSize, basePts);
+    if (status < 0) return status;
+    AVPacket *copy = av_packet_clone(packet);
+    if (!copy) return AVERROR(ENOMEM);
+    copy->pts = copy->dts = basePts;
+    copy->duration = packet->duration > 0 ? av_rescale_q(packet->duration, el->time_base, track->in->time_base) : 0;
+    status = fel_send_layer(track, copy);
+    av_packet_free(&copy);
+    return status;
+}
+
+/// The layer picture and RPU mapping of the base picture at `pts` (the base stream's clock), taken from the queues
+/// with everything older. The layer picture is NULL for a frame that carries no residual. Negative when either is
+/// missing: composing then would not be the whole picture.
+static int fel_take(Track *track, int64_t pts, AVFrame **layer, TVMEnhancement *mapping) {
+    *layer = NULL;
+    int64_t tolerance = FFMAX(1, av_rescale_q(2000, AV_TIME_BASE_Q, track->in->time_base));
+    int at = -1;
+    for (int i = 0; i < track->felMapCount; i++)
+        if (llabs(track->felMaps[i].pts - pts) <= tolerance) { at = i; break; }
+    if (at < 0) {
+        av_log(NULL, AV_LOG_WARNING, "dolby vision fel: no RPU for frame at %lld (queued %d)\n", (long long)pts, track->felMapCount);
+        return AVERROR_INVALIDDATA;
+    }
+    *mapping = track->felMaps[at].mapping;
+    memmove(track->felMaps, track->felMaps + at + 1, (track->felMapCount - at - 1) * sizeof track->felMaps[0]);
+    track->felMapCount -= at + 1;
+    int frameAt = -1;
+    for (int i = 0; i < track->elCount; i++)
+        if (llabs(track->elPts[i] - pts) <= tolerance) { frameAt = i; break; }
+    if (frameAt >= 0) {
+        *layer = track->elFrames[frameAt];
+        for (int i = 0; i < frameAt; i++) av_frame_free(&track->elFrames[i]);
+        memmove(track->elFrames, track->elFrames + frameAt + 1, (track->elCount - frameAt - 1) * sizeof track->elFrames[0]);
+        memmove(track->elPts, track->elPts + frameAt + 1, (track->elCount - frameAt - 1) * sizeof track->elPts[0]);
+        track->elCount -= frameAt + 1;
+    } else if (!fel_minimal(mapping)) {
+        av_log(NULL, AV_LOG_WARNING, "dolby vision fel: no enhancement picture for frame at %lld (queued %d)\n",
+               (long long)pts, track->elCount);
+        return AVERROR_INVALIDDATA;
+    }
+    return 0;
+}
+
+static int fel_send(TVMCursor *cursor, Track *track, AVFrame *input, const AVFrame *frame) {
+    AVCodecContext *encoder = track->encoder;
+    int64_t pts = av_rescale_q(frame->best_effort_timestamp, track->in->time_base, encoder->time_base);
+    if (track->lastFramePts != AV_NOPTS_VALUE && pts <= track->lastFramePts) pts = track->lastFramePts + 1;
+    track->lastFramePts = pts;
+    input->pts = pts;
+    input->duration = frame->duration > 0 ? av_rescale_q(frame->duration, track->in->time_base, encoder->time_base) : 0;
+    input->pict_type = track->firstFrame ? AV_PICTURE_TYPE_I : AV_PICTURE_TYPE_NONE;
+    track->firstFrame = 0;
+    int64_t began = av_gettime_relative();
+    int status = avcodec_send_frame(encoder, input);
+    if (status >= 0) status = receive_video(cursor, track);
+    track->usEncode += av_gettime_relative() - began;
+    return status;
+}
+
+/// A Dolby Vision 7 FEL frame whole: base and enhancement layers composed on the GPU (`tvm_compose_fel`), then
+/// encoded as 10-bit BT.2020 PQ, or tone mapped to SDR first where the screen shows no HDR. The composed picture
+/// carries the original grade; no Dolby Vision metadata goes out with it, so what plays is HDR10 (or SDR) made of
+/// both layers, and the tags say so.
+static int encode_fel(TVMCursor *cursor, Track *track, AVFrame *frame) {
+    if (frame->format != AV_PIX_FMT_VIDEOTOOLBOX) {
+        av_log(NULL, AV_LOG_WARNING, "dolby vision fel: base layer not decoded on the media engine\n");
+        return AVERROR(ENOSYS);
+    }
+    AVFrame *layer = NULL;
+    TVMEnhancement *mapping = malloc(sizeof(TVMEnhancement));
+    if (!mapping) return AVERROR(ENOMEM);
+    int status = fel_take(track, frame->best_effort_timestamp, &layer, mapping);
+    if (status < 0) { free(mapping); return status; }
+    if (layer && layer->format != AV_PIX_FMT_VIDEOTOOLBOX) {
+        av_log(NULL, AV_LOG_WARNING, "dolby vision fel: enhancement layer not decoded on the media engine\n");
+        av_frame_free(&layer);
+        free(mapping);
+        return AVERROR(ENOSYS);
+    }
+    if (!track->felPool)
+        track->felPool = picture_pool(kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange, frame->width, frame->height);
+    if (!track->composer) track->composer = tvm_composer_create();
+    CVPixelBufferRef composed = NULL;
+    if (!track->felPool || !track->composer ||
+        CVPixelBufferPoolCreatePixelBuffer(NULL, track->felPool, &composed) != kCVReturnSuccess) {
+        av_frame_free(&layer);
+        free(mapping);
+        return AVERROR(ENOSYS);
+    }
+    int64_t began = av_gettime_relative();
+    // A frame with no residual needs no layer picture; the base layer stands in where the kernel reads one.
+    status = tvm_compose_fel(track->composer, mapping, (CVPixelBufferRef)frame->data[3],
+                             layer ? (CVPixelBufferRef)layer->data[3] : (CVPixelBufferRef)frame->data[3], composed);
+    free(mapping);
+    av_frame_free(&layer);
+    if (status < 0) {
+        CVPixelBufferRelease(composed);
+        av_log(NULL, AV_LOG_WARNING, "dolby vision fel: composing failed\n");
+        return AVERROR_EXTERNAL;
+    }
+    tag_composed(composed);
+    track->felComposed++;
+    AVFrame *input = NULL;
+    if (track->spec.toneMap) {
+        if (!track->hwFrames) { CVPixelBufferRelease(composed); return AVERROR(ENOSYS); }
+        av_frame_unref(track->uploaded);
+        if ((status = av_hwframe_get_buffer(track->hwFrames, track->uploaded, 0)) < 0) { CVPixelBufferRelease(composed); return status; }
+        track->uploaded->color_range = AVCOL_RANGE_MPEG;
+        track->uploaded->color_primaries = AVCOL_PRI_BT709;
+        track->uploaded->color_trc = AVCOL_TRC_BT709;
+        track->uploaded->colorspace = AVCOL_SPC_BT709;
+        track->uploaded->sample_aspect_ratio = frame->sample_aspect_ratio;
+        CVPixelBufferRef target = (CVPixelBufferRef)track->uploaded->data[3];
+        if (av_vt_pixbuf_set_attachments(NULL, target, track->uploaded) < 0) { CVPixelBufferRelease(composed); return AVERROR_EXTERNAL; }
+        if (!track->shrinkPool)
+            track->shrinkPool = picture_pool(kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange,
+                                            CVPixelBufferGetWidth(target), CVPixelBufferGetHeight(target));
+        status = map_picture(&track->transfer, &track->shrink, track->shrinkPool, &track->composer, track->composedPool,
+                             NULL, composed, target);
+        input = track->uploaded;
+    } else {
+        AVCodecContext *encoder = track->encoder;
+        if (encoder->pix_fmt != AV_PIX_FMT_P010LE) { CVPixelBufferRelease(composed); return AVERROR(ENOSYS); }
+        if (!track->scaled) {
+            track->scaled = av_frame_alloc();
+            if (!track->scaled) { CVPixelBufferRelease(composed); return AVERROR(ENOMEM); }
+            track->scaled->format = encoder->pix_fmt;
+            track->scaled->width = encoder->width;
+            track->scaled->height = encoder->height;
+            if ((status = av_frame_get_buffer(track->scaled, 0)) < 0) { CVPixelBufferRelease(composed); return status; }
+        }
+        if ((status = av_frame_make_writable(track->scaled)) < 0) { CVPixelBufferRelease(composed); return status; }
+        // The mastering display and content light of the source, without its Dolby Vision metadata: the picture
+        // itself now holds what the metadata described.
+        av_frame_copy_props(track->scaled, frame);
+        av_frame_remove_side_data(track->scaled, AV_FRAME_DATA_DOVI_METADATA);
+        track->scaled->color_range = AVCOL_RANGE_MPEG;
+        track->scaled->color_primaries = AVCOL_PRI_BT2020;
+        track->scaled->color_trc = AVCOL_TRC_SMPTE2084;
+        track->scaled->colorspace = AVCOL_SPC_BT2020_NCL;
+        CVPixelBufferLockBaseAddress(composed, kCVPixelBufferLock_ReadOnly);
+        for (int plane = 0; plane < 2; plane++) {
+            const uint8_t *source = CVPixelBufferGetBaseAddressOfPlane(composed, plane);
+            size_t sourceStride = CVPixelBufferGetBytesPerRowOfPlane(composed, plane);
+            size_t rows = CVPixelBufferGetHeightOfPlane(composed, plane);
+            size_t bytes = CVPixelBufferGetWidthOfPlane(composed, plane) * (plane ? 4 : 2);
+            for (size_t y = 0; y < rows; y++)
+                memcpy(track->scaled->data[plane] + y * track->scaled->linesize[plane], source + y * sourceStride,
+                       FFMIN(bytes, (size_t)track->scaled->linesize[plane]));
+        }
+        CVPixelBufferUnlockBaseAddress(composed, kCVPixelBufferLock_ReadOnly);
+        input = track->scaled;
+    }
+    CVPixelBufferRelease(composed);
+    track->usMap += av_gettime_relative() - began;
+    if (status < 0) return status;
+    return fel_send(cursor, track, input, frame);
+}
+
 static int encode_video(TVMCursor *cursor, Track *track, AVFrame *frame) {
     int status;
     if (!track->encoder) {
@@ -1610,6 +2115,7 @@ static int encode_video(TVMCursor *cursor, Track *track, AVFrame *frame) {
     int64_t began = av_gettime_relative();
     track->frames++;
     if (frame->format == AV_PIX_FMT_VIDEOTOOLBOX) track->hwDecoded++;
+    if (track->spec.composeFEL) return encode_fel(cursor, track, frame);
     if (track->spec.toneMap && dovi_mapping(frame, track->profile5, NULL)) {
         // Reshaped on the GPU from the decoder's own pictures; decoded in software, it can't be.
         if (frame->format != AV_PIX_FMT_VIDEOTOOLBOX || !track->hwFrames) return TVM_ERROR_DOLBY_VISION;
@@ -1746,6 +2252,17 @@ static int take_frame(TVMCursor *cursor, Track *track, AVFrame *frame) {
 static int convert_video(TVMCursor *cursor, Track *track, AVPacket *packet) {
     int status;
     if (!track->decoder && (status = open_decoder(track)) < 0) return status;
+    // A composed FEL picture: the packet's enhancement layer and RPU go to the layer's decoder first (a layer of its
+    // own arrives as its own packets, `route`), so its picture is queued when the base layer's comes out. At the end
+    // of the file the layer's decoder is drained before the base layer's.
+    if (track->spec.composeFEL && !cursor->input->doviSeparate) {
+        if (packet && (status = fel_feed_base_packet(track, packet)) < 0) return status;
+        if (!packet && track->elDecoder) {
+            status = avcodec_send_packet(track->elDecoder, NULL);
+            if (status >= 0 || status == AVERROR_EOF) status = fel_collect(track);
+            if (status < 0) return status;
+        }
+    }
     int64_t began = av_gettime_relative();
     status = avcodec_send_packet(track->decoder, packet);
     track->usDecode += av_gettime_relative() - began;
@@ -1799,6 +2316,27 @@ static int64_t packet_time(const Track *track, const AVPacket *packet) {
 /// The packet is left empty either way.
 static int route(TVMCursor *cursor, AVPacket *packet) {
     int index = packet->stream_index < (int)cursor->input->format->nb_streams ? cursor->trackOf[packet->stream_index] : -1;
+    // The enhancement layer's own stream, read for a composed FEL picture: fed as it comes, a little past the
+    // segment's end too, since the base pictures held for the next segment are composed from it before the queue of
+    // pending packets is replayed.
+    if (index < 0 && cursor->input->doviSeparate && packet->stream_index == cursor->input->doviElStream &&
+        cursor->videoStream >= 0 && cursor->trackOf[cursor->videoStream] >= 0) {
+        Track *video = &cursor->tracks[cursor->trackOf[cursor->videoStream]];
+        if (video->spec.composeFEL) {
+            AVStream *el = cursor->input->format->streams[packet->stream_index];
+            int64_t time = packet->pts != AV_NOPTS_VALUE ? av_rescale_q(packet->pts, el->time_base, AV_TIME_BASE_Q) : AV_NOPTS_VALUE;
+            if (time != AV_NOPTS_VALUE && time > cursor->readPosition) cursor->readPosition = time;
+            if (!cursor->active[cursor->trackOf[cursor->videoStream]] ||
+                (cursor->end >= 0 && time != AV_NOPTS_VALUE && time >= cursor->end + 10000000)) {
+                if (cursor->end >= 0 && time != AV_NOPTS_VALUE && time >= cursor->end) return push_pending(cursor, packet);
+                av_packet_unref(packet);
+                return 0;
+            }
+            int status = fel_feed_el_packet(video, packet);
+            av_packet_unref(packet);
+            return status;
+        }
+    }
     if (index < 0) { av_packet_unref(packet); return 0; }
     Track *track = &cursor->tracks[index];
     int64_t time = packet_time(track, packet);
@@ -2022,7 +2560,7 @@ int tvm_cursor_segment(TVMCursor *cursor, int64_t start, int64_t end, const uint
     for (int i = 0; i < cursor->count; i++) {
         Track *track = &cursor->tracks[i];
         track->usDecode = track->usMap = track->usEncode = 0;
-        track->frames = track->hwDecoded = track->reshaped = 0;
+        track->frames = track->hwDecoded = track->reshaped = track->felComposed = 0;
         if (track->mapper) { pthread_mutex_lock(&track->mapper->lock); track->mapper->usBusy = 0; pthread_mutex_unlock(&track->mapper->lock); }
     }
     for (int i = 0; i < cursor->count; i++) {
@@ -2106,10 +2644,10 @@ int tvm_cursor_segment(TVMCursor *cursor, int64_t start, int64_t end, const uint
         // Seconds of picture against seconds of work (the download's waits left out).
         double made = fps > 0 ? track->frames * (track->halve ? 2 : 1) / fps : 0;
         double spent = (av_gettime_relative() - segmentBegan - cursor->usRead) / 1e6;
-        av_log(NULL, AV_LOG_WARNING, "convert frames=%d hw=%d read=%lld decode=%lld wait=%lld busy=%lld encode=%lld ms in=%dx%d %s fps=%.2f halve=%d speed=%.2f toneMap=%d dovi=%d out=%dx%d\n",
+        av_log(NULL, AV_LOG_WARNING, "convert frames=%d hw=%d read=%lld decode=%lld wait=%lld busy=%lld encode=%lld ms in=%dx%d %s fps=%.2f halve=%d speed=%.2f toneMap=%d dovi=%d fel=%d out=%dx%d\n",
                track->frames, track->hwDecoded, (long long)(cursor->usRead / 1000), (long long)(track->usDecode / 1000),
                (long long)(track->usMap / 1000), (long long)(busy / 1000), (long long)(track->usEncode / 1000), par->width, par->height,
-               av_get_pix_fmt_name(par->format) ?: "-", fps, track->halve, spent > 0 ? made / spent : 0, track->spec.toneMap, track->reshaped, track->spec.width, track->spec.height);
+               av_get_pix_fmt_name(par->format) ?: "-", fps, track->halve, spent > 0 ? made / spent : 0, track->spec.toneMap, track->reshaped, track->felComposed, track->spec.width, track->spec.height);
         // Too slow to keep up at full rate: half the rate from the next segment on, for this file.
         if (track->spec.toneMap && !track->halve && fps > 31 && made > 1 && made < spent * 1.15) {
             cursor->input->halveVideo = 1;

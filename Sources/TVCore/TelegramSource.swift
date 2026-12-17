@@ -279,7 +279,9 @@ public enum TelegramSource {
         guard expanded else { return fields }
         var out = fields
         out["vod_play_url"] = .string(result.joined(separator: "#"))
-        let note = L10n.text("A Quark share plays straight from the share. Only when that fails is the video saved into the “%@” folder of your Quark drive, and deleted again after 24 hours.", QuarkShare.transferFolderName)
+        let note = QuarkTV.isSignedIn(.quark) || QuarkTV.isSignedIn(.uc)
+            ? L10n.text("With the drive's TV sign-in, a Quark or UC share plays in original quality; the video may be saved into the “%@” folder of your drive first, and deleted again after 24 hours.", QuarkShare.transferFolderName)
+            : L10n.text("A Quark share plays straight from the share. Only when that fails is the video saved into the “%@” folder of your Quark drive, and deleted again after 24 hours.", QuarkShare.transferFolderName)
         out["vod_content"] = .string(note + "\n\n" + (fields["vod_content"]?.string ?? ""))
         return out
     }
