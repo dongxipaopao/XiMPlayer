@@ -2566,3 +2566,10 @@
 
 "Full Dolby Vision (FEL)" = "Full Dolby Vision (FEL)";
 "Profile 7 titles with a full enhancement layer (FEL, as on UHD Blu-ray) are composed from both layers, keeping the detail the enhancement layer carries. Picture in Picture and AirPlay are unavailable while one plays. When this device cannot compose it, playback falls back to profile 8.1, then HDR10, then SDR." = "Profile 7 titles with a full enhancement layer (FEL, as on UHD Blu-ray) are composed from both layers, keeping the detail the enhancement layer carries. Picture in Picture and AirPlay are unavailable while one plays. When this device cannot compose it, playback falls back to profile 8.1, then HDR10, then SDR.";
+"Drive Source" = "Source";
+"139 Cloud" = "139 Cloud";
+"Sign in to Xunlei under Cloud Drive Accounts first, then play this line again. No membership is needed." = "Sign in to Xunlei under Cloud Drive Accounts first, then play this line again. No membership is needed.";
+"This Xunlei share has no playable video." = "This Xunlei share has no playable video.";
+"Xunlei couldn't save this share to your drive. It may be full." = "Xunlei couldn't save this share to your drive. It may be full.";
+"Xunlei didn't return a link for this file. Try again." = "Xunlei didn't return a link for this file. Try again.";
+"Xunlei didn't return this share's file list. Try again." = "Xunlei didn't return this share's file list. Try again.";

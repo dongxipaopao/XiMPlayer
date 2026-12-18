@@ -2654,3 +2654,10 @@
 
 "Full Dolby Vision (FEL)" = "完全なDolby Vision (FEL)";
 "Profile 7 titles with a full enhancement layer (FEL, as on UHD Blu-ray) are composed from both layers, keeping the detail the enhancement layer carries. Picture in Picture and AirPlay are unavailable while one plays. When this device cannot compose it, playback falls back to profile 8.1, then HDR10, then SDR." = "フルエンハンスメントレイヤー（FEL、UHD Blu-rayなど）を持つプロファイル7のタイトルは、両レイヤーを合成して再生し、エンハンスメントレイヤーの細部を保持します。合成再生中はピクチャ・イン・ピクチャとAirPlayは使えません。このデバイスで合成できない場合、再生はプロファイル8.1、HDR10、SDRの順にフォールバックします。";
+"Drive Source" = "ソース";
+"139 Cloud" = "139 Cloud";
+"Sign in to Xunlei under Cloud Drive Accounts first, then play this line again. No membership is needed." = "クラウドドライブアカウントで迅雷にサインインしてから、このラインを再生してください。会員は不要です。";
+"This Xunlei share has no playable video." = "この迅雷共有には再生できる動画がありません。";
+"Xunlei couldn't save this share to your drive. It may be full." = "迅雷に保存できませんでした。容量不足の可能性があります。";
+"Xunlei didn't return a link for this file. Try again." = "迅雷がこのファイルのリンクを返しませんでした。再試行してください。";
+"Xunlei didn't return this share's file list. Try again." = "迅雷がこの共有のファイル一覧を返しませんでした。再試行してください。";

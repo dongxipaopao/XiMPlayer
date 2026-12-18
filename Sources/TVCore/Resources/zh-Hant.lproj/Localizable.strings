@@ -2543,3 +2543,10 @@
 
 "Full Dolby Vision (FEL)" = "完整杜比視界 (FEL)";
 "Profile 7 titles with a full enhancement layer (FEL, as on UHD Blu-ray) are composed from both layers, keeping the detail the enhancement layer carries. Picture in Picture and AirPlay are unavailable while one plays. When this device cannot compose it, playback falls back to profile 8.1, then HDR10, then SDR." = "帶完整增強層（FEL，如 UHD 藍光）的 Profile 7 影片會將雙層合成播放，保留增強層攜帶的細節。合成播放時子母畫面和 AirPlay 不可用。此裝置無法合成時，播放會依次降級為 Profile 8.1、HDR10、SDR。";
+"Drive Source" = "源";
+"139 Cloud" = "移動雲盤";
+"Sign in to Xunlei under Cloud Drive Accounts first, then play this line again. No membership is needed." = "請先在網盤帳號裡登入迅雷，再播放這一源。不需要會員。";
+"This Xunlei share has no playable video." = "這個迅雷分享裡沒有可播放的影片。";
+"Xunlei couldn't save this share to your drive. It may be full." = "迅雷轉存失敗，網盤空間可能不足。";
+"Xunlei didn't return a link for this file. Try again." = "迅雷沒有返回這個檔案的連結，請重試。";
+"Xunlei didn't return this share's file list. Try again." = "迅雷沒有返回這個分享的檔案列表，請重試。";

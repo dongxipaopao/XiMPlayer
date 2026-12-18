@@ -120,7 +120,7 @@ public enum TelegramSource {
         if let address = params["play"] { return try await play(address, host: mirror, http: http) }
         if let ids = params["ids"], let id = Int(ids) {
             let fields = try details(try await post(channel: channel, id: id, host: mirror, http: http), channel: channel, host: mirror)
-            return ["list": .array([.object(await expandYun139Shares(expandQuarkShares(fields)))])]
+            return ["list": .array([.object(await expandDriveShares(fields))])]
         }
         let page = max(1, Int(params["pg"] ?? "") ?? 1)
         let query = params["wd"]?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -189,9 +189,10 @@ public enum TelegramSource {
             Diagnostics.shared.record(.info, "telegram", "line has no playable address: \(trimmed.prefix(80))")
             throw TVError.unsupported(L10n.text("This episode has no playable link in the post."))
         }
-        // Xunlei Drive shares stay listed but have no reader here (only Xunlei sign-in exists): say so, instead of the web-sniff error (T557).
-        if let host = URL(string: trimmed)?.host()?.lowercased(), host.hasSuffix("xunlei.com") {
-            throw TVError.unsupported(L10n.text("Xunlei Drive shares can't be played yet. Play another line."))
+        // A Xunlei share plays through the viewer's own sign-in (no membership): restore + original link.
+        if XunleiShare.address(trimmed) != nil {
+            let url = try await XunleiShare.play(trimmed)
+            return ["parse": .number(0), "url": .string(url.absoluteString), "header": .object([:])]
         }
         if QuarkShare.address(address) != nil { return try await playQuark(address) }
         if let link = Yun139Share.address(address) { return try await playYun139(link) }
@@ -238,54 +239,117 @@ public enum TelegramSource {
         return ["parse": .number(0), "url": .string(url.absoluteString), "header": .object([:])]
     }
 
-    /// A 139 cloud drive share in a post's episodes becomes one episode per streamed video in the share, the way
-    /// a Quark share does, so each episode plays on its own.
-    static func expandYun139Shares(_ fields: [String: JSONValue]) async -> [String: JSONValue] {
-        guard let list = fields["vod_play_url"]?.string, list.contains(Yun139Share.host) else { return fields }
-        var result: [String] = []
-        var expanded = false
-        for entry in list.split(separator: "#", omittingEmptySubsequences: true) {
-            let pieces = entry.components(separatedBy: "$")
-            guard pieces.count == 2, let share = Yun139Share.address(pieces[1]), share.coID == nil,
-                  let videos = try? await Yun139Share.videos(of: share), !videos.isEmpty else { result.append(String(entry)); continue }
-            expanded = true
-            for video in videos {
-                let name = videos.count == 1 && !pieces[0].isEmpty ? pieces[0] : lineName((video.name as NSString).deletingPathExtension)
-                result.append(name + "$" + Yun139Share.fileAddress(share, file: video))
+    /// Which drive a share address belongs to, and the line name its episodes are grouped under.
+    enum DriveShare {
+        case quark(QuarkShare.Address), baidu(BaiduShareLink), xunlei, yun139(Yun139Share.Address)
+        var label: String {
+            switch self {
+            case .quark(let share): share.uc ? "UC" : L10n.text("Quark")
+            case .baidu: L10n.text("Baidu Netdisk")
+            case .xunlei: L10n.text("Xunlei")
+            case .yun139: L10n.text("139 Cloud")
             }
         }
-        guard expanded else { return fields }
+    }
+
+    static func driveShare(_ address: String) -> DriveShare? {
+        if let share = QuarkShare.address(address), share.fid == nil { return .quark(share) }
+        if let url = URL(string: address), let link = BaiduShareLink(url: url), link.fid == nil { return .baidu(link) }
+        if let share = Yun139Share.address(address), share.coID == nil { return .yun139(share) }
+        if URL(string: address)?.host()?.lowercased().hasSuffix("xunlei.com") == true { return .xunlei }
+        return nil
+    }
+
+    /// Episode order: by the episode number a name carries (S01E03, 第3集, 03), then natural name
+    /// order. Lists always start ascending; the double-arrow button reverses them in the UI.
+    static func episodeOrder(_ a: String, _ b: String) -> Bool {
+        let (x, y) = (episodeNumber(a), episodeNumber(b))
+        if let x, let y, x != y { return x < y }
+        return a.localizedStandardCompare(b) == .orderedAscending
+    }
+
+    static func episodeNumber(_ name: String) -> Int? {
+        let patterns = [#"[Ss]\d{1,2}[Ee](\d{1,4})"#, #"第\s*(\d{1,4})\s*[集话期]"#, #"[Ee][Pp]?\s*(\d{1,4})"#, #"(?:^|[^0-9])(\d{1,4})(?:[^0-9]|$)"#]
+        for pattern in patterns {
+            guard let regex = try? NSRegularExpression(pattern: pattern),
+                  let match = regex.firstMatch(in: name, range: NSRange(name.startIndex..., in: name)),
+                  let range = Range(match.range(at: 1), in: name) else { continue }
+            return Int(name[range])
+        }
+        return nil
+    }
+
+    /// Every drive share among the episodes becomes its own line （源） — 夸克 / 百度网盘 / 迅雷 side by
+    /// side in the detail page — with one episode per video found three folder levels deep in the
+    /// share, in ascending episode order. A share that can't be listed stays as its line's single
+    /// episode, so the source still shows and tapping it says why. Non-drive episodes keep their
+    /// original line. Generic sources get the same treatment (`CatalogClient.detail`).
+    static func expandDriveShares(_ fields: [String: JSONValue]) async -> [String: JSONValue] {
+        let flags = (fields["vod_play_from"]?.string ?? "").components(separatedBy: "$$$")
+        let groups = (fields["vod_play_url"]?.string ?? "").components(separatedBy: "$$$")
+        guard groups.contains(where: { $0.contains("pan.quark.cn") || $0.contains("uc.cn") || $0.contains("baidu.com")
+            || $0.contains("xunlei.com") || $0.contains(Yun139Share.host) }) else { return fields }
+        var order: [String] = []
+        var lines: [String: [(name: String, address: String)]] = [:]
+        var expandedQuark = false, expandedUC = false
+        func add(_ flag: String, _ episodes: [(name: String, address: String)]) {
+            if lines[flag] == nil { order.append(flag); lines[flag] = [] }
+            for episode in episodes where !lines[flag]!.contains(where: { $0.address == episode.address }) {
+                lines[flag]!.append(episode)
+            }
+        }
+        for (index, group) in groups.enumerated() {
+            let flag = index < flags.count ? flags[index] : ""
+            for entry in group.split(separator: "#", omittingEmptySubsequences: true) {
+                let pieces = entry.components(separatedBy: "$")
+                guard pieces.count == 2 else { add(flag, [(String(entry), String(entry))]); continue }
+                let (name, address) = (pieces[0], pieces[1])
+                guard let drive = driveShare(address) else { add(flag, [(name, address)]); continue }
+                let label = drive.label
+                switch drive {
+                case .quark(let share):
+                    if let videos = try? await QuarkShare.videos(of: share), !videos.isEmpty {
+                        if share.uc { expandedUC = true } else { expandedQuark = true }
+                        add(label, videos.map { (lineName(($0.name as NSString).deletingPathExtension),
+                                                  QuarkShare.fileAddress(share, fid: $0.fid)) })
+                    } else { add(label, [(name.isEmpty ? label : name, address)]) }
+                case .baidu(let link):
+                    if let videos = try? await BaiduFiles.shared.shareVideos(from: link), !videos.isEmpty {
+                        add(label, videos.map { (lineName(($0.name as NSString).deletingPathExtension),
+                                                  link.fileAddress(fsID: $0.fsID)) })
+                    } else { add(label, [(name.isEmpty ? label : name, address)]) }
+                case .yun139(let share):
+                    if let videos = try? await Yun139Share.videos(of: share), !videos.isEmpty {
+                        add(label, videos.map { (lineName(($0.name as NSString).deletingPathExtension),
+                                                  Yun139Share.fileAddress(share, file: $0)) })
+                    } else { add(label, [(name.isEmpty ? label : name, address)]) }
+                case .xunlei:
+                    if let episodes = await XunleiShare.episodes(address), !episodes.isEmpty {
+                        add(label, episodes.map { (lineName(($0.name as NSString).deletingPathExtension), $0.address) })
+                    } else { add(label, [(name.isEmpty ? label : name, address)]) }
+                }
+            }
+        }
+        // Drive lines keep the order the post wrote them; a leftover original line (the post's own
+        // video) stays first only when it holds something that isn't a drive share.
         var out = fields
-        out["vod_play_url"] = .string(result.joined(separator: "#"))
+        out["vod_play_from"] = .string(order.joined(separator: "$$$"))
+        out["vod_play_url"] = .string(order.map { flag in
+            lines[flag]!.sorted { episodeOrder($0.name, $1.name) }
+                .map { "\($0.name)$\($0.address)" }.joined(separator: "#")
+        }.joined(separator: "$$$"))
+        if expandedQuark || expandedUC {
+            let note = expandedQuark
+                ? L10n.text("A Quark share plays straight from the share. Only when that fails is the video saved into the “%@” folder of your Quark drive, and deleted again after 24 hours.", QuarkShare.transferFolderName)
+                : L10n.text("A UC share plays straight from the share. Only when the original can't play does the drive's transcoded copy play instead.")
+            out["vod_content"] = .string(note + "\n\n" + (fields["vod_content"]?.string ?? ""))
+        }
         return out
     }
 
-    /// A Quark share link in a post's episodes becomes one episode per video in the share, so each plays on its own.
+    /// The old name, kept for generic sources: same drive-line expansion.
     static func expandQuarkShares(_ fields: [String: JSONValue]) async -> [String: JSONValue] {
-        guard let list = fields["vod_play_url"]?.string, (list.contains("pan.quark.cn") || list.contains("uc.cn")) else { return fields }
-        var result: [String] = []
-        var expanded = false, expandedQuark = false
-        for entry in list.split(separator: "#", omittingEmptySubsequences: true) {
-            let pieces = entry.components(separatedBy: "$")
-            guard pieces.count == 2, let share = QuarkShare.address(pieces[1]), share.fid == nil,
-                  let videos = try? await QuarkShare.videos(of: share), !videos.isEmpty else { result.append(String(entry)); continue }
-            expanded = true
-            if !share.uc { expandedQuark = true }
-            for video in videos {
-                // A share with a single video keeps the post's own line name ("夸克"), not the file name (T556).
-                let name = videos.count == 1 && !pieces[0].isEmpty ? pieces[0] : lineName((video.name as NSString).deletingPathExtension)
-                result.append(name + "$" + QuarkShare.fileAddress(share, fid: video.fid))
-            }
-        }
-        guard expanded else { return fields }
-        var out = fields
-        out["vod_play_url"] = .string(result.joined(separator: "#"))
-        // Only a Quark share can fall back to saving a copy; a UC share plays from the share alone.
-        let note = expandedQuark
-            ? L10n.text("A Quark share plays straight from the share. Only when that fails is the video saved into the “%@” folder of your Quark drive, and deleted again after 24 hours.", QuarkShare.transferFolderName)
-            : L10n.text("A UC share plays straight from the share. Only when the original can't play does the drive's transcoded copy play instead.")
-        out["vod_content"] = .string(note + "\n\n" + (fields["vod_content"]?.string ?? ""))
-        return out
+        await expandDriveShares(fields)
     }
 
     /// One page of the channel's posts, newest first. The preview holds about twenty posts; older ones come from

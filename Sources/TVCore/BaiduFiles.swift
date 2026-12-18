@@ -219,7 +219,16 @@ extension BaiduFiles {
     /// Opens a share link and plays its first video from the share itself, with nothing saved to the signed-in
     /// account's drive: the share page's own player asks `/share/streaming` for an HLS playlist, signed with the
     /// `sign` and `timestamp` the verified page carries. The account's cookies ride along as the page's own do.
-    func shareStream(from link: BaiduShareLink) async throws -> URL {
+    /// Every video in a share, three folder levels deep, episode order. Lists as a guest when the
+    /// viewer has no Baidu sign-in, so a Telegram post's Baidu line shows its episodes either way.
+    func shareVideos(from link: BaiduShareLink) async throws -> [SharedVideo] {
+        let opened = try await openShare(link)
+        return try await shareVideos(root: opened.html, shareID: opened.sid, shareUK: opened.uk, sekey: opened.sekey)
+    }
+
+    /// The share page verified and its ids read: the extraction code is posted when the first load
+    /// is the code page, then the page is loaded again for its embedded file list.
+    private func openShare(_ link: BaiduShareLink) async throws -> (html: String, sid: String, uk: String, sekey: String) {
         let page = try await loadSharePage(link)
         var html = page.html
         var sekey = ""
@@ -234,8 +243,16 @@ extension BaiduFiles {
               let uk = Self.shareValue("share_uk", in: page.html) ?? Self.shareValue("share_uk", in: html) else {
             throw TVError.unsupported(L10n.text("Baidu Netdisk didn't return the share's file list. The link may have expired."))
         }
+        return (html, sid, uk, sekey)
+    }
+
+    func shareStream(from link: BaiduShareLink) async throws -> URL {
+        let opened = try await openShare(link)
+        let html = opened.html, sid = opened.sid, uk = opened.uk, sekey = opened.sekey
         let videos = try await shareVideos(root: html, shareID: sid, shareUK: uk, sekey: sekey)
-        guard let video = videos.first(where: { !$0.path.isEmpty }) else {
+        // An episode address names its file (`fid=`); a bare share link plays the first video.
+        let wanted = link.fid.flatMap { fid in videos.first { $0.fsID == fid } }
+        guard let video = wanted ?? videos.first(where: { !$0.path.isEmpty }) else {
             Diagnostics.shared.record(.warning, "files", "baidu share: no playable video found in the share (listed \(videos.count))")
             throw TVError.unsupported(L10n.text("This Baidu share has no video Yingxia can play."))
         }
@@ -370,6 +387,17 @@ extension BaiduFiles {
     private func shareVideos(root html: String, shareID: String, shareUK: String, sekey: String) async throws -> [SharedVideo] {
         var found = Self.videos(in: html)
         var folders = Self.folders(in: html)
+        // The verified page sometimes carries no embedded list (a format change, or the code page
+        // again): ask /share/list for the root itself instead of reporting an empty share.
+        if found.isEmpty, folders.isEmpty {
+            for root in ["", "/"] {
+                guard let items = try? await listShareItems(folder: root, shareID: shareID, shareUK: shareUK, sekey: sekey),
+                      !items.isEmpty else { continue }
+                found = Self.videos(fromItems: items)
+                folders = Self.folders(fromItems: items)
+                break
+            }
+        }
         var depth = 0
         while !folders.isEmpty, depth < 3, found.count < 200 {
             var next: [String] = []
@@ -452,7 +480,7 @@ extension BaiduFiles {
     /// Videos in a folder listing — only files Baidu marks as video (`category: 1`).
     private static func videos(fromItems items: [[String: Any]]) -> [SharedVideo] {
         items.compactMap { item in
-            guard number(item["isdir"]) != 1, number(item["category"]) == 1,
+            guard number(item["isdir"]) != 1, number(item["category"]) == 1 || CloudFile.kind(of: item["server_filename"] as? String ?? "") == .video,
                   let name = item["server_filename"] as? String, let fsID = number(item["fs_id"]) else { return nil }
             return SharedVideo(fsID: String(fsID), name: name, path: item["path"] as? String ?? "",
                                size: number(item["size"]) ?? 0)
@@ -519,7 +547,7 @@ extension BaiduFiles {
     private static func videos(in html: String) -> [SharedVideo] {
         guard let array = jsonArray(after: "\"file_list\":", in: html) else { return [] }
         return array.compactMap { item in
-            guard number(item["isdir"]) != 1, number(item["category"]) == 1,
+            guard number(item["isdir"]) != 1, number(item["category"]) == 1 || CloudFile.kind(of: item["server_filename"] as? String ?? "") == .video,
                   let name = item["server_filename"] as? String, let fsID = number(item["fs_id"]) else { return nil }
             return SharedVideo(fsID: String(fsID), name: name, path: item["path"] as? String ?? "",
                                size: number(item["size"]) ?? 0)
@@ -562,9 +590,10 @@ extension BaiduFiles {
     /// so the jar is updated between hops and the next request is rebuilt with it.
     private func send(_ url: URL, method: String = "GET", body: String? = nil,
                       referer: String? = nil, extraHeaders: [String: String] = [:]) async throws -> (Data, HTTPURLResponse) {
+        // A share page lists and verifies as a guest (BAIDUID/BDCLND from the page itself); the saved
+        // account's cookies ride along when there are any, and only the direct-link path needs BDUSS.
         let saved = account().trimmingCharacters(in: .whitespacesAndNewlines)
-        guard saved.contains("BDUSS") else { throw CloudFilesError.signInRequired(name) }
-        if saved != signedIn { signedIn = saved; jar = CookieJar(saved) }
+        if saved.contains("BDUSS"), saved != signedIn { signedIn = saved; jar = CookieJar(saved) }
         var fields = headers
         if let referer = referer { fields["Referer"] = referer }
         for (key, value) in extraHeaders { fields[key] = value }
@@ -600,6 +629,8 @@ extension BaiduFiles {
 struct BaiduShareLink {
     let code: String
     let password: String
+    /// The single file picked from the share, when the address names one (our own `fid=`).
+    var fid: String?
     var surl: String { code.count > 1 ? String(code.dropFirst()) : code }
 
     init?(url: URL) {
@@ -612,6 +643,17 @@ struct BaiduShareLink {
         guard password.isEmpty || (password.count <= 16 && Self.isToken(password)) else { return nil }
         code = parts[1]
         self.password = password
+        fid = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "fid" }?.value
+    }
+
+    /// The address of one video inside the share: the share's own address plus the file.
+    func fileAddress(fsID: String) -> String {
+        var components = URLComponents()
+        components.scheme = "https"; components.host = "pan.baidu.com"; components.path = "/s/" + code
+        var items = [URLQueryItem(name: "fid", value: fsID)]
+        if !password.isEmpty { items.append(URLQueryItem(name: "pwd", value: password)) }
+        components.queryItems = items
+        return components.url?.absoluteString ?? ""
     }
 
     /// Letters, digits, `-` and `_`, as Baidu's share codes and extraction codes are.

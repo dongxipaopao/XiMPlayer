@@ -4184,7 +4184,9 @@ extension VideoDetailView {
     /// The lines, when there are several. Choosing one while an episode plays switches to it on that line.
     @ViewBuilder private var watchLines: some View {
         if flags.count > 1 {
-            SourceStrip(items: flags.map { .init(id: $0, name: $0.isEmpty ? L10n.text("Play") : $0) }, selection: activeFlag) { flag in
+            HStack(spacing: 8) {
+                Text(L10n.text("Drive Source")).font(.subheadline).foregroundStyle(.secondary)
+                SourceStrip(items: flags.map { .init(id: $0, name: $0.isEmpty ? L10n.text("Play") : $0) }, selection: activeFlag) { flag in
                 selectedFlag = flag; episodePage = nil
                 guard watchChannel != nil, let episodes = detail?.episodes else { return }
                 let playing = episodes.first { $0.id == currentEpisodeID }
@@ -4200,6 +4202,7 @@ extension VideoDetailView {
             // Edge to edge and unclipped, like the episodes, so the strip doesn't cut the chips' glass shadow (#293).
             .contentMargins(.horizontal, rowInset, for: .scrollContent).scrollClipDisabled()
             .padding(.horizontal, -rowInset)
+            }
         }
     }
 

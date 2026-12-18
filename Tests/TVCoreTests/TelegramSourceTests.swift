@@ -308,3 +308,14 @@ private let telegramPreview = """
     let pair = two["vod_play_url"]?.string ?? ""
     #expect(pair.components(separatedBy: "#").count == 2)
 }
+
+@Test func driveSharesClassifyAndSortByEpisode() {
+    #expect(TelegramSource.driveShare("https://pan.quark.cn/s/1e02394ffd78") != nil)
+    #expect(TelegramSource.driveShare("https://pan.baidu.com/s/1WdV4FUJYrjz_MIbx-Fq4PA?pwd=9527") != nil)
+    #expect(TelegramSource.driveShare("https://pan.xunlei.com/s/VP8zH5tq03lZOjxCXNdDmzpAA1?pwd=jnqn") != nil)
+    #expect(TelegramSource.driveShare("https://example.com/x.mp4") == nil)
+    let names = ["23.4k-B", "S01E10", "S01E02", "第3集", "01"]
+    #expect(names.sorted(by: TelegramSource.episodeOrder) == ["01", "S01E02", "第3集", "S01E10", "23.4k-B"])
+    #expect(BaiduShareLink(url: URL(string: "https://pan.baidu.com/s/1abc?pwd=9527&fid=42")!)?.fid == "42")
+    #expect(XunleiShare.address("https://pan.xunlei.com/s/abc?pwd=jnqn&fid=f1")?.fid == "f1")
+}
