@@ -58,14 +58,19 @@ public enum QuarkShare {
     /// The drive that lists a share: a Quark share lists as a guest, a UC share with the viewer's UC sign-in
     /// when there is one and as a guest when there isn't, so an unsigned UC share still expands.
     static func listingDrive(for share: Address, signedIn: Bool) -> QuarkFiles {
-        share.uc ? (signedIn ? QuarkFiles.uc : QuarkFiles.ucGuest) : QuarkFiles.quarkGuest
+        // UC lists as a guest even when signed in: the reference script never logs in, and a
+        // stoken issued to the free account makes the download link it unlocks throttled
+        // (~190 KB/s) even when the link itself is asked for as a guest.
+        share.uc ? QuarkFiles.ucGuest : QuarkFiles.quarkGuest
     }
 
     /// The drive that plays a share: Quark always starts as a guest — its preview links need no
     /// account and a stale cookie must not break them; the signed-in cookie is only the fallback
     /// for the original link and saving a copy. UC keeps its account-first route.
     static func playDrive(for share: Address, signedIn: Bool) -> QuarkFiles {
-        if share.uc { return signedIn ? QuarkFiles.uc : QuarkFiles.ucGuest }
+        // UC plays as a guest end to end (token, list, download), as the reference script
+        // does; the account only enters through the TV-token fallback in `play`.
+        if share.uc { return QuarkFiles.ucGuest }
         return QuarkFiles.quarkGuest
     }
 
@@ -136,7 +141,8 @@ public enum QuarkShare {
                 // play the original through UC's TV API, on UC's thread count.
                 if signedIn(uc: true), UcTvToken.isSaved {
                     do {
-                        let saved = try await QuarkFiles.uc.save(file, share: share, stoken: stoken)
+                        let accountStoken = (try? await QuarkFiles.uc.shareToken(share)) ?? stoken
+                        let saved = try await QuarkFiles.uc.save(file, share: share, stoken: accountStoken)
                         if let tv = try await UcTvToken.download(saved, name: file.name, expectedSize: file.size) {
                             Diagnostics.shared.record(.info, "files", "uc share: tv token original ok")
                             return CloudStreams.register(tv, parallel: DriveThreads.uc.count) {
@@ -267,7 +273,10 @@ extension QuarkFiles {
         let token = stoken.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? stoken
         var files: [QuarkShare.ShareFile] = []
         for page in 1...20 {
-            let answer = try await call("/share/sharepage/detail?\(query)&pwd_id=\(share.id)&stoken=\(token)&pdir_fid=\(folder)&force=0&share_fid_token=\(folderToken.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? folderToken)&_page=\(page)&_size=100&_fetch_banner=0&_fetch_share=0&_fetch_total=1&_sort=file_type:asc,file_name:asc")
+            let path = service == .uc
+                ? "/share/sharepage/detail?\(query)&pwd_id=\(share.id)&stoken=\(token)&pdir_fid=\(folder)&force=0&_page=\(page)&_size=100&_fetch_total=1&_sort=file_type:asc,file_name:asc"
+                : "/share/sharepage/detail?\(query)&pwd_id=\(share.id)&stoken=\(token)&pdir_fid=\(folder)&force=0&share_fid_token=\(folderToken.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? folderToken)&_page=\(page)&_size=100&_fetch_banner=0&_fetch_share=0&_fetch_total=1&_sort=file_type:asc,file_name:asc"
+            let answer = try await call(path)
             let items = ((answer["data"] as? [String: Any])?["list"] as? [[String: Any]]) ?? []
             files += items.compactMap { item in
                 guard let fid = item["fid"] as? String, let name = item["file_name"] as? String else { return nil }

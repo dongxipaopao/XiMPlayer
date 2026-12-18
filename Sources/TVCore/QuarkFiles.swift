@@ -43,8 +43,8 @@ actor QuarkFiles {
 
     var name: String { service == .quark ? L10n.text("Quark") : "UC" }
     private var api: String { service == .quark ? "https://drive-pc.quark.cn/1/clouddrive" : "https://pc-api.uc.cn/1/clouddrive" }
-    var query: String { service == .quark ? "pr=ucpro&fr=pc&uc_param_str=" : "pr=UCBrowser&fr=pc&uc_param_str=" }
-    private var referer: String { service == .quark ? "https://pan.quark.cn/" : "https://drive.uc.cn/" }
+    var query: String { service == .quark ? "pr=ucpro&fr=pc&uc_param_str=" : "pr=UCBrowser&fr=pc" }
+    private var referer: String { service == .quark ? "https://pan.quark.cn/" : "https://drive.uc.cn" }
 
     func list(_ folder: String) async throws -> [CloudFile] {
         var files: [CloudFile] = []
@@ -160,7 +160,7 @@ actor QuarkFiles {
             if saved != signedIn { signedIn = saved; jar = CookieJar(saved) }
         }
         var request = URLRequest(url: URL(string: api + path)!)
-        if !jar.header.isEmpty { request.setValue(jar.header, forHTTPHeaderField: "Cookie") }
+        if !guest, !jar.header.isEmpty { request.setValue(jar.header, forHTTPHeaderField: "Cookie") }
         request.setValue(agent, forHTTPHeaderField: "User-Agent")
         request.setValue(referer, forHTTPHeaderField: "Referer")
         if let body {
@@ -169,7 +169,7 @@ actor QuarkFiles {
             request.httpBody = try JSONSerialization.data(withJSONObject: body)
         }
         let (data, response) = try await session.data(for: request)
-        if let http = response as? HTTPURLResponse { jar.update(http) }
+        if !guest, let http = response as? HTTPURLResponse { jar.update(http) }
         let answer = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         if (answer["code"] as? Int) == 0, (200..<300).contains(status) { return answer }

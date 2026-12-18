@@ -2,6 +2,28 @@
   "releases": [
     {
       "version": "1.8.34",
+      "build": 127,
+      "date": "2026-12-19",
+      "links": {
+        "ios": "https://github.com/dongxipaopao/xiplayer_ipa_back/releases/download/ximplayer-v1.8.34-r7/XiMPlayer-iOS-1.0.34R7.ipa",
+        "tvos": "https://github.com/dongxipaopao/xiplayer_ipa_back/releases/download/ximplayer-v1.8.34-r7/XiMPlayer-tvOS-1.0.34R7.ipa"
+      },
+      "features": [
+        {
+          "symbol": "bolt.fill",
+          "title": {
+            "en": "UC full-speed fix",
+            "zh-Hans": "UC 满速修复"
+          },
+          "detail": {
+            "en": "UC shares are now read end to end as a guest, exactly like the reference script: an account-issued share token was making the download link throttled even when asked for as a guest.",
+            "zh-Hans": "UC 分享全程免登录读取，和参考脚本一致：之前登录账号签发的分享令牌会让直链被限速，哪怕免登录取链也只有约190KB/s。"
+          }
+        }
+      ]
+    },
+    {
+      "version": "1.8.34",
       "build": 126,
       "date": "2026-12-18",
       "links": {
