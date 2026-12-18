@@ -206,6 +206,21 @@ public enum QuarkShare {
 extension QuarkShare {
     /// Clears the saved videos from the transfer folder of the signed-in Quark drive.
     public static func clearTransfers() async throws -> Int { try await QuarkFiles.quark.clearTransfers() }
+    /// Clears the transfer folder of every drive that saves copies there (Quark, UC).
+    /// Only that folder's contents go; a drive not signed in is skipped, a failure is
+    /// reported so the caller can retry next time instead of stamping the cleanup done.
+    public static func clearAllTransfers() async -> (cleared: Int, failed: Bool, attempted: Bool) {
+        var cleared = 0, failed = false, attempted = false
+        for (drive, uc) in [(QuarkFiles.quark, false), (QuarkFiles.uc, true)] where signedIn(uc: uc) {
+            attempted = true
+            do { cleared += try await drive.clearTransfers() }
+            catch {
+                failed = true
+                Diagnostics.shared.record(.warning, "files", "transfer cleanup \(uc ? "uc" : "quark") failed: \(error.localizedDescription)")
+            }
+        }
+        return (cleared, failed, attempted)
+    }
     /// Deletes the copies this app saved to the signed-in Quark drive more than 24 hours ago (run at launch and before each save).
     public static func purgeExpiredTransfers() async { _ = try? await QuarkFiles.quark.purgeExpiredTransfers() }
 }
@@ -493,5 +508,47 @@ extension QuarkFiles {
         _ = try await call("/file/delete?\(query)", body: ["action_type": 2, "filelist": items.map(\.id), "exclude_fids": [String]()])
         UserDefaults.standard.removeObject(forKey: Self.ledgerKey)
         return items.count
+    }
+}
+
+/// Every two days the transfer folders are emptied on their own, so saved copies never fill
+/// a drive: only the `XiMPlayer转存` folders' contents, never anything else. A drive not
+/// signed in, or a cleanup that fails, is skipped silently and retried at the next launch
+/// (the stamp only moves when every signed-in drive cleared).
+public enum TransferCleanup {
+    public static let enabledKey = "transferCleanup.enabled"
+    public static let lastKey = "transferCleanup.lastCleared"
+    public static let interval: TimeInterval = 2 * 24 * 3600
+
+    public static var isEnabled: Bool {
+        get { UserDefaults.standard.object(forKey: enabledKey) as? Bool ?? true }
+        set { UserDefaults.standard.set(newValue, forKey: enabledKey) }
+    }
+    public static var lastCleared: Date? {
+        get { UserDefaults.standard.object(forKey: lastKey) as? Date }
+        set { UserDefaults.standard.set(newValue, forKey: lastKey) }
+    }
+    public static func isDue(now: Date = Date()) -> Bool {
+        guard isEnabled else { return false }
+        guard let last = lastCleared else { return true }
+        return now.timeIntervalSince(last) >= interval
+    }
+
+    /// At launch: clears when due. Silent either way.
+    public static func runIfDue(now: Date = Date()) async {
+        guard isDue(now: now) else { return }
+        await clear(now: now)
+    }
+
+    /// Clears now (the settings button, or `runIfDue`); stamps the time only when every
+    /// signed-in drive cleared. Returns how many items went.
+    @discardableResult
+    public static func clear(now: Date = Date()) async -> Int {
+        let result = await QuarkShare.clearAllTransfers()
+        if result.attempted, !result.failed { lastCleared = now }
+        if result.cleared > 0 {
+            Diagnostics.shared.record(.info, "files", "transfer cleanup cleared \(result.cleared) items")
+        }
+        return result.cleared
     }
 }

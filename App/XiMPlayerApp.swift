@@ -46,6 +46,8 @@ import TVCore
         ScriptRuntime.removeRexLeftovers()
         // Quark copies saved by the last-resort fallback are deleted 24 hours after saving.
         Task { await QuarkShare.purgeExpiredTransfers() }
+        // Every two days the transfer folders empty themselves (Settings can turn it off).
+        Task { await TransferCleanup.runIfDue() }
     }
     var body: some Scene {
         WindowGroup {

@@ -2609,3 +2609,12 @@
 "%@ couldn't save this video to your drive (is there space left?)." = "%@ couldn't save this video to your drive (is there space left?).";
 "%@ took too long to save this video." = "%@ took too long to save this video.";
 "Step 2 of UC sign-in: approve it in the UC Browser app, signed in to the same UC account — open it here, save the code to Photos and scan it there, or scan with UC Browser on another phone. With the TV token, UC shares play the original without a membership." = "Step 2 of UC sign-in: approve it in the UC Browser app, signed in to the same UC account — open it here, save the code to Photos and scan it there, or scan with UC Browser on another phone. With the TV token, UC shares play the original without a membership.";
+"Transfer Folder Cleanup" = "Transfer Folder Cleanup";
+"Every two days the “%@” folders in your Quark and UC drives are emptied on their own, so saved copies never fill the drive. Only those folders' contents are deleted; a drive that isn't signed in, or a cleanup that fails, is skipped and retried next launch." = "Every two days the “%@” folders in your Quark and UC drives are emptied on their own, so saved copies never fill the drive. Only those folders' contents are deleted; a drive that isn't signed in, or a cleanup that fails, is skipped and retried next launch.";
+"Clear Transfer Folders Every 2 Days" = "Clear Transfer Folders Every 2 Days";
+"Last cleared %@" = "Last cleared %@";
+"Not cleared yet" = "Not cleared yet";
+"Clear Transfer Folders Now" = "Clear Transfer Folders Now";
+"Clear Now" = "Clear Now";
+"Nothing to clear in the transfer folders." = "Nothing to clear in the transfer folders.";
+"Cleared %lld items from the transfer folders." = "Cleared %lld items from the transfer folders.";

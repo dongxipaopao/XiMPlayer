@@ -30,6 +30,17 @@
             "en": "UC now shows both sign-in steps in Cloud Drive Accounts: account, then TV token. Get the TV token by approving a code in UC Browser; with it, UC shares and your own UC files play the original without a membership. The membership prompt now names the missing step.",
             "zh-Hans": "网盘账号页 UC 明确两步状态：账号已登录 / TV token 已获取，缺哪步提示补哪步。点「获取 TV token」用 UC 浏览器扫码确认后，UC 分享和自己网盘文件不用会员也能播原画；会员提示也会指明缺的是哪一步。"
           }
+        },
+        {
+          "symbol": "trash",
+          "title": {
+            "en": "Transfer folders clear themselves every 2 days",
+            "zh-Hans": "转存文件夹每 2 天自动清空"
+          },
+          "detail": {
+            "en": "The XiMPlayer转存 folders in Quark and UC empty themselves every two days (switch and last-cleared time in Cloud Drive Accounts, plus Clear Now). Only those folders' contents go; signed-out drives and failures are skipped silently and retried next launch.",
+            "zh-Hans": "夸克、UC 的「XiMPlayer转存」文件夹每 2 天自动清空（网盘账号页可开关、看上次清理时间，也可立即清理）。只清转存文件夹内内容，不动其他文件；未登录/失败静默跳过，下次打开再试。"
+          }
         }
       ]
     },

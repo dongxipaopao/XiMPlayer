@@ -2605,3 +2605,12 @@
 "%@ couldn't save this video to your drive (is there space left?)." = "%@ 沒能把影片轉存到你的網盤（空間還夠嗎？）。";
 "%@ took too long to save this video." = "%@ 轉存這個影片逾時。";
 "Step 2 of UC sign-in: approve it in the UC Browser app, signed in to the same UC account — open it here, save the code to Photos and scan it there, or scan with UC Browser on another phone. With the TV token, UC shares play the original without a membership." = "UC 登入第2步：在已登入同一 UC 帳號的 UC 瀏覽器 App 裡確認授權——可直接跳轉開啟，或把二維碼存到相簿後在 UC 瀏覽器裡掃，或用另一台手機的 UC 瀏覽器掃。拿到 TV token 後，UC 分享不用會員也能播原畫。";
+"Transfer Folder Cleanup" = "轉存資料夾清理";
+"Every two days the “%@” folders in your Quark and UC drives are emptied on their own, so saved copies never fill the drive. Only those folders' contents are deleted; a drive that isn't signed in, or a cleanup that fails, is skipped and retried next launch." = "每 2 天自動清空夸克、UC 網盤裡的「%@」轉存資料夾，轉存副本不會把網盤塞滿。只刪轉存資料夾裡的內容，不動其他檔案；未登入的網盤或清理失敗會靜默跳過，下次開啟再試。";
+"Clear Transfer Folders Every 2 Days" = "每 2 天自動清空轉存資料夾";
+"Last cleared %@" = "上次清理：%@";
+"Not cleared yet" = "還沒清理過";
+"Clear Transfer Folders Now" = "立即清空轉存資料夾";
+"Clear Now" = "立即清理";
+"Nothing to clear in the transfer folders." = "轉存資料夾裡沒有要清理的。";
+"Cleared %lld items from the transfer folders." = "已從轉存資料夾清理 %lld 項。";

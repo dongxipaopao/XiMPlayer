@@ -50,6 +50,7 @@ struct CloudDriveView: View {
                 }
             }
             DriveThreadsGroup()
+            TransferCleanupGroup()
             if store.extrasUnlocked {
             SettingsGroup(title: L10n.text("Advanced"),
                           footer: L10n.text("You can also paste existing credentials. They are stored locally and supplied to the subscription plugins you run. Saving restarts plugin sessions.")) {
@@ -428,6 +429,7 @@ struct CloudDriveView: View {
                 }
             }
             DriveThreadsGroup()
+            TransferCleanupGroup()
             if let error { Label(error, systemImage: "exclamationmark.triangle.fill").font(.callout).foregroundStyle(Brand.rose) }
         }
         .confirmationDialog(L10n.text("Clear “%@” Folder", QuarkShare.transferFolderName), isPresented: $confirmsClear, titleVisibility: .visible) {
@@ -674,5 +676,47 @@ struct DriveThreadsGroup: View {
     private func set(_ drive: DriveThreads, _ value: Int) {
         let clamped = min(DriveThreads.limit, max(1, value))
         counts[drive] = clamped; drive.save(clamped)
+    }
+}
+
+/// The transfer folders' two-day auto-clear: its switch, when it last ran, and clearing now.
+struct TransferCleanupGroup: View {
+    @State private var enabled = TransferCleanup.isEnabled
+    @State private var last = TransferCleanup.lastCleared
+    @State private var clearing = false
+    @State private var result: String?
+
+    var body: some View {
+        SettingsGroup(title: L10n.text("Transfer Folder Cleanup"),
+                      footer: L10n.text("Every two days the “%@” folders in your Quark and UC drives are emptied on their own, so saved copies never fill the drive. Only those folders' contents are deleted; a drive that isn't signed in, or a cleanup that fails, is skipped and retried next launch.", QuarkShare.transferFolderName)) {
+            SettingsRow(symbol: "trash", tint: .red, title: L10n.text("Clear Transfer Folders Every 2 Days"),
+                        subtitle: last.map { L10n.text("Last cleared %@", $0.formatted(date: .abbreviated, time: .shortened)) }
+                            ?? L10n.text("Not cleared yet")) {
+                Toggle("", isOn: $enabled)
+                    .labelsHidden()
+                    .settingsSwitch()
+                    .onChange(of: enabled) { _, on in TransferCleanup.isEnabled = on }
+                    .accessibilityIdentifier("cloud.transferCleanup")
+            }
+            SettingsRow(symbol: "arrow.clockwise", tint: .orange, title: L10n.text("Clear Transfer Folders Now"),
+                        subtitle: result) {
+                Button(clearing ? L10n.text("Clearing…") : L10n.text("Clear Now")) { clearNow() }
+                    .settingsButton()
+                    .disabled(clearing)
+            }
+        }
+        .onAppear { enabled = TransferCleanup.isEnabled; last = TransferCleanup.lastCleared }
+    }
+
+    private func clearNow() {
+        clearing = true; result = nil
+        Task {
+            let count = await TransferCleanup.clear()
+            clearing = false
+            last = TransferCleanup.lastCleared
+            result = count == 0
+                ? L10n.text("Nothing to clear in the transfer folders.")
+                : L10n.text("Cleared %lld items from the transfer folders.", Int64(count))
+        }
     }
 }
