@@ -2582,7 +2582,7 @@
 "Recent searches" = "最近搜尋";
 "No results for this drive" = "這個網盤暫無結果";
 "This drive found nothing. Switch to All or another drive above." = "這個網盤沒搜到，切到上方「全部」或其他網盤看看。";
-"Type a title to search Quark, UC, Baidu Netdisk, Xunlei and other drives. Open a result to pick a drive line and play." = "輸入片名，搜尋夸克/UC/百度網盤/迅雷等網盤資源，點結果進詳情選源播放。";
+"Type a title to search Quark, UC, Baidu Netdisk and other drives. Open a result to pick a drive line and play." = "輸入片名，搜尋夸克/UC/百度網盤等網盤資源，點結果進詳情選源播放。";
 "Xunlei couldn't delete this file (%@). Try again." = "迅雷刪除失敗（%@），請重試。";
 "Xunlei couldn't list this folder (%@). Try again." = "迅雷沒返回這個資料夾的檔案列表（%@），請重試。";
 "Show More (%lld more)" = "顯示更多（還有 %lld 項）";

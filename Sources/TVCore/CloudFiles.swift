@@ -140,7 +140,7 @@ public enum CloudFiles {
         if accounts.tianyiToken?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false { drives.append(.tianyi) }
         if accounts.pan123Token?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false { drives.append(.pan123) }
         if accounts.guangya?.refreshToken.isEmpty == false { drives.append(.guangya) }
-        if accounts.xunlei?.refreshToken?.isEmpty == false { drives.append(.xunlei) }
+        // Xunlei hidden at the viewer's request: not listed in Cloud Files.
         if !accounts.token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { drives.append(.aliyun) }
         return drives + AListServers.load().map(CloudFilesDrive.alist)
     }

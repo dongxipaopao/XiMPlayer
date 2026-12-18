@@ -344,9 +344,7 @@ public enum TelegramSource {
                                                   Yun139Share.fileAddress(share, file: $0)) })
                     } else { placeholder(label, (name.isEmpty ? titled(label) : name, address)) }
                 case .xunlei:
-                    if let episodes = await XunleiShare.episodes(address), !episodes.isEmpty {
-                        add(label, episodes.map { (titled(lineName(($0.name as NSString).deletingPathExtension)), $0.address) })
-                    } else { placeholder(label, (name.isEmpty ? titled(label) : name, address)) }
+                    break // Xunlei hidden at the viewer's request: no source line
                 }
             }
         }

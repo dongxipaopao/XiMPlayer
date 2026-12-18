@@ -2638,7 +2638,7 @@
 "Recent searches" = "最近搜索";
 "No results for this drive" = "这个网盘暂无结果";
 "This drive found nothing. Switch to All or another drive above." = "这个网盘没搜到，切到上方「全部」或其他网盘看看。";
-"Type a title to search Quark, UC, Baidu Netdisk, Xunlei and other drives. Open a result to pick a drive line and play." = "输入片名，搜索夸克/UC/百度网盘/迅雷等网盘资源，点结果进详情选源播放。";
+"Type a title to search Quark, UC, Baidu Netdisk and other drives. Open a result to pick a drive line and play." = "输入片名，搜索夸克/UC/百度网盘等网盘资源，点结果进详情选源播放。";
 "Xunlei couldn't delete this file (%@). Try again." = "迅雷删除失败（%@），请重试。";
 "Xunlei couldn't list this folder (%@). Try again." = "迅雷没返回这个文件夹的文件列表（%@），请重试。";
 "Show More (%lld more)" = "显示更多（还有 %lld 项）";

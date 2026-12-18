@@ -22,7 +22,7 @@ public enum PanSouSource {
     ]
     /// The drives the selector row offers, in order: PanSou's `cloud_types` names and their labels.
     public static let drives: [(key: String, label: String)] = [
-        ("quark", "夸克"), ("uc", "UC"), ("baidu", "百度网盘"), ("xunlei", "迅雷"),
+        ("quark", "夸克"), ("uc", "UC"), ("baidu", "百度网盘"),
         ("aliyun", "阿里云盘"), ("115", "115"), ("123", "123云盘"), ("tianyi", "天翼云盘"),
         ("mobile", "移动云盘"), ("pikpak", "PikPak"), ("guangya", "光鸭云盘"), ("others", "其他"),
     ]
@@ -214,6 +214,7 @@ public enum PanSouSource {
         let date = field(["datetime", "date", "time", "created_at", "create_time", "update_time", "updated_at"]) ?? ""
         let drive = hint ?? field(["cloud_type", "cloudType", "type", "drive", "pan_type"]).flatMap(driveKey)
             ?? driveKey(forURL: url)
+        if drive == "xunlei" { return nil } // Xunlei hidden at the viewer's request
         // Title and source share the slot until grouping splits them apart again.
         return Link(url: url, drive: drive, source: title + "\u{1}" + source, date: date)
     }
@@ -302,7 +303,8 @@ public enum PanSouSource {
 
     /// One line per share link, named for its drive. `CatalogClient.detail` expands the
     /// 夸克/UC/百度网盘/迅雷/移动 shares into their videos, as it does a Telegram post's.
-    static func detailFields(title: String, links: [Link], id: String) -> [String: JSONValue] {
+    static func detailFields(title: String, links allLinks: [Link], id: String) -> [String: JSONValue] {
+        let links = allLinks.filter { $0.drive != "xunlei" } // Xunlei hidden, incl. old favorites
         var counts: [String: Int] = [:]
         for link in links { counts[link.drive, default: 0] += 1 }
         var seen: [String: Int] = [:]

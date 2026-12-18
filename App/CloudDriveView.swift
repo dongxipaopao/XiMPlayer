@@ -554,7 +554,7 @@ enum CloudProvider: String, Identifiable, CaseIterable {
     }
     /// Aliyun and Xunlei only serve plugins, so an App Store build lists them once a subscription is added;
     /// Quark, UC, 115, Baidu Netdisk, Tianyi Cloud, 123pan and Guangya are browsed in Cloud Files too.
-    @MainActor static func shown(_ store: Store) -> [CloudProvider] { store.extrasUnlocked ? allCases : [.quark, .uc, .pan115, .baidu, .tianyi, .pan123, .guangya] }
+    @MainActor static func shown(_ store: Store) -> [CloudProvider] { (store.extrasUnlocked ? allCases : [.quark, .uc, .pan115, .baidu, .tianyi, .pan123, .guangya]).filter { $0 != .xunlei } } // Xunlei hidden at the viewer's request
 
     /// Quark and UC sign in on their web page on a Mac; Xunlei with a texted code; every other sign-in is a code to scan.
     var signsInOnWeb: Bool { self == .quark || self == .uc }
@@ -622,7 +622,7 @@ enum CloudProvider: String, Identifiable, CaseIterable {
     /// "Signed In · Quark" style summary for the Settings row.
     static func summary() -> String {
         let accounts = (try? CloudDriveAccounts.load()) ?? CloudDriveAccounts()
-        let names = allCases.filter { $0.isSignedIn(accounts) }.map(\.name)
+        let names = allCases.filter { $0 != .xunlei && $0.isSignedIn(accounts) }.map(\.name)
         return names.isEmpty ? L10n.text("Not Signed In") : L10n.text("Signed In") + " · " + names.joined(separator: ", ")
     }
 }
@@ -655,7 +655,7 @@ struct DriveThreadsGroup: View {
     var body: some View {
         SettingsGroup(title: L10n.text("Download Threads"),
                       footer: L10n.text("Threads each drive may use to prefetch playback in parallel. More is not always faster: past the cap a drive throttles or flags the account, so the limit is %lld.", Int64(DriveThreads.limit))) {
-            ForEach(DriveThreads.allCases, id: \.rawValue) { drive in
+            ForEach(DriveThreads.allCases.filter { $0 != .xunlei }, id: \.rawValue) { drive in
                 SettingsRow(symbol: "arrow.down.circle", tint: Brand.cyan, title: drive.title,
                             subtitle: L10n.text("%lld threads", Int64(counts[drive] ?? drive.count))) {
                     #if os(tvOS)

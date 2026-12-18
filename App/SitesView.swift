@@ -1538,7 +1538,7 @@ struct PanSouBrowseView: View {
                         }
                     }
                     EmptyResults(symbol: "magnifyingglass", title: "盘搜",
-                                 message: L10n.text("Type a title to search Quark, UC, Baidu Netdisk, Xunlei and other drives. Open a result to pick a drive line and play."))
+                                 message: L10n.text("Type a title to search Quark, UC, Baidu Netdisk and other drives. Open a result to pick a drive line and play."))
                 } else if shown.isEmpty {
                     EmptyResults(symbol: "film", title: L10n.text("No results for this drive"),
                                  message: drive == "all"
@@ -2878,7 +2878,7 @@ struct VideoDetailView: View {
     @State private var tmdb = TMDBLookup()
     private var flags: [String] {
         var seen = Set<String>()
-        return (detail?.episodes ?? []).map(\.flag).filter { seen.insert($0).inserted }
+        return (detail?.episodes ?? []).map(\.flag).filter { $0 != "迅雷" && $0.lowercased() != "xunlei" && seen.insert($0).inserted } // Xunlei hidden
     }
     private var activeFlag: String { flags.contains(selectedFlag ?? "\u{0}") ? selectedFlag! : (flags.first ?? "") }
     /// The active line's episodes. `activeFlag` goes through every episode, so it is read once, not once per episode:
