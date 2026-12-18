@@ -2625,3 +2625,17 @@
 "This file will be deleted from %@." = "此文件将从%@中删除。";
 "Deleting from %@ isn't supported here yet." = "暂不支持在这里删除%@的文件。";
 "Refresh this folder, then delete again." = "请刷新此文件夹后再删除。";
+"PanSou found nothing for “%@”. Try another keyword." = "盘搜没搜到「%@」，换个关键词试试。";
+"PanSou search failed: none of the %lld addresses answered. Check the network and try again." = "盘搜搜索失败：%lld 个地址（主地址+备用）都没响应，请检查网络后重试。";
+"PanSou returned too much data. Try a more specific keyword." = "盘搜返回的数据太多，请换更具体的关键词。";
+"PanSou says: %@" = "盘搜提示：%@";
+"This PanSou result is no longer available. Search again." = "这个盘搜结果已失效，请重新搜索。";
+"Found by PanSou. Pick a drive line to play; a line that fails can be swapped for another drive's." = "盘搜找到的资源。选一个网盘源播放；某个源失效可换其他网盘源。";
+"%@ shares can't be played directly here yet. Pick another drive's line for this title." = "%@分享暂不支持在这里直接播放，请换其他网盘源。";
+"Search netdisk resources by title" = "输入片名搜索网盘资源";
+"Searching PanSou… if the main address fails it switches to a backup, so this can take a while." = "正在盘搜…主地址失败会自动切备用，可能稍等一会儿。";
+"PanSou search failed" = "盘搜搜索失败";
+"Recent searches" = "最近搜索";
+"No results for this drive" = "这个网盘暂无结果";
+"This drive found nothing. Switch to All or another drive above." = "这个网盘没搜到，切到上方「全部」或其他网盘看看。";
+"Type a title to search Quark, UC, Baidu Netdisk, Xunlei and other drives. Open a result to pick a drive line and play." = "输入片名，搜索夸克/UC/百度网盘/迅雷等网盘资源，点结果进详情选源播放。";

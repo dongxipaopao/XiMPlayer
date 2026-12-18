@@ -44,8 +44,10 @@ public enum SourceGroups {
         var groups: [SourceGroup] = []
         let pinnedSites = pinOrder.filter(eligible)
         if !pinnedSites.isEmpty { groups.append(SourceGroup(kind: .pinned, title: "Pinned Group", sites: pinnedSites)) }
-        let builtInSites = builtIns.filter { eligible($0) && !$0.isTelegram && !isPinned($0, fallback: builtInOrigin) }
-        var telegramSites = builtIns.filter { eligible($0) && $0.isTelegram && !isPinned($0, fallback: builtInOrigin) }
+        let builtInSites = builtIns.filter { eligible($0) && !$0.isTelegram && !$0.isPanSou && !isPinned($0, fallback: builtInOrigin) }
+        // 「盘搜」 is the Telegram group's first channel by default; no subscription order moves it.
+        var telegramSites = builtIns.filter { eligible($0) && $0.isPanSou && !isPinned($0, fallback: builtInOrigin) }
+            + builtIns.filter { eligible($0) && $0.isTelegram && !isPinned($0, fallback: builtInOrigin) }
         if !builtInSites.isEmpty { groups.append(SourceGroup(kind: .builtIn, title: "Recommended", sites: builtInSites)) }
         // Lone Python spiders the viewer imported share one chip, "Python Sources", in the place of the first of them, each
         // spider an item inside it. (Its id is that first spider's address, which the chip's move actions use.)

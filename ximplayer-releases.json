@@ -2,6 +2,28 @@
   "releases": [
     {
       "version": "1.8.34",
+      "build": 124,
+      "date": "2026-12-18",
+      "links": {
+        "ios": "https://github.com/dongxipaopao/xiplayer_ipa_back/releases/download/ximplayer-v1.8.34-r4/XiMPlayer-iOS-1.0.34R4.ipa",
+        "tvos": "https://github.com/dongxipaopao/xiplayer_ipa_back/releases/download/ximplayer-v1.8.34-r4/XiMPlayer-tvOS-1.0.34R4.ipa"
+      },
+      "features": [
+        {
+          "symbol": "magnifyingglass",
+          "title": {
+            "en": "PanSou channel",
+            "zh-Hans": "盘搜频道"
+          },
+          "detail": {
+            "en": "A built-in PanSou channel sits first in the Telegram group: search a title, filter by drive （全部/Quark/UC/Baidu/Xunlei…), and open a result to pick a drive line and play. Backup PanSou addresses take over automatically when the main one fails.",
+            "zh-Hans": "TG 列表第一个新增默认「盘搜」频道：输入片名搜索，上方胶囊按网盘筛选（全部/夸克/UC/百度网盘/迅雷等），点结果进详情选源播放；主地址失效自动切备用地址，全部失败中文提示。"
+          }
+        }
+      ]
+    },
+    {
+      "version": "1.8.34",
       "build": 123,
       "date": "2026-12-18",
       "links": {

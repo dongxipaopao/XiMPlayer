@@ -1457,6 +1457,151 @@ struct SiteView: View {
     }
 }
 
+/// The 「盘搜」 page: a search box on top, the drive selector capsules under it
+/// （全部/夸克/UC/百度网盘/迅雷…), and only the selected drive's results below.
+/// A result opens the ordinary detail page, where each share link is a source line.
+struct PanSouBrowseView: View {
+    let site: Site
+    let origin: URL
+    let jarURL: URL?
+    @State private var query = ""
+    @State private var drive = "all"
+    @State private var groups: [PanSouSource.Group] = []
+    @State private var searched = false
+    @State private var busy = false
+    @State private var error: String?
+    @State private var history: [String] = UserDefaults.standard.stringArray(forKey: "pansou.history") ?? []
+    @State private var task: Task<Void, Never>?
+    #if os(tvOS)
+    @FocusState private var queryFocused: Bool
+    #endif
+    private var client: CatalogClient { CatalogClient(site: site, origin: origin, jarURL: jarURL) }
+    private var shown: [PanSouSource.Group] {
+        drive == "all" ? groups : groups.filter { $0.driveKeys.contains(drive) }
+    }
+    private func count(_ key: String) -> Int {
+        key == "all" ? groups.count : groups.filter { $0.driveKeys.contains(key) }.count
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                HStack(spacing: 12) {
+                    TextField(L10n.text("Search netdisk resources by title"), text: $query)
+                        .padding(.horizontal, 14).padding(.vertical, 10)
+                        .background(Color.secondary.opacity(0.12), in: RoundedRectangle(cornerRadius: 12))
+                        #if !os(tvOS)
+                        .submitLabel(.search)
+                        .autocorrectionDisabled()
+                        #endif
+                        .onSubmit { search() }
+                        #if os(tvOS)
+                        .focused($queryFocused)
+                        #endif
+                        .accessibilityIdentifier("pansou.query")
+                    Button(L10n.text("Search")) { search() }
+                        .controlButton(prominent: true)
+                        .disabled(busy || query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        .accessibilityIdentifier("pansou.search")
+                }
+                ChipRow {
+                    HStack(spacing: 8) {
+                        Chip(title: searched ? "\(L10n.text("All")) \(count("all"))" : L10n.text("All"),
+                             selected: drive == "all") { drive = "all" }
+                        ForEach(PanSouSource.drives, id: \.key) { item in
+                            Chip(title: searched ? "\(item.label) \(count(item.key))" : item.label,
+                                 selected: drive == item.key,
+                                 dimmed: searched && count(item.key) == 0) { drive = item.key }
+                        }
+                    }.padding(.vertical, 4)
+                }
+                if busy {
+                    HStack(spacing: 12) {
+                        ProgressView()
+                        Text(L10n.text("Searching PanSou… if the main address fails it switches to a backup, so this can take a while."))
+                            .font(.subheadline).foregroundStyle(.secondary)
+                    }.padding(.vertical, 24)
+                } else if let error {
+                    EmptyResults(symbol: "exclamationmark.triangle", title: L10n.text("PanSou search failed"), message: error)
+                    Button(L10n.text("Try Again")) { search() }
+                        .controlButton()
+                        .frame(maxWidth: .infinity)
+                } else if !searched {
+                    if !history.isEmpty {
+                        Text(L10n.text("Recent searches")).font(.subheadline).foregroundStyle(.secondary)
+                        ChipRow {
+                            HStack(spacing: 8) {
+                                ForEach(history, id: \.self) { word in
+                                    Chip(title: word) { query = word; search() }
+                                }
+                            }.padding(.vertical, 4)
+                        }
+                    }
+                    EmptyResults(symbol: "magnifyingglass", title: "盘搜",
+                                 message: L10n.text("Type a title to search Quark, UC, Baidu Netdisk, Xunlei and other drives. Open a result to pick a drive line and play."))
+                } else if shown.isEmpty {
+                    EmptyResults(symbol: "film", title: L10n.text("No results for this drive"),
+                                 message: drive == "all"
+                                    ? L10n.text("Try another keyword.")
+                                    : L10n.text("This drive found nothing. Switch to All or another drive above."))
+                } else {
+                    LazyVStack(alignment: .leading, spacing: 10) {
+                        ForEach(shown) { group in
+                            RouteLink { CatalogDestination(video: group.video, client: client) } label: {
+                                HStack(spacing: 12) {
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        Text(group.title).font(.headline).lineLimit(2)
+                                            .multilineTextAlignment(.leading)
+                                        if !group.remarks.isEmpty {
+                                            Text(group.remarks).font(.subheadline).foregroundStyle(.secondary)
+                                                .lineLimit(1)
+                                        }
+                                    }
+                                    Spacer(minLength: 0)
+                                    Image(systemName: "chevron.right").foregroundStyle(.secondary)
+                                }
+                                .padding(.horizontal, 16).padding(.vertical, 12)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(Color.secondary.opacity(0.08),
+                                            in: RoundedRectangle(cornerRadius: 14))
+                                .contentShape(Rectangle())
+                            }.cardButton()
+                        }
+                    }
+                }
+            }
+            .pageContainer()
+        }
+        #if os(tvOS)
+        .defaultFocus($queryFocused, true)
+        #endif
+        .onDisappear { task?.cancel() }
+    }
+
+    private func search() {
+        let keyword = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !keyword.isEmpty, !busy else { return }
+        task?.cancel()
+        busy = true
+        error = nil
+        task = Task { @MainActor in
+            do {
+                groups = try await PanSouSource.search(keyword)
+                searched = true
+                history = Array(([keyword] + history.filter { $0 != keyword }).prefix(12))
+                UserDefaults.standard.set(history, forKey: "pansou.history")
+            } catch is CancellationError {
+                // A newer search replaced this one.
+            } catch {
+                groups = []
+                searched = true
+                self.error = error.localizedDescription
+            }
+            busy = false
+        }
+    }
+}
+
 struct SiteBrowseView: View {
     @Environment(Store.self) private var store
     @Environment(\.dismiss) private var dismiss
@@ -1519,7 +1664,7 @@ struct SiteBrowseView: View {
                     }
                     // Apple TV hides this page's navigation bar, so the toolbar's buttons never render there: the
                     // covers' layout toggle (#T264) lives in the header row instead.
-                    if !isIndex && !site.isCloudFiles {
+                    if !isIndex && !site.isCloudFiles && !site.isPanSou {
                         PosterLayoutButton(site: site, origin: origin).environment(store).glassPill()
                             .onMoveCommand { direction in if direction == .right { magnifierGate.enter() } }
                     }
@@ -1576,6 +1721,8 @@ struct SiteBrowseView: View {
                 #endif
             } else if showsBilibiliTVSpace {
                 bilibiliTVSpace
+            } else if site.isPanSou {
+                PanSouBrowseView(site: site, origin: origin, jarURL: jarURL)
             } else {
                 ScrollViewReader { scroller in
                 ScrollView {
@@ -1785,7 +1932,7 @@ struct SiteBrowseView: View {
                 ToolbarItemGroup(placement: .automatic) {
                     PinSourceButton(site: site, origin: origin).environment(store)
                     HideSourceButton(site: site, origin: origin).environment(store)
-                    if !isIndex && !site.isCloudFiles {
+                    if !isIndex && !site.isCloudFiles && !site.isPanSou {
                         PosterLayoutButton(site: site, origin: origin).environment(store)
                     }
                 }
@@ -1817,7 +1964,9 @@ struct SiteBrowseView: View {
                 if category != nil { browser.seed(categories: preview.categories) }
                 else { browser.seed(videos: preview.videos, categories: preview.categories) }
             }
-            if canLoad && !browser.loaded {
+            if site.isPanSou {
+                // 盘搜 opens on its search box alone; nothing is fetched until a keyword is searched.
+            } else if canLoad && !browser.loaded {
                 if browser.request != .home {
                     await browser.load(browser.request, client: client)
                 } else if let category, folder == nil, initialQuery.isEmpty {

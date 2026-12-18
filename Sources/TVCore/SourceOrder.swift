@@ -38,6 +38,10 @@ import Observation
         groups.map { group in
             var group = group
             group.sites = arrange(group.sites, origin: origin)
+            // 「盘搜」 stays the Telegram group's first channel whatever order was saved before it existed.
+            if group.kind == .telegram, let index = group.sites.firstIndex(where: \.isPanSou), index > 0 {
+                group.sites.insert(group.sites.remove(at: index), at: 0)
+            }
             return group
         }
     }

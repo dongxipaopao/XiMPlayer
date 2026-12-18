@@ -51,10 +51,12 @@ public enum CloudSources {
 }
 
 extension Subscription {
-    /// Adds only drives the viewer configured in Cloud Files.
+    /// Adds the built-in 「盘搜」 channel first, then only drives the viewer configured in Cloud Files.
+    /// Injected on every rebuild, so an upgrade shows 盘搜 without touching subscriptions.
     public func withCloudFiles() -> Subscription {
         let extra = CloudFilesSource.sites().filter { site in !sites.contains { $0.key == site.key } }
-        return Subscription(origin: origin, importedAt: importedAt, sites: sites + extra, lives: lives, raw: raw)
+        let pansou = sites.contains { $0.isPanSou } ? [] : [PanSouSource.site()]
+        return Subscription(origin: origin, importedAt: importedAt, sites: pansou + sites + extra, lives: lives, raw: raw)
     }
 }
 
@@ -81,7 +83,7 @@ extension Site {
     var yingxia: [String: JSONValue] { raw["yingxia"]?.object ?? [:] }
     /// A source the app provides itself: Yingxia's own (from its subscription) or a drive in Cloud Files.
     /// It never falls back to a subscription's JAR.
-    public var isBuiltIn: Bool { isCloudFiles || isTelegram || yingxia["builtin"].map { if case .bool(true) = $0 { true } else { false } } == true }
+    public var isBuiltIn: Bool { isCloudFiles || isTelegram || isPanSou || yingxia["builtin"].map { if case .bool(true) = $0 { true } else { false } } == true }
     public var isBilibili: Bool { key == Bilibili.siteKey }
     /// The service account whose sign-in the source uses ("bilibili"), if any.
     public var account: String? { yingxia["account"]?.string }
