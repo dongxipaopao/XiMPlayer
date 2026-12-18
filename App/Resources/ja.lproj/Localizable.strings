@@ -4,3 +4,11 @@
 "Shuffle Liked Songs" = "お気に入りの曲をシャッフル";
 "Shuffles the songs you liked." = "「いいね」した曲をシャッフル再生します。";
 "You have no liked songs yet. Like a song from its menu first." = "お気に入りの曲はまだありません。曲のメニューから「いいね」してください。";
+"Quark (guest / free)" = "夸克（ゲスト/無料）";
+"Quark (signed in / member)" = "夸克（サインイン/会員）";
+"Baidu Netdisk" = "百度网盤";
+"Xunlei" = "迅雷";
+"Aliyun Drive" = "阿里云盤";
+"Download Threads" = "ダウンロードスレッド数";
+"%lld threads" = "%lld スレッド";
+"Threads each drive may use to prefetch playback in parallel. More is not always faster: past the cap a drive throttles or flags the account, so the limit is %lld." = "各ドライブが再生を並列プリフェッチするスレッド数。多すぎると制限やリスク管理の対象になるため上限は %lld です。";

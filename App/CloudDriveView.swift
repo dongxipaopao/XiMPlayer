@@ -37,6 +37,7 @@ struct CloudDriveView: View {
                     }
                 }
             }
+            DriveThreadsGroup()
             if store.extrasUnlocked {
             SettingsGroup(title: L10n.text("Advanced"),
                           footer: L10n.text("You can also paste existing credentials. They are stored locally and supplied to the subscription plugins you run. Saving restarts plugin sessions.")) {
@@ -383,6 +384,7 @@ struct CloudDriveView: View {
                     }
                 }
             }
+            DriveThreadsGroup()
             if let error { Label(error, systemImage: "exclamationmark.triangle.fill").font(.callout).foregroundStyle(Brand.rose) }
         }
         .confirmationDialog(L10n.text("Clear “%@” Folder", QuarkShare.transferFolderName), isPresented: $confirmsClear, titleVisibility: .visible) {
@@ -577,3 +579,23 @@ extension CloudProvider {
     }
 }
 #endif
+
+/// Per-drive download threads: parallel range connections prefetching playback. Capped at 16 —
+/// far more only trips a drive's risk control without going faster.
+struct DriveThreadsGroup: View {
+    @State private var counts: [DriveThreads: Int] = [:]
+    var body: some View {
+        SettingsGroup(title: L10n.text("Download Threads"),
+                      footer: L10n.text("Threads each drive may use to prefetch playback in parallel. More is not always faster: past the cap a drive throttles or flags the account, so the limit is %lld.", Int64(DriveThreads.limit))) {
+            ForEach(DriveThreads.allCases, id: \.rawValue) { drive in
+                SettingsRow(symbol: "arrow.down.circle", tint: Brand.cyan, title: drive.title,
+                            subtitle: L10n.text("%lld threads", Int64(counts[drive] ?? drive.count))) {
+                    Stepper("", value: Binding(get: { counts[drive] ?? drive.count },
+                                               set: { counts[drive] = $0; drive.save($0) }), in: 1...DriveThreads.limit)
+                        .labelsHidden()
+                }
+            }
+        }
+        .onAppear { counts = Dictionary(uniqueKeysWithValues: DriveThreads.allCases.map { ($0, $0.count) }) }
+    }
+}

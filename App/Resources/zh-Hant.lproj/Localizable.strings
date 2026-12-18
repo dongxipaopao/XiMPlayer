@@ -4,3 +4,11 @@
 "Shuffle Liked Songs" = "隨機播放我喜歡的歌曲";
 "Shuffles the songs you liked." = "隨機播放你按了喜歡的歌曲。";
 "You have no liked songs yet. Like a song from its menu first." = "還沒有喜歡的歌曲。先在歌曲的選單裡按「喜歡」。";
+"Quark (guest / free)" = "夸克（免登入/普通）";
+"Quark (signed in / member)" = "夸克（登入/會員）";
+"Baidu Netdisk" = "百度網盤";
+"Xunlei" = "迅雷";
+"Aliyun Drive" = "阿里雲盤";
+"Download Threads" = "下載執行緒數";
+"%lld threads" = "%lld 執行緒";
+"Threads each drive may use to prefetch playback in parallel. More is not always faster: past the cap a drive throttles or flags the account, so the limit is %lld." = "每個網盤播放時多執行緒分片預取的執行緒數。不是越多越快：超過上限網盤會限速或風控，所以上限 %lld。";

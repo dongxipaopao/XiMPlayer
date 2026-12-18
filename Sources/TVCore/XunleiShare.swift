@@ -99,7 +99,10 @@ public enum XunleiShare {
         else if let first = await episodes(text)?.first, let parsed = address(first.address)?.fid { fid = parsed }
         else { throw TVError.unsupported(L10n.text("This Xunlei share has no playable video.")) }
         let restored = try await client.restore(share, fileID: fid, passCodeToken: root.passCodeToken, account: account)
-        return try await client.fileLink(restored, account: account)
+        let link = try await client.fileLink(restored, account: account)
+        guard link.size > 0 else { return link.url }
+        let source = CloudStreams.Source(url: link.url, headers: ["User-Agent": agent], length: link.size, name: link.name)
+        return CloudStreams.register(source, parallel: DriveThreads.xunlei.count) { nil }
     }
 
     private static func signedInAccount() -> XunleiAccount? {
@@ -159,7 +162,7 @@ public enum XunleiShare {
             throw TVError.unsupported(L10n.text("Xunlei couldn't save this share to your drive. It may be full."))
         }
 
-        func fileLink(_ fileID: String, account: XunleiAccount) async throws -> URL {
+        func fileLink(_ fileID: String, account: XunleiAccount) async throws -> (url: URL, size: Int, name: String) {
             let answer = try await drive("/drive/v1/files/\(fileID)", query: [("space", "")], account: account)
             let links = answer["links"] as? [String: Any]
             let octet = links?["application/octet-stream"] as? [String: Any]
@@ -167,7 +170,7 @@ public enum XunleiShare {
             guard let url = URL(string: address), url.scheme?.hasPrefix("http") == true else {
                 throw TVError.unsupported(L10n.text("Xunlei didn't return a link for this file. Try again."))
             }
-            return url
+            return (url, (answer["size"] as? NSNumber)?.intValue ?? 0, answer["name"] as? String ?? "video.mp4")
         }
 
         func refresh(_ account: XunleiAccount) async throws -> XunleiAccount {

@@ -2590,3 +2590,8 @@
 "Xunlei couldn't save this share to your drive. It may be full." = "迅雷转存失败，网盘空间可能不足。";
 "Xunlei didn't return a link for this file. Try again." = "迅雷没有返回这个文件的链接，请重试。";
 "Xunlei didn't return this share's file list. Try again." = "迅雷没有返回这个分享的文件列表，请重试。";
+"Quark (guest / free)" = "夸克（免登录/普通）";
+"Quark (signed in / member)" = "夸克（登录/会员）";
+"Download Threads" = "下载线程数";
+"%lld threads" = "%lld 线程";
+"Threads each drive may use to prefetch playback in parallel. More is not always faster: past the cap a drive throttles or flags the account, so the limit is %lld." = "每个网盘播放时多线程分片预取的线程数。不是越多越快：超过上限网盘会限速或风控，所以上限 %lld。";

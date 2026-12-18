@@ -7,6 +7,52 @@ import AVFoundation
 /// few parallel connections (drives throttle each connection), read a bounded window ahead.
 /// The plugin's own proxy starts download threads for every range AVPlayer opens; on a 4K file
 /// those exhausted the embedded JVM's threads and playback stalled at 0 bytes/s.
+
+/// Download threads (parallel range connections) per drive, configurable in Cloud Drive Accounts.
+/// Defaults stay well under what drives tolerate — hundreds of threads only trigger risk control;
+/// the cap is 16 and a drive that refuses connections still backs this stream off on its own.
+public enum DriveThreads: String, CaseIterable, Sendable {
+    case quark, quarkMember, uc, baidu, xunlei, aliyun
+    public var title: String {
+        switch self {
+        case .quark: return L10n.text("Quark (guest / free)")
+        case .quarkMember: return L10n.text("Quark (signed in / member)")
+        case .uc: return "UC"
+        case .baidu: return L10n.text("Baidu Netdisk")
+        case .xunlei: return L10n.text("Xunlei")
+        case .aliyun: return L10n.text("Aliyun Drive")
+        }
+    }
+    public var fallback: Int {
+        switch self {
+        case .quark: return 8
+        case .quarkMember: return 12
+        case .uc: return 8
+        case .baidu: return 6
+        case .xunlei: return 6
+        case .aliyun: return 8
+        }
+    }
+    public static let limit = 16
+    public var count: Int {
+        let saved = UserDefaults.standard.integer(forKey: "drive.threads." + rawValue)
+        return saved > 0 ? min(Self.limit, max(1, saved)) : fallback
+    }
+    public func save(_ value: Int) {
+        UserDefaults.standard.set(min(Self.limit, max(1, value)), forKey: "drive.threads." + rawValue)
+    }
+    /// The drive a CDN address belongs to, so plugin-resolved links get their drive's threads too.
+    static func drive(for url: URL) -> DriveThreads? {
+        let host = url.host()?.lowercased() ?? ""
+        if host.contains("quark") { return QuarkShare.signedIn(uc: false) ? .quarkMember : .quark }
+        if host.contains("uc.cn") || host.contains("ucdrive") { return .uc }
+        if host.contains("baidu") || host.contains("bdstatic") || host.contains("pcs") { return .baidu }
+        if host.contains("xunlei") || host.contains("sandai") { return .xunlei }
+        if host.contains("aliyundrive") || host.contains("alipan") || host.contains("pds") { return .aliyun }
+        return nil
+    }
+}
+
 public enum CloudStreams {
     public static let scheme = "tvbox-cloud"
 
@@ -31,7 +77,7 @@ public enum CloudStreams {
     /// A playable address for `source`. `refresh` resolves the file again when its CDN link expires. `parallel` caps
     /// the connections it reads ahead on; a proxy that downloads each request with its own threads wants one.
     public static func register(_ source: Source, parallel: Int? = nil, refresh: @escaping @Sendable () async -> Source?) -> URL {
-        register(source, session: CloudByteStream.session, parallel: parallel ?? CloudByteStream.parallel, refresh: refresh)
+        register(source, session: CloudByteStream.session, parallel: parallel ?? DriveThreads.drive(for: source.url)?.count ?? CloudByteStream.parallel, refresh: refresh)
     }
     static func register(_ source: Source, session: URLSession, parallel: Int = CloudByteStream.parallel,
                          refresh: @escaping @Sendable () async -> Source?) -> URL {
@@ -336,7 +382,7 @@ actor CloudByteStream {
     private var type: String?
     static let session: URLSession = {
         let configuration = URLSessionConfiguration.ephemeral
-        configuration.httpMaximumConnectionsPerHost = max(parallel, CloudDevice.maxConnections) + 2
+        configuration.httpMaximumConnectionsPerHost = DriveThreads.limit + 2
         configuration.timeoutIntervalForRequest = 20
         configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
         configuration.urlCache = nil
@@ -366,10 +412,10 @@ actor CloudByteStream {
         self.source = source; self.session = session; self.refresh = refresh; host = source.url.host()
         connections = max(1, parallel)
         mostConnections = connections
-        ceiling = connections > 1 ? max(connections, CloudDevice.maxConnections) : 1
+        ceiling = connections > 1 ? min(DriveThreads.limit, max(connections, CloudDevice.maxConnections)) : 1
         self.rewritesSampleEntries = rewritesSampleEntries
         sourceLength = source.length
-        burstable = parallel >= CloudByteStream.parallel
+        burstable = parallel > 1
         burst = burstable ? Date() : nil
     }
 

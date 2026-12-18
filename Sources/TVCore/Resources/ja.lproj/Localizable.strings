@@ -2661,3 +2661,8 @@
 "Xunlei couldn't save this share to your drive. It may be full." = "迅雷に保存できませんでした。容量不足の可能性があります。";
 "Xunlei didn't return a link for this file. Try again." = "迅雷がこのファイルのリンクを返しませんでした。再試行してください。";
 "Xunlei didn't return this share's file list. Try again." = "迅雷がこの共有のファイル一覧を返しませんでした。再試行してください。";
+"Quark (guest / free)" = "夸克（ゲスト/無料）";
+"Quark (signed in / member)" = "夸克（サインイン/会員）";
+"Download Threads" = "ダウンロードスレッド数";
+"%lld threads" = "%lld スレッド";
+"Threads each drive may use to prefetch playback in parallel. More is not always faster: past the cap a drive throttles or flags the account, so the limit is %lld." = "各ドライブが再生を並列プリフェッチするスレッド数。多すぎると制限やリスク管理の対象になるため上限は %lld です。";
