@@ -2837,6 +2837,8 @@ struct VideoDetailView: View {
     @State private var choosingQuality = false
     @State private var synopsisExpanded = false
     @State private var selectedFlag: String?
+    /// A multi-title post's chosen title (the capsules under the source row); nil is the first.
+    @State private var selectedTitle: String?
     /// Drive share lines' link health （夸克/UC/百度/迅雷）, probed as the detail opens.
     @State private var shareHealth: [String: DriveShareHealth] = [:]
     /// 倒序: the episode lists show the last episode first. Remembered for every video.
@@ -2882,8 +2884,41 @@ struct VideoDetailView: View {
     /// The active line's episodes. `activeFlag` goes through every episode, so it is read once, not once per episode:
     /// in the filter it made each page update quadratic (4 lines of 1,000 episodes took seconds, and iOS killed the app).
     private var activeEpisodes: [Episode] {
+        let line = lineEpisodes
+        guard episodeTitles.count > 1, let title = activeTitle else { return line }
+        return line.filter { TelegramSource.titleAndName($0.name).title == title }
+    }
+    /// The active line's episodes before the title filter.
+    private var lineEpisodes: [Episode] {
         let flag = activeFlag
         return DriveShareProbe.droppingPlaceholders((detail?.episodes ?? []).filter { $0.flag == flag })
+    }
+    /// The titles a multi-title post carries on the active line, in post order.
+    private var episodeTitles: [String] {
+        var seen = Set<String>()
+        return lineEpisodes.compactMap { TelegramSource.titleAndName($0.name).title }
+            .filter { seen.insert($0).inserted }
+    }
+    private var activeTitle: String? {
+        let titles = episodeTitles
+        return titles.contains(selectedTitle ?? "\u{0}") ? selectedTitle : titles.first
+    }
+    /// The title capsules under the source row: choosing a title shows only its episodes.
+    @ViewBuilder private var titlePicker: some View {
+        if episodeTitles.count > 1 {
+            #if os(tvOS)
+            ChipRow {
+                HStack(spacing: 8) {
+                    ForEach(episodeTitles, id: \.self) { title in
+                        Chip(title: title, selected: title == activeTitle, maxWidth: 320) { selectedTitle = title }
+                            .accessibilityIdentifier("discover.sources.title.\(title)")
+                    }
+                }
+            }.tvFocusSection()
+            #else
+            SourceStrip(items: episodeTitles.map { .init(id: $0, name: $0) }, selection: activeTitle ?? "") { selectedTitle = $0 }
+            #endif
+        }
     }
     private var wideMinWidth: CGFloat {
         #if os(tvOS)
@@ -3643,6 +3678,7 @@ struct VideoDetailView: View {
                         }
                     }
                     flagPicker
+                    titlePicker
                     episodeList(items)
                 }
             }
@@ -3702,7 +3738,9 @@ struct VideoDetailView: View {
     #endif
 
     /// What the pickers show for an episode: its short label when its line has them, else its name without the size tag.
-    private func episodeTitle(_ episode: Episode) -> String { episodeLabels[episode.id] ?? EpisodeRow.title(episode.name) }
+    private func episodeTitle(_ episode: Episode) -> String {
+        episodeLabels[episode.id] ?? EpisodeRow.title(TelegramSource.titleAndName(episode.name).name)
+    }
 
     /// The episodes in the order the lists show them. Only the lists: Play and the next episode still follow the source.
     private func shownOrder(_ items: [Episode]) -> [Episode] { reversesEpisodes ? items.reversed() : items }
@@ -4304,6 +4342,7 @@ extension VideoDetailView {
                         }
                     }
                     watchLines
+                    titlePicker
                     if items.count > 1 || embed != nil { episodeRow(items, tile: tile, stills: stills) }
                 }
             }
@@ -4500,6 +4539,7 @@ extension VideoDetailView {
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
                     watchLines
+                    titlePicker
                     if let page {
                         EpisodePageTabs(pages: pages, selection: page, reversed: reversesEpisodes) { episodePage = $0 }
                             .contentMargins(.horizontal, 16, for: .scrollContent).scrollClipDisabled()
@@ -4736,6 +4776,7 @@ extension VideoDetailView {
             .focusSection()
             embeddedSource
             flagPicker
+            titlePicker
             if !items.isEmpty {
                 ScrollView(.horizontal) {
                     LazyHStack(alignment: .top, spacing: 32) {

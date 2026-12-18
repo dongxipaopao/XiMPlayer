@@ -19,7 +19,8 @@ public enum EpisodeLabels {
         }
         var result: [Episode.ID: String] = [:]
         for flag in order {
-            guard let line = lines[flag], let shown = labels(names: line.map(\.name), language: language) else { continue }
+            guard let line = lines[flag],
+                  let shown = labels(names: line.map { TelegramSource.titleAndName($0.name).name }, language: language) else { continue }
             for (episode, label) in zip(line, shown) { result[episode.id] = label }
         }
         return result

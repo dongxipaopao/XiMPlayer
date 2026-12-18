@@ -319,3 +319,34 @@ private let telegramPreview = """
     #expect(BaiduShareLink(url: URL(string: "https://pan.baidu.com/s/1abc?pwd=9527&fid=42")!)?.fid == "42")
     #expect(XunleiShare.address("https://pan.xunlei.com/s/abc?pwd=jnqn&fid=f1")?.fid == "f1")
 }
+
+@Test func multiTitlePostTagsEachDriveLinkWithItsTitle() throws {
+    let text = """
+    信号
+    夸克：https://pan.quark.cn/s/aaaa1111
+    百度：https://pan.baidu.com/s/1bbbb2222?pwd=9527
+    暗黑
+    夸克：https://pan.quark.cn/s/cccc3333
+    迅雷：https://pan.xunlei.com/s/dddd4444?pwd=jnqn
+    """
+    let post = TelegramSource.Post(id: 2, title: "信号", text: text, poster: nil, date: "", video: nil, links: [
+        .init(name: "夸克", url: "https://pan.quark.cn/s/aaaa1111"),
+        .init(name: "百度", url: "https://pan.baidu.com/s/1bbbb2222?pwd=9527"),
+        .init(name: "夸克", url: "https://pan.quark.cn/s/cccc3333"),
+        .init(name: "迅雷", url: "https://pan.xunlei.com/s/dddd4444?pwd=jnqn"),
+    ])
+    let titles = TelegramSource.linkTitles(post)
+    #expect(titles["https://pan.quark.cn/s/aaaa1111"] == "信号")
+    #expect(titles["https://pan.baidu.com/s/1bbbb2222?pwd=9527"] == "信号")
+    #expect(titles["https://pan.quark.cn/s/cccc3333"] == "暗黑")
+    #expect(titles["https://pan.xunlei.com/s/dddd4444?pwd=jnqn"] == "暗黑")
+    let fields = try TelegramSource.details(post, channel: "RMDJ33")
+    let list = fields["vod_play_url"]?.string ?? ""
+    #expect(list.contains("信号" + TelegramSource.titleSeparator + "夸克$"))
+    #expect(list.contains("暗黑" + TelegramSource.titleSeparator + "迅雷$"))
+    // One title only: no tagging, an ordinary post stays as it was.
+    let single = TelegramSource.Post(id: 3, title: "信号", text: "信号\n夸克：https://pan.quark.cn/s/aaaa1111",
+                                     poster: nil, date: "", video: nil,
+                                     links: [.init(name: "夸克", url: "https://pan.quark.cn/s/aaaa1111")])
+    #expect(TelegramSource.linkTitles(single).isEmpty)
+}

@@ -314,27 +314,39 @@ public enum TelegramSource {
                 let (name, address) = (pieces[0], pieces[1])
                 guard let drive = driveShare(address) else { add(flag, [(name, address)]); continue }
                 let label = drive.label
+                // A multi-title post's episode keeps its title through expansion, so the
+                // detail page filters by title; the placeholder keeps it too, so a share
+                // that couldn't list still shows under its title and plays on tap.
+                let title = titleAndName(name).title
+                func titled(_ episode: String) -> String { title.map { $0 + titleSeparator + episode } ?? episode }
                 switch drive {
                 case .quark(let share):
-                    if let videos = try? await QuarkShare.videos(of: share), !videos.isEmpty {
+                    // A guest token refusal is often transient; one retry before the
+                    // share settles as a placeholder with no episodes under it.
+                    var listed = try? await QuarkShare.videos(of: share)
+                    if listed?.isEmpty != false {
+                        try? await Task.sleep(for: .milliseconds(400))
+                        listed = try? await QuarkShare.videos(of: share)
+                    }
+                    if let videos = listed, !videos.isEmpty {
                         if share.uc { expandedUC = true } else { expandedQuark = true }
-                        add(label, videos.map { (lineName(($0.name as NSString).deletingPathExtension),
+                        add(label, videos.map { (titled(lineName(($0.name as NSString).deletingPathExtension)),
                                                   QuarkShare.fileAddress(share, fid: $0.fid)) })
-                    } else { placeholder(label, (name.isEmpty ? label : name, address)) }
+                    } else { placeholder(label, (name.isEmpty ? titled(label) : name, address)) }
                 case .baidu(let link):
                     if let videos = try? await BaiduFiles.shared.shareVideos(from: link), !videos.isEmpty {
-                        add(label, videos.map { (lineName(($0.name as NSString).deletingPathExtension),
+                        add(label, videos.map { (titled(lineName(($0.name as NSString).deletingPathExtension)),
                                                   link.fileAddress(fsID: $0.fsID)) })
-                    } else { placeholder(label, (name.isEmpty ? label : name, address)) }
+                    } else { placeholder(label, (name.isEmpty ? titled(label) : name, address)) }
                 case .yun139(let share):
                     if let videos = try? await Yun139Share.videos(of: share), !videos.isEmpty {
-                        add(label, videos.map { (lineName(($0.name as NSString).deletingPathExtension),
+                        add(label, videos.map { (titled(lineName(($0.name as NSString).deletingPathExtension)),
                                                   Yun139Share.fileAddress(share, file: $0)) })
-                    } else { placeholder(label, (name.isEmpty ? label : name, address)) }
+                    } else { placeholder(label, (name.isEmpty ? titled(label) : name, address)) }
                 case .xunlei:
                     if let episodes = await XunleiShare.episodes(address), !episodes.isEmpty {
-                        add(label, episodes.map { (lineName(($0.name as NSString).deletingPathExtension), $0.address) })
-                    } else { placeholder(label, (name.isEmpty ? label : name, address)) }
+                        add(label, episodes.map { (titled(lineName(($0.name as NSString).deletingPathExtension)), $0.address) })
+                    } else { placeholder(label, (name.isEmpty ? titled(label) : name, address)) }
                 }
             }
         }
@@ -347,7 +359,7 @@ public enum TelegramSource {
         var out = fields
         out["vod_play_from"] = .string(order.joined(separator: "$$$"))
         out["vod_play_url"] = .string(order.map { flag in
-            lines[flag]!.sorted { episodeOrder($0.name, $1.name) }
+            lines[flag]!.sorted { episodeOrder(titleAndName($0.name).name, titleAndName($1.name).name) }
                 .map { "\($0.name)$\($0.address)" }.joined(separator: "#")
         }.joined(separator: "$$$"))
         if expandedQuark || expandedUC {
@@ -545,6 +557,72 @@ public enum TelegramSource {
         return fields
     }
 
+    /// One post carrying several titles, each with its own drive links: an episode name
+    /// carries its title in front of this separator, so expansion keeps the grouping and
+    /// the detail page can filter episodes by title. Never shown as-is.
+    public static let titleSeparator = "\u{1F}"
+
+    /// An episode name's title (multi-title post) and the name itself.
+    public static func titleAndName(_ name: String) -> (title: String?, name: String) {
+        guard let range = name.range(of: titleSeparator) else { return (nil, name) }
+        let title = String(name[..<range.lowerBound])
+        return (title.isEmpty ? nil : title, String(name[range.upperBound...]))
+    }
+
+    /// Which title each of a post's links belongs to, by the text above it: a multi-title
+    /// post writes 片名, then that title's drive links, then the next 片名. Only drive
+    /// links are titled, and only when at least two titles appear — an ordinary post is
+    /// untouched. Keyed by link address.
+    static func linkTitles(_ post: Post) -> [String: String] {
+        func marker(_ url: String) -> String {
+            // The share id in the address: the text line carrying the link contains it
+            // even when the address itself is written short.
+            let parts = (URL(string: url)?.path ?? "").split(separator: "/").map(String.init)
+            return parts.last ?? url
+        }
+        func isDrive(_ url: String) -> Bool {
+            let host = URL(string: url)?.host()?.lowercased() ?? ""
+            return host.hasSuffix("quark.cn") || host.hasSuffix("uc.cn") || host.hasSuffix("baidu.com")
+                || host.hasSuffix("xunlei.com") || host == Yun139Share.host
+        }
+        func plausibleTitle(_ raw: String) -> String? {
+            var line = raw.trimmingCharacters(in: .whitespaces)
+            // 名称：X / 片名：X names the title outright.
+            if let match = line.firstMatch(of: /^([^：:]{1,8})[：:]\s*(.+)$/), nameKeys.contains(String(match.1)) {
+                line = String(match.2).trimmingCharacters(in: .whitespaces)
+            } else if line.contains("：") || line.contains(":") || line.lowercased().contains("http") {
+                return nil
+            }
+            line = String(line.drop { !$0.isLetter && !$0.isNumber }).trimmingCharacters(in: .whitespaces)
+            guard (1...40).contains(line.count), line.contains(where: { $0.isLetter }) else { return nil }
+            let lowered = line.lowercased()
+            let notTitles = ["提取码", "密码", "链接", "网盘", "资源", "简介", "描述", "剧情", "大小", "标签",
+                             "夸克", "迅雷", "百度", "阿里", "天翼", "移动", "更新", "集数", "via", "http"]
+            guard !notTitles.contains(where: { lowered.hasPrefix($0.lowercased()) }) else { return nil }
+            return line
+        }
+        var titles: [String: String] = [:]
+        var current: String?
+        var pending = post.links.filter { isDrive($0.url) }
+        for raw in post.text.components(separatedBy: "\n") {
+            if let next = pending.first, raw.contains(marker(next.url)) {
+                if let current { titles[next.url] = current }
+                pending.removeFirst()
+                // Several links can share one line; keep consuming while they match.
+                while let more = pending.first, raw.contains(marker(more.url)) {
+                    if let current { titles[more.url] = current }
+                    pending.removeFirst()
+                }
+                continue
+            }
+            if let title = plausibleTitle(raw) { current = title }
+        }
+        // Links the text never spelled out keep the last title seen, in order.
+        for link in pending { if let current { titles[link.url] = current } }
+        guard Set(titles.values).count >= 2 else { return [:] }
+        return titles
+    }
+
     /// A post's details: its own video first, then its comment-thread episode ranges and
     /// external lines, in the order the post writes them.
     static func details(_ post: Post, channel: String, host: String = "t.me") throws -> [String: JSONValue] {
@@ -558,7 +636,11 @@ public enum TelegramSource {
             episodes.append((lineName(name.isEmpty || name.hasPrefix("http") ? linkLabel(address) : name), address))
         }
         if let video = post.video { add(L10n.text("Play"), video) }
-        for link in post.links { add(link.name, embedAddress(link.url, host: host)) }
+        let titles = linkTitles(post)
+        for link in post.links {
+            let name = link.name.isEmpty || link.name.hasPrefix("http") ? linkLabel(link.url) : link.name
+            add(titles[link.url].map { $0 + titleSeparator + name } ?? link.name, embedAddress(link.url, host: host))
+        }
         guard !episodes.isEmpty else {
             throw TVError.unsupported(L10n.text("This Telegram post has no playable video."))
         }

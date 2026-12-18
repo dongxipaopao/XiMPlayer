@@ -10,6 +10,17 @@
       },
       "features": [
         {
+          "symbol": "text.line.first.and.arrowtriangle.forward",
+          "title": {
+            "en": "Multi-title Telegram posts: title filter + episodes",
+            "zh-Hans": "多片名 TG 消息：识别片名、展开集数、片名筛选"
+          },
+          "detail": {
+            "en": "A Telegram post carrying several titles with their own drive links now recognises each title, expands every share into playable episodes under it (retrying a refused guest listing once), and shows title capsules under the source row — choosing a title shows only its episodes.",
+            "zh-Hans": "一条消息含多个片名+多网盘链接时，识别每个片名并把对应分享展开成可播放集数（免登录列目录被拒会重试一次）；网盘源行下面加片名筛选胶囊，选片名只显示该片集数。"
+          }
+        },
+        {
           "symbol": "folder.badge.gearshape",
           "title": {
             "en": "Xunlei browsing crash and delete fixed",
