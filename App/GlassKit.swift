@@ -1057,7 +1057,7 @@ struct TVSourcePickerLabel: View {
 
 /// One line of text in a fixed-width slot: when the name is too long it scrolls slowly back and
 /// forth (marquee) instead of widening its chip or truncating.
-struct MarqueeText: View {
+struct SourceMarqueeText: View {
     let text: String
     @State private var textWidth: CGFloat = 0
     @State private var slotWidth: CGFloat = 0
@@ -1111,7 +1111,7 @@ struct Chip: View {
                 if let subtitle {
                     VStack(spacing: 0) { Text(title).lineLimit(1); EpisodeFileDetail(detail: subtitle) }
                 } else if fixedWidth != nil {
-                    MarqueeText(text: title).opacity(read && !selected ? 0.6 : 1)
+                    SourceMarqueeText(text: title).opacity(read && !selected ? 0.6 : 1)
                 } else {
                     Text(title).lineLimit(1).opacity(read && !selected ? 0.6 : 1)
                 }

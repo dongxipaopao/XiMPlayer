@@ -1637,7 +1637,7 @@ private struct SourceChip: View {
         Button { if drag?.active != true { action() } } label: {
             HStack(spacing: 6) {
                 if name == CloudSources.site(where: \.isBilibili)?.name { BilibiliGlyph(size: 15).foregroundStyle(selected ? Brand.onAccent : BilibiliMark.blue) } else if let symbol = label.symbol { Text(symbol) }
-                MarqueeText(text: label.title)
+                SourceMarqueeText(text: label.title)
                 if let count { Text("\(count)").monospacedDigit().opacity(0.55) }
                 if let dot { Image(systemName: "circle.fill").font(.system(size: 7)).foregroundStyle(dot) }
             }
