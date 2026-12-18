@@ -694,7 +694,9 @@ struct TransferCleanupGroup: View {
                             ?? L10n.text("Not cleared yet")) {
                 Toggle("", isOn: $enabled)
                     .labelsHidden()
-                    .settingsSwitch()
+                    #if os(iOS)
+                    .tint(.green)
+                    #endif
                     .onChange(of: enabled) { _, on in TransferCleanup.isEnabled = on }
                     .accessibilityIdentifier("cloud.transferCleanup")
             }
