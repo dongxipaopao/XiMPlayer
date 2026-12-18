@@ -320,7 +320,7 @@ struct GlobalSearchView: View {
                         HStack(spacing: 8) {
                             ForEach(sourceItems) { item in
                                 Chip(title: item.count.map { "\(item.name) · \($0)" } ?? item.name, selected: (model.selectedSource ?? "") == item.id,
-                                     mark: item.id == Bilibili.siteKey, dot: item.dot) {
+                                     mark: item.id == Bilibili.siteKey, dot: item.dot, fixedWidth: 220) {
                                     model.select(item.id.isEmpty ? nil : item.id)
                                 }
                             }
@@ -1637,7 +1637,10 @@ private struct SourceChip: View {
         Button { if drag?.active != true { action() } } label: {
             HStack(spacing: 6) {
                 if name == CloudSources.site(where: \.isBilibili)?.name { BilibiliGlyph(size: 15).foregroundStyle(selected ? Brand.onAccent : BilibiliMark.blue) } else if let symbol = label.symbol { Text(symbol) }
-                SourceMarqueeText(text: label.title)
+                // 112 fixed chip minus its horizontal padding and the symbol/count/dot beside the name.
+                let extras = (label.symbol != nil || name == CloudSources.site(where: \.isBilibili)?.name ? 24 : 0)
+                    + (count.map { String($0).count * 8 + 6 } ?? 0) + (dot != nil ? 13 : 0)
+                SourceMarqueeText(text: label.title, slotWidth: max(36, 112 - 24 - CGFloat(extras)))
                 if let count { Text("\(count)").monospacedDigit().opacity(0.55) }
                 if let dot { Image(systemName: "circle.fill").font(.system(size: 7)).foregroundStyle(dot) }
             }
@@ -1645,6 +1648,7 @@ private struct SourceChip: View {
             .foregroundStyle(selected ? Brand.onAccent : Color.primary.opacity(0.82))
             .padding(.horizontal, 12)
             .frame(width: 112, height: SourceStrip.controlSize)
+            .clipped()
             .glassOrFill(glass ? (selected ? GlassStyle.regular.tint(Brand.accent).interactive() : .regular.interactive()) : nil, fill, in: Capsule())
             .contentShape(Capsule())
         }

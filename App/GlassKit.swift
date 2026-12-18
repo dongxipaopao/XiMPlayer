@@ -1056,34 +1056,49 @@ struct TVSourcePickerLabel: View {
 #endif
 
 /// One line of text in a fixed-width slot: when the name is too long it scrolls slowly back and
-/// forth (marquee) instead of widening its chip or truncating.
+/// forth (marquee) instead of widening its chip or truncating. The slot width is explicit and the
+/// text is clipped to it: a `maxWidth: .infinity` frame here reported the text's full ideal width
+/// inside the horizontally scrolling chip rows, so long names spilled over the neighbouring chips.
 struct SourceMarqueeText: View {
     let text: String
+    /// The exact width the text may occupy; the caller sizes it inside its fixed-width chip.
+    let slotWidth: CGFloat
     @State private var textWidth: CGFloat = 0
-    @State private var slotWidth: CGFloat = 0
-    @State private var scrolled = false
     private var overflow: CGFloat { max(0, textWidth - slotWidth) }
-    var body: some View {
+
+    /// The offset at a moment: a 1s pause, slide left at ~28 pt/s to the end, a 1s pause, slide back.
+    private func shift(at date: Date) -> CGFloat {
+        guard overflow > 1 else { return 0 }
+        let scroll = Double(overflow) / 28
+        let cycle = scroll * 2 + 2
+        let t = date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: cycle)
+        if t < 1 { return 0 }
+        if t < 1 + scroll { return -CGFloat((t - 1) * 28) }
+        if t < 2 + scroll { return -overflow }
+        return -overflow + CGFloat((t - 2 - scroll) * 28)
+    }
+
+    @ViewBuilder var body: some View {
+        Group {
+            if overflow > 1 {
+                TimelineView(.animation) { context in label(offset: shift(at: context.date)) }
+            } else {
+                label(offset: 0)
+            }
+        }
+        .onChange(of: text) { _, _ in textWidth = 0 }
+        .accessibilityLabel(text)
+    }
+
+    private func label(offset: CGFloat) -> some View {
         Text(text).lineLimit(1).fixedSize(horizontal: true, vertical: false)
             .background(GeometryReader { proxy in
                 Color.clear.onAppear { textWidth = proxy.size.width }
                     .onChange(of: proxy.size.width) { _, width in textWidth = width }
             })
-            .offset(x: scrolled ? -overflow : 0)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(GeometryReader { proxy in
-                Color.clear.onAppear { slotWidth = proxy.size.width }
-                    .onChange(of: proxy.size.width) { _, width in slotWidth = width }
-            })
+            .offset(x: offset)
+            .frame(width: slotWidth, alignment: overflow > 1 ? .leading : .center)
             .clipped()
-            .onChange(of: overflow) { _, value in
-                scrolled = false
-                guard value > 0 else { return }
-                withAnimation(.linear(duration: Double(value) / 28).delay(1.2).repeatForever(autoreverses: true)) {
-                    scrolled = true
-                }
-            }
-            .accessibilityLabel(text)
     }
 }
 
@@ -1110,13 +1125,16 @@ struct Chip: View {
                 if read { Image(systemName: "checkmark").font(.system(size: 14, weight: .semibold)) }
                 if let subtitle {
                     VStack(spacing: 0) { Text(title).lineLimit(1); EpisodeFileDetail(detail: subtitle) }
-                } else if fixedWidth != nil {
-                    SourceMarqueeText(text: title).opacity(read && !selected ? 0.6 : 1)
+                } else if let fixedWidth {
+                    // The slot is what is left of the fixed width after the row's padding and extras.
+                    let extras = (mark ? 27 : 0) + (read ? 19 : 0) + (dot != nil ? 17 : 0)
+                    SourceMarqueeText(text: title, slotWidth: max(40, fixedWidth - 8 - extras))
+                        .opacity(read && !selected ? 0.6 : 1)
                 } else {
                     Text(title).lineLimit(1).opacity(read && !selected ? 0.6 : 1)
                 }
                 if let dot { Image(systemName: "circle.fill").font(.system(size: 12)).foregroundStyle(dot) }
-            }.padding(.horizontal, 4).frame(width: fixedWidth).frame(maxWidth: fill ? .infinity : nil)
+            }.padding(.horizontal, 4).frame(width: fixedWidth).clipped().frame(maxWidth: fill ? .infinity : nil)
         }.accessibilityAddTraits(selected ? [.isSelected] : [])
         #if os(tvOS)
         button.buttonStyle(TVChipStyle(selected: selected))
