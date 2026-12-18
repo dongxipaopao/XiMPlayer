@@ -1307,6 +1307,7 @@ import IOKit.pwr_mgt
             Task { if let seconds = try? await asset.load(.duration).seconds { CloudStreams.setDuration(seconds, for: url) } }
         }
         if url.scheme == CENCStreams.scheme { item.preferredForwardBufferDuration = CENCStreams.forwardBufferDuration }
+        else if !isLive { item.preferredForwardBufferDuration = 20 }
         item.textStyleRules = Self.subtitleRules()
         subtitles.attach(item)
         #if DEBUG
@@ -1573,6 +1574,9 @@ import IOKit.pwr_mgt
                 guard let self, self.generation == activeGeneration else { return }
                 self.hasTimeline = timeline
                 if status == .readyToPlay {
+                    #if os(tvOS)
+                    HDRDisplay.matchFrameRate(item)
+                    #endif
                     if self.isLive { self.liveReadyAt = .now }
                     self.lineReadyAt = .now; self.lineWatch?.cancel(); self.lineWatch = nil
                     self.watchPicture(item, channel: channel, url: url, generation: activeGeneration)
@@ -2598,6 +2602,21 @@ final class DisplayAwake {
         Diagnostics.shared.record(.info, "player", "display sdr-to-hdr criteria rate=\(rate) size=\(dimensions.width)x\(dimensions.height)")
     }
 
+    /// Match the TV's refresh rate to the video's own (23.976 film on a 60 Hz mode judders —
+    /// the trembling picture). AVKit only asks for HDR titles here; SDR ones never switched.
+    /// Only with Match Content on, and never over an HDR request.
+    static func matchFrameRate(_ item: AVPlayerItem) {
+        guard matching, requested == nil, converted == nil else { return }
+        Task { @MainActor in
+            guard let track = try? await item.asset.loadTracks(withMediaType: .video).first,
+                  let rate = try? await track.load(.nominalFrameRate), rate >= 20, rate <= 60,
+                  let format = try? await track.load(.formatDescriptions).first,
+                  requested == nil, converted == nil, let manager else { return }
+            manager.preferredDisplayCriteria = AVDisplayCriteria(refreshRate: rate, formatDescription: format)
+            Diagnostics.shared.record(.info, "player", "display frame-rate match rate=\(rate)")
+        }
+    }
+
     /// SDR to HDR conversion stopped: back to the mode chosen in Settings, unless a native HDR request stands.
     static func resetConverted() {
         guard converted != nil else { return }
@@ -2607,7 +2626,7 @@ final class DisplayAwake {
 
     /// Back to the mode chosen in Settings.
     static func reset() {
-        guard requested != nil || converted != nil else { return }
+        guard requested != nil || converted != nil || manager?.preferredDisplayCriteria != nil else { return }
         requested = nil
         converted = nil
         manager?.preferredDisplayCriteria = nil

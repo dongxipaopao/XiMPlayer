@@ -41,6 +41,17 @@
             "en": "PanSou races all addresses in parallel with a 10-minute cache, caps results, and only offers Quark, Baidu, UC, 139 and 115. 139 shares try the guest original download first, transcoded HLS as fallback.",
             "zh-Hans": "盘搜多地址并行竞速+10分钟缓存+结果限量防卡死，筛选只保留夸克/百度/UC/移动/115。移动云盘分享先试免登录原画直链多线程播放，失败回退转码流。"
           }
+        },
+        {
+          "symbol": "waveform.path",
+          "title": {
+            "en": "No more juddering picture",
+            "zh-Hans": "修复播放抖动"
+          },
+          "detail": {
+            "en": "tvOS now matches the display refresh rate to the video frame rate for SDR too, and VOD buffers 20s ahead.",
+            "zh-Hans": "tvOS 播放时按视频帧率匹配电视刷新率（SDR 也匹配，23.976 电影不再颤抖），点播提前缓冲 20 秒防网络抖动。"
+          }
         }
       ]
     },
