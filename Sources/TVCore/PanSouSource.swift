@@ -22,9 +22,7 @@ public enum PanSouSource {
     ]
     /// The drives the selector row offers, in order: PanSou's `cloud_types` names and their labels.
     public static let drives: [(key: String, label: String)] = [
-        ("quark", "夸克"), ("uc", "UC"), ("baidu", "百度网盘"),
-        ("aliyun", "阿里云盘"), ("115", "115"), ("123", "123云盘"), ("tianyi", "天翼云盘"),
-        ("mobile", "移动云盘"), ("pikpak", "PikPak"), ("guangya", "光鸭云盘"), ("others", "其他"),
+        ("quark", "夸克"), ("baidu", "百度网盘"), ("uc", "UC"), ("mobile", "移动云盘"), ("115", "115"),
     ]
     static func label(_ drive: String) -> String {
         drives.first { $0.key == drive }?.label ?? drive
@@ -51,6 +49,12 @@ public enum PanSouSource {
     public struct Group: Equatable, Sendable, Identifiable {
         public let title: String
         public let links: [Link]
+        /// Encoded once: rows re-render often and encoding per render froze the page.
+        public let videoID: String
+        public init(title: String, links: [Link]) {
+            self.title = title; self.links = links
+            self.videoID = PanSouSource.encode(title: title, links: links)
+        }
         public var id: String { videoID }
         public var driveKeys: [String] {
             var seen: [String] = []
@@ -66,7 +70,6 @@ public enum PanSouSource {
         }
         /// The detail id carries the links themselves, so a favorite or history entry still
         /// opens after the search that found it is long gone.
-        public var videoID: String { PanSouSource.encode(title: title, links: links) }
         public var video: Video { Video(id: videoID, name: title, remarks: remarks) }
     }
 
@@ -75,32 +78,49 @@ public enum PanSouSource {
     /// Searches every address in turn until one answers with results. An address that errors
     /// or returns nothing falls through to the next; all empty is "no results", all failing
     /// is a Chinese failure naming how many addresses were tried.
+    private static let cacheLock = NSLock()
+    private static var cache: [String: (Date, [Group])] = [:]
+
     public static func search(_ keyword: String, http: HTTPClient = HTTPClient()) async throws -> [Group] {
         let kw = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !kw.isEmpty else { return [] }
-        var failures = 0
-        var answeredEmpty = false
-        for address in addresses {
-            do {
-                let groups = try await search(kw, at: address, http: http)
-                if !groups.isEmpty { return groups }
-                answeredEmpty = true
-            } catch is CancellationError {
-                throw CancellationError()
-            } catch {
-                failures += 1
-                Diagnostics.shared.record(.warning, "pansou", "search failed at \(address): \(error.localizedDescription)")
+        // Ten-minute cache: re-searching the same title is instant.
+        cacheLock.lock()
+        if let hit = cache[kw], Date().timeIntervalSince(hit.0) < 600 {
+            cacheLock.unlock(); return hit.1
+        }
+        cacheLock.unlock()
+        // Race every address at once; the first with results wins, the rest are cancelled.
+        // Serial fallback waited out each dead address's timeout in turn.
+        let groups: [Group] = try await withThrowingTaskGroup(of: [Group]?.self) { group in
+            for address in addresses {
+                group.addTask {
+                    do { return try await search(kw, at: address, http: http) }
+                    catch is CancellationError { return nil }
+                    catch {
+                        Diagnostics.shared.record(.warning, "pansou", "search failed at \(address)")
+                        return nil
+                    }
+                }
             }
+            var answeredEmpty = false
+            for try await result in group {
+                guard let found = result else { continue }
+                if !found.isEmpty { group.cancelAll(); return found }
+                answeredEmpty = true
+            }
+            if answeredEmpty {
+                throw TVError.unsupported(L10n.text("PanSou found nothing for this keyword. Try another keyword."))
+            }
+            throw TVError.unsupported(L10n.text("PanSou search failed: none of the %lld addresses answered. Check the network and try again.", addresses.count))
         }
-        if answeredEmpty {
-            throw TVError.unsupported(L10n.text("PanSou found nothing for “%@”. Try another keyword.", kw))
-        }
-        throw TVError.unsupported(L10n.text("PanSou search failed: none of the %lld addresses answered. Check the network and try again.", addresses.count))
+        cacheLock.lock(); cache[kw] = (Date(), groups); cacheLock.unlock()
+        return groups
     }
 
     private static func search(_ kw: String, at address: String, http: HTTPClient) async throws -> [Group] {
         guard let url = URL(string: address + "/api/search") else { throw TVError.invalidURL }
-        var request = URLRequest(url: url, timeoutInterval: 25)
+        var request = URLRequest(url: url, timeoutInterval: 12)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue(HTTPClient.userAgent, forHTTPHeaderField: "User-Agent")
@@ -134,7 +154,7 @@ public enum PanSouSource {
         var links: [Link] = []
         func add(_ item: [String: JSONValue], drive hint: String?) {
             guard let link = link(from: item, drive: hint, keyword: keyword) else { return }
-            if !links.contains(where: { $0.url == link.url }) { links.append(link) }
+            if links.count < 600, !links.contains(where: { $0.url == link.url }) { links.append(link) }
         }
         func walk(_ value: JSONValue?, drive hint: String?) {
             guard let value else { return }
@@ -178,7 +198,7 @@ public enum PanSouSource {
             if byTitle[key] == nil { order.append(key); byTitle[key] = (title, []) }
             if byTitle[key]!.links.count < 12 { byTitle[key]!.links.append(link) }
         }
-        return order.prefix(200).map { Group(title: byTitle[$0]!.title, links: byTitle[$0]!.links) }
+        return order.prefix(80).map { Group(title: byTitle[$0]!.title, links: byTitle[$0]!.links) }
     }
 
     /// Titles ride along in `source`'s slot until grouping; see `link(from:drive:keyword:)`.
@@ -214,7 +234,7 @@ public enum PanSouSource {
         let date = field(["datetime", "date", "time", "created_at", "create_time", "update_time", "updated_at"]) ?? ""
         let drive = hint ?? field(["cloud_type", "cloudType", "type", "drive", "pan_type"]).flatMap(driveKey)
             ?? driveKey(forURL: url)
-        if drive == "xunlei" { return nil } // Xunlei hidden at the viewer's request
+        guard drives.contains(where: { $0.key == drive }) else { return nil } // only the five kept drives
         // Title and source share the slot until grouping splits them apart again.
         return Link(url: url, drive: drive, source: title + "\u{1}" + source, date: date)
     }
@@ -304,7 +324,7 @@ public enum PanSouSource {
     /// One line per share link, named for its drive. `CatalogClient.detail` expands the
     /// 夸克/UC/百度网盘/迅雷/移动 shares into their videos, as it does a Telegram post's.
     static func detailFields(title: String, links allLinks: [Link], id: String) -> [String: JSONValue] {
-        let links = allLinks.filter { $0.drive != "xunlei" } // Xunlei hidden, incl. old favorites
+        let links = allLinks.filter { link in drives.contains { $0.key == link.drive } } // kept drives only, incl. old favorites
         var counts: [String: Int] = [:]
         for link in links { counts[link.drive, default: 0] += 1 }
         var seen: [String: Int] = [:]

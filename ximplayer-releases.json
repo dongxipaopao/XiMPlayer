@@ -30,6 +30,17 @@
             "en": "UC shares now play guest-first with UC's desktop client identity, as the reference script does — no membership wall, no throttled link — on 12 parallel connections. The TV token route remains as fallback, and the wall clip is never handed to the player.",
             "zh-Hans": "UC 分享改免登录直链优先（桌面端身份+speedup_session，照参考脚本链路），不再播会员墙、不再限速，12 线程并行；TV token 链路作兜底，会员墙视频永不下发播放。"
           }
+        },
+        {
+          "symbol": "magnifyingglass",
+          "title": {
+            "en": "PanSou faster, five drives; 139 original first",
+            "zh-Hans": "盘搜提速只留五家，移动云盘原画优先"
+          },
+          "detail": {
+            "en": "PanSou races all addresses in parallel with a 10-minute cache, caps results, and only offers Quark, Baidu, UC, 139 and 115. 139 shares try the guest original download first, transcoded HLS as fallback.",
+            "zh-Hans": "盘搜多地址并行竞速+10分钟缓存+结果限量防卡死，筛选只保留夸克/百度/UC/移动/115。移动云盘分享先试免登录原画直链多线程播放，失败回退转码流。"
+          }
         }
       ]
     },

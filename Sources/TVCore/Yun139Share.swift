@@ -88,7 +88,7 @@ public enum Yun139Share {
             for folder in folders {
                 let listing = try await client.list(share, folder: folder)
                 next += listing.folders
-                found += listing.files.filter { $0.presentURL != nil }
+                found += listing.files
             }
             folders = next; depth += 1
         }
@@ -105,7 +105,7 @@ public enum Yun139Share {
             guard let file = listing.files.first(where: { $0.coID == coID }) else {
                 throw TVError.unsupported(L10n.text("This 139 cloud drive share no longer has this file. Pick another episode."))
             }
-            return try stream(of: file)
+            return try await stream(of: file, share: share, client: client)
         }
         var folders: [String] = ["root"]
         var depth = 0
@@ -114,22 +114,34 @@ public enum Yun139Share {
             var next: [String] = []
             for folder in folders {
                 let listing = try await client.list(share, folder: folder)
-                if let file = listing.files.first(where: { $0.presentURL != nil }) { return try stream(of: file) }
+                if let file = listing.files.first { return try await stream(of: file, share: share, client: client) }
                 if untranscoded == nil { untranscoded = listing.files.first }
                 next += listing.folders
             }
             folders = next; depth += 1
         }
         // Videos exist but the drive transcoded none (typical for a very large file): say that, not "no video".
-        if let file = untranscoded { return try stream(of: file) }
+        if let file = untranscoded { return try await stream(of: file, share: share, client: client) }
         throw TVError.unsupported(L10n.text("This 139 cloud drive share has no video that plays online."))
     }
 
-    private static func stream(of file: ShareFile) throws -> URL {
-        guard let address = file.presentURL, let url = URL(string: address) else {
-            throw TVError.unsupported(L10n.text("139 cloud drive hasn't made an online stream of “%@” (very large files may not play online). Pick another episode or try later.", file.name))
+    private static func stream(of file: ShareFile, share: Address, client: Client) async throws -> URL {
+        if file.size > 0, CloudFile.playsOriginal(file.name),
+           let original = await client.original(share, file: file) {
+            Diagnostics.shared.record(.info, "files", "139 share: guest original ok")
+            let headers = ["Referer": "https://" + host + "/shareweb/"]
+            let source = CloudStreams.Source(url: original, headers: headers, length: Int(file.size), name: file.name)
+            return CloudStreams.register(source, parallel: 12) {
+                let fresh = Client()
+                try? await fresh.check(share)
+                guard let url = await fresh.original(share, file: file) else { return nil }
+                return CloudStreams.Source(url: url, headers: headers, length: Int(file.size), name: file.name)
+            }
         }
-        Diagnostics.shared.record(.info, "files", "139 share: stream ok for \(file.name)")
+        guard let address = file.presentURL, let url = URL(string: address) else {
+            throw TVError.unsupported(L10n.text("139 cloud drive has no online stream for this file. Pick another episode or try later."))
+        }
+        Diagnostics.shared.record(.info, "files", "139 share: transcoded stream ok")
         return url
     }
 
@@ -179,6 +191,28 @@ public enum Yun139Share {
                 return ShareFile(coID: coID, name: name, size: size, folder: folder, presentURL: item["presentURL"] as? String)
             }
             return Listing(folders: folders, files: files)
+        }
+
+        func original(_ share: Address, file: ShareFile) async -> URL? {
+            let request: [String: Any] = ["account": "", "linkID": share.id, "passwd": share.passcode,
+                                          "coIDLst": [file.coID], "caIDLst": [String]()]
+            guard let answer = try? await post("/richlifeApp/devapp/IOutLink/dlFromOutLinkV3",
+                                               ["dlFromOutLinkReq": request]) else { return nil }
+            func find(_ value: Any?) -> String? {
+                switch value {
+                case let text as String: return text.hasPrefix("http") ? text : nil
+                case let list as [Any]: return list.compactMap(find).first
+                case let dict as [String: Any]:
+                    for key in ["dlURL", "downloadURL", "downloadUrl", "url"] {
+                        if let found = find(dict[key]) { return found }
+                    }
+                    return dict.values.compactMap(find).first
+                default: return nil
+                }
+            }
+            guard let address = find(answer["data"]), let url = URL(string: address),
+                  !address.contains(".m3u8") else { return nil }
+            return url
         }
 
         /// POST an encrypted body and decode the answer, encrypted or plain.

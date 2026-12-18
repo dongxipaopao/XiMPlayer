@@ -1476,12 +1476,13 @@ struct PanSouBrowseView: View {
     @FocusState private var queryFocused: Bool
     #endif
     private var client: CatalogClient { CatalogClient(site: site, origin: origin, jarURL: jarURL) }
-    private var shown: [PanSouSource.Group] {
+    @State private var counts: [String: Int] = [:]
+    @State private var shownLimit = 40
+    private var filtered: [PanSouSource.Group] {
         drive == "all" ? groups : groups.filter { $0.driveKeys.contains(drive) }
     }
-    private func count(_ key: String) -> Int {
-        key == "all" ? groups.count : groups.filter { $0.driveKeys.contains(key) }.count
-    }
+    private var shown: [PanSouSource.Group] { Array(filtered.prefix(shownLimit)) }
+    private func count(_ key: String) -> Int { counts[key] ?? 0 }
 
     var body: some View {
         ScrollView {
@@ -1567,6 +1568,10 @@ struct PanSouBrowseView: View {
                                 .contentShape(Rectangle())
                             }.cardButton()
                         }
+                        if filtered.count > shown.count {
+                            Button("显示更多") { shownLimit += 40 }
+                                .controlButton().frame(maxWidth: .infinity)
+                        }
                     }
                 }
             }
@@ -1587,6 +1592,10 @@ struct PanSouBrowseView: View {
         task = Task { @MainActor in
             do {
                 groups = try await PanSouSource.search(keyword)
+                var tally = ["all": groups.count]
+                for group in groups { for key in group.driveKeys { tally[key, default: 0] += 1 } }
+                counts = tally
+                shownLimit = 40
                 searched = true
                 history = Array(([keyword] + history.filter { $0 != keyword }).prefix(12))
                 UserDefaults.standard.set(history, forKey: "pansou.history")
