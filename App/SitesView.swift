@@ -2730,7 +2730,7 @@ struct VideoDetailView: View {
     /// in the filter it made each page update quadratic (4 lines of 1,000 episodes took seconds, and iOS killed the app).
     private var activeEpisodes: [Episode] {
         let flag = activeFlag
-        return (detail?.episodes ?? []).filter { $0.flag == flag }
+        return DriveShareProbe.droppingXunleiPlaceholder((detail?.episodes ?? []).filter { $0.flag == flag })
     }
     private var wideMinWidth: CGFloat {
         #if os(tvOS)

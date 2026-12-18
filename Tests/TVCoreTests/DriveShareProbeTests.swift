@@ -26,6 +26,15 @@ struct DriveShareProbeTests {
         #expect(probes["夸克"] == nil)
     }
 
+    @Test func xunleiPlaceholderDropsBesideRealEpisodesButStandsAlone() {
+        let line = [
+            episode("迅雷", "https://pan.xunlei.com/s/VP8abc?pwd=jnqn&fid=f1"),
+            episode("迅雷", "https://pan.xunlei.com/s/VP8abc?pwd=jnqn"),
+        ]
+        #expect(DriveShareProbe.droppingXunleiPlaceholder(line).count == 1)
+        #expect(DriveShareProbe.droppingXunleiPlaceholder([line[1]]).count == 1)
+    }
+
     @Test func onlyDefiniteRefusalsReadAsDead() {
         #expect(DriveShareProbe.isDefiniteRefusal(TVError.unsupported("This Quark share is no longer available.")))
         #expect(DriveShareProbe.isDefiniteRefusal(TVError.unsupported("夸克说：分享已过期")))

@@ -34,6 +34,18 @@ public enum DriveShareProbe {
         return (health, probes)
     }
 
+    /// A Xunlei line's episodes without its bare-share placeholder （迅雷 sitting among
+    /// 1-2 / 2-2): the placeholder only stands when it is the line's sole entry, so a
+    /// dead share still shows its source and tapping it says why. Cached or plugin-built
+    /// details can carry the placeholder beside real episodes, bypassing expansion.
+    public static func droppingXunleiPlaceholder(_ episodes: [Episode]) -> [Episode] {
+        guard episodes.count > 1 else { return episodes }
+        return episodes.filter { episode in
+            guard let share = XunleiShare.address(episode.address), share.fid == nil else { return true }
+            return false
+        }
+    }
+
     enum AddressKind { case file, share }
 
     /// A drive address naming one file inside a share (the share expanded, so it answered),
