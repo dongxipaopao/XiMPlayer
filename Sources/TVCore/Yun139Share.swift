@@ -15,7 +15,7 @@ public enum Yun139Share {
     static let pageSize = 200
 
     /// What a share address names: its link id, the pass code when it carries one, and the file picked from it.
-    public struct Address: Equatable {
+    public struct Address: Equatable, Sendable {
         public let id: String
         public let passcode: String
         /// The picked file's content id and its folder chain (`pCaID`), in our own file addresses.
@@ -24,7 +24,7 @@ public enum Yun139Share {
     }
 
     /// A video inside a share.
-    public struct ShareFile: Equatable {
+    public struct ShareFile: Equatable, Sendable {
         public let coID: String
         public let name: String
         public let size: Int64

@@ -78,18 +78,21 @@ public enum PanSouSource {
     /// Searches every address in turn until one answers with results. An address that errors
     /// or returns nothing falls through to the next; all empty is "no results", all failing
     /// is a Chinese failure naming how many addresses were tried.
-    private static let cacheLock = NSLock()
-    private static var cache: [String: (Date, [Group])] = [:]
+    private actor Cache {
+        static let shared = Cache()
+        private var entries: [String: (Date, [Group])] = [:]
+        func get(_ key: String) -> [Group]? {
+            guard let hit = entries[key], Date().timeIntervalSince(hit.0) < 600 else { return nil }
+            return hit.1
+        }
+        func put(_ key: String, _ groups: [Group]) { entries[key] = (Date(), groups) }
+    }
 
     public static func search(_ keyword: String, http: HTTPClient = HTTPClient()) async throws -> [Group] {
         let kw = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !kw.isEmpty else { return [] }
         // Ten-minute cache: re-searching the same title is instant.
-        cacheLock.lock()
-        if let hit = cache[kw], Date().timeIntervalSince(hit.0) < 600 {
-            cacheLock.unlock(); return hit.1
-        }
-        cacheLock.unlock()
+        if let hit = await Cache.shared.get(kw) { return hit }
         // Race every address at once; the first with results wins, the rest are cancelled.
         // Serial fallback waited out each dead address's timeout in turn.
         let groups: [Group] = try await withThrowingTaskGroup(of: [Group]?.self) { group in
@@ -114,7 +117,7 @@ public enum PanSouSource {
             }
             throw TVError.unsupported(L10n.text("PanSou search failed: none of the %lld addresses answered. Check the network and try again.", addresses.count))
         }
-        cacheLock.lock(); cache[kw] = (Date(), groups); cacheLock.unlock()
+        await Cache.shared.put(kw, groups)
         return groups
     }
 
