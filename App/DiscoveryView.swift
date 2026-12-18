@@ -320,7 +320,7 @@ struct GlobalSearchView: View {
                         HStack(spacing: 8) {
                             ForEach(sourceItems) { item in
                                 Chip(title: item.count.map { "\(item.name) · \($0)" } ?? item.name, selected: (model.selectedSource ?? "") == item.id,
-                                     mark: item.id == Bilibili.siteKey, dot: item.dot, fixedWidth: 220) {
+                                     mark: item.id == Bilibili.siteKey, dot: item.dot, maxWidth: 220) {
                                     model.select(item.id.isEmpty ? nil : item.id)
                                 }
                             }
@@ -1637,17 +1637,18 @@ private struct SourceChip: View {
         Button { if drag?.active != true { action() } } label: {
             HStack(spacing: 6) {
                 if name == CloudSources.site(where: \.isBilibili)?.name { BilibiliGlyph(size: 15).foregroundStyle(selected ? Brand.onAccent : BilibiliMark.blue) } else if let symbol = label.symbol { Text(symbol) }
-                // 112 fixed chip minus its horizontal padding and the symbol/count/dot beside the name.
+                // The chip hugs its name (夸克 narrow, 百度网盘 wider) up to a 150 cap; past that the
+                // name marquees. The slot is the cap minus padding and the symbol/count/dot beside it.
                 let extras = (label.symbol != nil || name == CloudSources.site(where: \.isBilibili)?.name ? 24 : 0)
                     + (count.map { String($0).count * 8 + 6 } ?? 0) + (dot != nil ? 13 : 0)
-                SourceMarqueeText(text: label.title, slotWidth: max(36, 112 - 24 - CGFloat(extras)))
+                SourceMarqueeText(text: label.title, slotWidth: max(36, 150 - 24 - CGFloat(extras)))
                 if let count { Text("\(count)").monospacedDigit().opacity(0.55) }
                 if let dot { Image(systemName: "circle.fill").font(.system(size: 7)).foregroundStyle(dot) }
             }
             .font(.system(size: 13, weight: selected ? .semibold : .medium))
             .foregroundStyle(selected ? Brand.onAccent : Color.primary.opacity(0.82))
             .padding(.horizontal, 12)
-            .frame(width: 112, height: SourceStrip.controlSize)
+            .frame(maxWidth: 150, minHeight: SourceStrip.controlSize)
             .clipped()
             .glassOrFill(glass ? (selected ? GlassStyle.regular.tint(Brand.accent).interactive() : .regular.interactive()) : nil, fill, in: Capsule())
             .contentShape(Capsule())

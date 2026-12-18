@@ -1042,27 +1042,41 @@ struct TVSourcePickerLabel: View {
     let name: String
     let symbol: String
     let selected: Bool
+    @State private var slot: CGFloat = 0
 
     var body: some View {
         HStack(spacing: 12) {
             Image(systemName: symbol).frame(width: 28).accessibilityHidden(true)
-            Text(name).lineLimit(1)
-            Spacer(minLength: 8)
+            // A long channel name (@movielover8888_film3) marquees inside its grid cell instead of
+            // spilling over the next column: the slot is measured from the cell, never the text.
+            Color.clear.frame(height: 36).frame(maxWidth: .infinity)
+                .background(GeometryReader { proxy in
+                    Color.clear.onAppear { slot = proxy.size.width }
+                        .onChange(of: proxy.size.width) { _, width in slot = width }
+                })
+                .overlay(alignment: .leading) {
+                    if slot > 0 { SourceMarqueeText(text: name, slotWidth: slot, alignment: .leading) }
+                }
+                .clipped()
             if selected { Image(systemName: "checkmark").accessibilityHidden(true) }
         }
         .font(.system(size: 30, weight: .medium)).padding(.horizontal, 28).padding(.vertical, 18)
+        .clipped()
     }
 }
 #endif
 
-/// One line of text in a fixed-width slot: when the name is too long it scrolls slowly back and
-/// forth (marquee) instead of widening its chip or truncating. The slot width is explicit and the
+/// One line of text in a capped slot: short names take only their own width (source chips hug
+/// their text, 夸克 narrow, 百度网盘 wider), and a name past the cap scrolls slowly back and forth
+/// (marquee) inside it instead of widening its chip or truncating. The cap is explicit and the
 /// text is clipped to it: a `maxWidth: .infinity` frame here reported the text's full ideal width
 /// inside the horizontally scrolling chip rows, so long names spilled over the neighbouring chips.
 struct SourceMarqueeText: View {
     let text: String
-    /// The exact width the text may occupy; the caller sizes it inside its fixed-width chip.
+    /// The widest the text may get before it marquees; narrower names shrink the chip to fit.
     let slotWidth: CGFloat
+    /// Where a name that fits sits in its slot (chips centre it, picker rows lead it).
+    var alignment: Alignment = .center
     @State private var textWidth: CGFloat = 0
     private var overflow: CGFloat { max(0, textWidth - slotWidth) }
 
@@ -1097,7 +1111,7 @@ struct SourceMarqueeText: View {
                     .onChange(of: proxy.size.width) { _, width in textWidth = width }
             })
             .offset(x: offset)
-            .frame(width: slotWidth, alignment: overflow > 1 ? .leading : .center)
+            .frame(maxWidth: slotWidth, alignment: overflow > 1 ? .leading : alignment)
             .clipped()
     }
 }
@@ -1114,8 +1128,9 @@ struct Chip: View {
     var subtitle: EpisodeFileInfo.Detail? = nil
     /// Finished, such as a comic chapter read to the end: a small checkmark, and a dimmed title unless selected.
     var read = false
-    /// A fixed chip width (source switching): long names marquee instead of widening the chip.
-    var fixedWidth: CGFloat? = nil
+    /// A capped chip width (source switching): the chip hugs its name up to this width, and a
+    /// longer name marquees inside instead of widening the chip past it.
+    var maxWidth: CGFloat? = nil
     let action: () -> Void
     @Environment(\.stripDrag) private var drag
     var body: some View {
@@ -1125,16 +1140,16 @@ struct Chip: View {
                 if read { Image(systemName: "checkmark").font(.system(size: 14, weight: .semibold)) }
                 if let subtitle {
                     VStack(spacing: 0) { Text(title).lineLimit(1); EpisodeFileDetail(detail: subtitle) }
-                } else if let fixedWidth {
-                    // The slot is what is left of the fixed width after the row's padding and extras.
+                } else if let maxWidth {
+                    // The slot is what is left of the cap after the row's padding and extras.
                     let extras = (mark ? 27 : 0) + (read ? 19 : 0) + (dot != nil ? 17 : 0)
-                    SourceMarqueeText(text: title, slotWidth: max(40, fixedWidth - 8 - extras))
+                    SourceMarqueeText(text: title, slotWidth: max(40, maxWidth - 8 - extras))
                         .opacity(read && !selected ? 0.6 : 1)
                 } else {
                     Text(title).lineLimit(1).opacity(read && !selected ? 0.6 : 1)
                 }
                 if let dot { Image(systemName: "circle.fill").font(.system(size: 12)).foregroundStyle(dot) }
-            }.padding(.horizontal, 4).frame(width: fixedWidth).clipped().frame(maxWidth: fill ? .infinity : nil)
+            }.padding(.horizontal, 4).frame(maxWidth: maxWidth).clipped().frame(maxWidth: fill ? .infinity : nil)
         }.accessibilityAddTraits(selected ? [.isSelected] : [])
         #if os(tvOS)
         button.buttonStyle(TVChipStyle(selected: selected))

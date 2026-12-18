@@ -291,12 +291,20 @@ public enum TelegramSource {
             || $0.contains("xunlei.com") || $0.contains(Yun139Share.host) }) else { return fields }
         var order: [String] = []
         var lines: [String: [(name: String, address: String)]] = [:]
+        // A share that can't be listed leaves a placeholder named after its drive (夸克). It is not
+        // a playable episode, so it only stands when its line has no real videos at all — otherwise
+        // it would sit in the episode grid as a bogus 「夸克」 entry among the episodes.
+        var placeholders: [String: (name: String, address: String)] = [:]
         var expandedQuark = false, expandedUC = false
         func add(_ flag: String, _ episodes: [(name: String, address: String)]) {
             if lines[flag] == nil { order.append(flag); lines[flag] = [] }
             for episode in episodes where !lines[flag]!.contains(where: { $0.address == episode.address }) {
                 lines[flag]!.append(episode)
             }
+        }
+        func placeholder(_ flag: String, _ episode: (name: String, address: String)) {
+            if lines[flag] == nil { order.append(flag); lines[flag] = [] }
+            if placeholders[flag] == nil { placeholders[flag] = episode }
         }
         for (index, group) in groups.enumerated() {
             let flag = index < flags.count ? flags[index] : ""
@@ -312,24 +320,28 @@ public enum TelegramSource {
                         if share.uc { expandedUC = true } else { expandedQuark = true }
                         add(label, videos.map { (lineName(($0.name as NSString).deletingPathExtension),
                                                   QuarkShare.fileAddress(share, fid: $0.fid)) })
-                    } else { add(label, [(name.isEmpty ? label : name, address)]) }
+                    } else { placeholder(label, (name.isEmpty ? label : name, address)) }
                 case .baidu(let link):
                     if let videos = try? await BaiduFiles.shared.shareVideos(from: link), !videos.isEmpty {
                         add(label, videos.map { (lineName(($0.name as NSString).deletingPathExtension),
                                                   link.fileAddress(fsID: $0.fsID)) })
-                    } else { add(label, [(name.isEmpty ? label : name, address)]) }
+                    } else { placeholder(label, (name.isEmpty ? label : name, address)) }
                 case .yun139(let share):
                     if let videos = try? await Yun139Share.videos(of: share), !videos.isEmpty {
                         add(label, videos.map { (lineName(($0.name as NSString).deletingPathExtension),
                                                   Yun139Share.fileAddress(share, file: $0)) })
-                    } else { add(label, [(name.isEmpty ? label : name, address)]) }
+                    } else { placeholder(label, (name.isEmpty ? label : name, address)) }
                 case .xunlei:
                     if let episodes = await XunleiShare.episodes(address), !episodes.isEmpty {
                         add(label, episodes.map { (lineName(($0.name as NSString).deletingPathExtension), $0.address) })
-                    } else { add(label, [(name.isEmpty ? label : name, address)]) }
+                    } else { placeholder(label, (name.isEmpty ? label : name, address)) }
                 }
             }
         }
+        for flag in order where lines[flag]!.isEmpty {
+            if let held = placeholders[flag] { lines[flag] = [held] }
+        }
+        order.removeAll { lines[$0]!.isEmpty }
         // Drive lines keep the order the post wrote them; a leftover original line (the post's own
         // video) stays first only when it holds something that isn't a drive share.
         var out = fields
@@ -424,6 +436,9 @@ public enum TelegramSource {
     /// The proxies the viewer set (the default one when they never did), as base addresses without a trailing slash.
     public static func proxies(_ text: String? = nil) -> [String] {
         var raw = text ?? UserDefaults.standard.string(forKey: proxiesKey) ?? defaultProxy
+        // An empty saved value (a LiveContainer guest's defaults can hold one) means the default
+        // proxy, not a direct t.me read that simply fails where Telegram is unreachable.
+        if raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { raw = defaultProxy }
         if text == nil {
             // The saved setting is rewritten once when it still names the retired default.
             let moved = migrated(raw)
@@ -451,23 +466,49 @@ public enum TelegramSource {
         guard let direct = url("t.me") else { return [] }
         var found: [URL] = []
         for proxy in proxies {
-            if let prefixed = URL(string: proxy + "/" + direct.absoluteString) { found.append(prefixed) }
+            // The mirror form first for channel pages: it is the form the default proxy serves,
+            // and the prefix form can hang until its timeout on some networks (a phone in
+            // LiveContainer) while the mirror answers at once.
             if path.hasPrefix("s/"), let proxyHost = URL(string: proxy)?.host(), let mirrored = url(proxyHost) { found.append(mirrored) }
+            if let prefixed = URL(string: proxy + "/" + direct.absoluteString) { found.append(prefixed) }
         }
         return found + [direct]
     }
 
     /// The first candidate that answers with a page carrying channel posts or a video; the last error otherwise.
+    /// Candidates race: tried one by one, a hanging prefix form or a direct t.me read burned its whole
+    /// timeout before the working mirror was reached, which read as "the proxy doesn't work" in
+    /// LiveContainer while the same page opened on tvOS.
     private static func fetchPage(_ path: String, query: [URLQueryItem] = [], host: String, http: HTTPClient) async throws -> String {
-        var failure: Error = TVError.invalidURL
-        for url in candidates(path, query: query, host: host) {
-            do {
-                let html = try await fetch(url, host: host, http: http)
-                if html.contains("data-post=") || video(in: html) != nil || url.host()?.lowercased() == "t.me" { return html }
-                failure = TVError.unsupported(L10n.text("The Telegram proxy returned a page without channel posts."))
-            } catch { failure = error }
+        let urls = candidates(path, query: query, host: host)
+        guard urls.count > 1 else {
+            guard let url = urls.first else { throw TVError.invalidURL }
+            return try await fetch(url, host: host, http: http)
         }
-        throw failure
+        return try await withThrowingTaskGroup(of: Result<String, Error>.self) { group in
+            for url in urls {
+                group.addTask {
+                    do {
+                        let html = try await fetch(url, host: host, http: http)
+                        if html.contains("data-post=") || video(in: html) != nil || url.host()?.lowercased() == "t.me" {
+                            return .success(html)
+                        }
+                        return .failure(TVError.unsupported(L10n.text("The Telegram proxy returned a page without channel posts.")))
+                    } catch { return .failure(error) }
+                }
+            }
+            var failure: Error = TVError.invalidURL
+            for try await result in group {
+                switch result {
+                case .success(let html):
+                    group.cancelAll()
+                    return html
+                case .failure(let error):
+                    failure = error
+                }
+            }
+            throw failure
+        }
     }
 
     /// A t.me address read through the proxies; any other address is read as it is.

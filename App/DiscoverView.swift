@@ -2325,62 +2325,26 @@ private struct WrapLayout: SwiftUI.Layout {
 }
 
 #if os(iOS)
-/// Single-line text that scrolls inside its box when it is wider: slides left to the end, pauses a second,
-/// snaps back, pauses, and repeats. The overflow fades at the trailing edge.
+/// Single-line text that scrolls inside its box when it is wider: pauses, slides left to the end,
+/// pauses, and slides back (SourceMarqueeText).
 private struct MarqueeText: View {
     let text: String
-    @State private var textWidth: CGFloat = 0
     @State private var container: CGFloat = 0
 
-    private var overflow: CGFloat { max(0, textWidth - container) }
-
-    /// The text's offset at a moment: still while the overflow fits, sliding left at ~30 pt/s, a 1s pause at each
-    /// end, then snapping back. Computed here, not in the TimelineView's view-builder closure, which takes no if/else.
-    private func shift(at date: Date) -> CGFloat {
-        guard overflow > 1 else { return 0 }
-        let scroll = Double(overflow) / 30                    // ~30 pt/s
-        let cycle = max(scroll + 2, 0.01)                     // a 1s pause at each end
-        let t = date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: cycle)
-        if t < scroll { return -CGFloat(t * 30) }
-        if t < scroll + 1 { return -overflow }
-        return 0
-    }
-
     var body: some View {
-        TimelineView(.animation) { context in
-            Text(text)
-                .fixedSize()
-                .background(GeometryReader { geo in Color.clear.preference(key: MarqueeWidthKey.self, value: geo.size.width) })
-                .offset(x: shift(at: context.date))
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(GeometryReader { geo in Color.clear.preference(key: MarqueeContainerKey.self, value: geo.size.width) })
-        .onPreferenceChange(MarqueeWidthKey.self) { textWidth = $0 }
-        .onPreferenceChange(MarqueeContainerKey.self) { container = $0 }
-        .mask(MarqueeFade(active: overflow > 1))
-    }
-}
-
-private struct MarqueeWidthKey: PreferenceKey {
-    static let defaultValue: CGFloat = 0
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = nextValue() }
-}
-
-private struct MarqueeContainerKey: PreferenceKey {
-    static let defaultValue: CGFloat = 0
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = nextValue() }
-}
-
-/// The trailing-edge fade used as the marquee mask while the text overflows.
-private struct MarqueeFade: View {
-    let active: Bool
-    var body: some View {
-        if active {
-            HStack(spacing: 0) {
-                Color.black
-                LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing).frame(width: 16)
+        // The slot is measured from the card's column, never from the text: a long channel name
+        // (@cloudriveresources) marquees inside its own column instead of overlapping the next.
+        Color.clear.frame(height: 20).frame(maxWidth: .infinity)
+            .background(GeometryReader { geo in
+                Color.clear.onAppear { container = geo.size.width }
+                    .onChange(of: geo.size.width) { _, width in container = width }
+            })
+            .overlay(alignment: .leading) {
+                if container > 0 {
+                    SourceMarqueeText(text: text, slotWidth: container, alignment: .leading)
+                }
             }
-        } else { Color.black }
+            .clipped()
     }
 }
 #endif
@@ -2464,6 +2428,7 @@ private struct ContentSourceMenu: View {
             }
             .padding(.horizontal, 12).padding(.vertical, 11)
             .frame(maxWidth: .infinity, alignment: .leading)
+            .clipped()
             .background(selected ? Color.blue : Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
             .overlay(alignment: .topTrailing) {
                 if selected {
