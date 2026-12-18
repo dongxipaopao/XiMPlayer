@@ -2608,3 +2608,4 @@
 "%@ didn't start saving this video." = "%@ didn't start saving this video.";
 "%@ couldn't save this video to your drive (is there space left?)." = "%@ couldn't save this video to your drive (is there space left?).";
 "%@ took too long to save this video." = "%@ took too long to save this video.";
+"Step 2 of UC sign-in: approve it in the UC Browser app, signed in to the same UC account — open it here, save the code to Photos and scan it there, or scan with UC Browser on another phone. With the TV token, UC shares play the original without a membership." = "Step 2 of UC sign-in: approve it in the UC Browser app, signed in to the same UC account — open it here, save the code to Photos and scan it there, or scan with UC Browser on another phone. With the TV token, UC shares play the original without a membership.";

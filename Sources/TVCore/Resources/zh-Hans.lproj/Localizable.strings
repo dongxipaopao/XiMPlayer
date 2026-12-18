@@ -2660,3 +2660,4 @@
 "%@ didn't start saving this video." = "%@ 没开始转存这个视频。";
 "%@ couldn't save this video to your drive (is there space left?)." = "%@ 没能把视频转存到你的网盘（空间还够吗？）。";
 "%@ took too long to save this video." = "%@ 转存这个视频超时。";
+"Step 2 of UC sign-in: approve it in the UC Browser app, signed in to the same UC account — open it here, save the code to Photos and scan it there, or scan with UC Browser on another phone. With the TV token, UC shares play the original without a membership." = "UC 登录第2步：在已登录同一 UC 账号的 UC 浏览器 App 里确认授权——可直接跳转打开，或把二维码存到相册后在 UC 浏览器里扫，或用另一台手机的 UC 浏览器扫。拿到 TV token 后，UC 分享不用会员也能播原画。";

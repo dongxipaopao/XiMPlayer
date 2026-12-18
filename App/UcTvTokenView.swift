@@ -57,13 +57,19 @@ struct UcTvTokenView: View {
                 #if !os(iOS)
                 Text(L10n.text("UC TV Token")).font(.title2.weight(.bold))
                 #endif
-                Text(L10n.text("Step 2 of UC sign-in: scan this code with the UC Browser app, signed in to the same UC account, and approve it. With the TV token, UC shares play the original without a membership."))
+                Text(instructions)
                     .font(.body).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             status
             VStack(alignment: .leading, spacing: 14) {
                 #if os(iOS)
-                if session != nil, !expired, error == nil {
+                if let session, !expired, error == nil {
+                    // This phone can't scan its own screen: UC Browser opens the authorize page
+                    // here and approval lands back in the poll below. No UC Browser, the button
+                    // says so and the code can still be saved or scanned by another phone.
+                    if let target = OpenDriveAppButton.target(drive: "ucToken", page: session.link), target.opensPage {
+                        OpenDriveAppButton(target: target)
+                    }
                     Button { Task { await saveCode() } } label: {
                         Label(L10n.text(saved ? "Saved to Photos" : "Save Code to Photos"),
                               systemImage: saved ? "checkmark" : "square.and.arrow.down")
@@ -89,6 +95,14 @@ struct UcTvTokenView: View {
             }
         }
         .frame(maxWidth: 620, alignment: .leading)
+    }
+
+    private var instructions: String {
+        #if os(iOS)
+        L10n.text("Step 2 of UC sign-in: approve it in the UC Browser app, signed in to the same UC account — open it here, save the code to Photos and scan it there, or scan with UC Browser on another phone. With the TV token, UC shares play the original without a membership.")
+        #else
+        L10n.text("Step 2 of UC sign-in: scan this code with the UC Browser app, signed in to the same UC account, and approve it. With the TV token, UC shares play the original without a membership.")
+        #endif
     }
 
     @ViewBuilder private var code: some View {

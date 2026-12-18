@@ -1,3 +1,4 @@
+import CoreImage
 import CryptoKit
 import Foundation
 
@@ -50,6 +51,9 @@ public enum UcTvToken {
     /// One scan-to-approve session: the code image to show, and what polling asks with.
     public struct Session: Sendable {
         public let image: Data
+        /// What the code says, when it can be read: the authorize page UC Browser opens on
+        /// this phone, so iPhone needn't scan its own screen.
+        public let link: String?
         let reqID: String
         let queryToken: String
         let deviceID: String
@@ -70,7 +74,14 @@ public enum UcTvToken {
             throw TVError.unsupported(L10n.text("UC didn't return a TV token code (%@). Try again.",
                                                 answer["error_info"] as? String ?? "status \(answer["status"] ?? "-")"))
         }
-        return Session(image: image, reqID: reqID, queryToken: queryToken, deviceID: device)
+        return Session(image: image, link: decode(image), reqID: reqID, queryToken: queryToken, deviceID: device)
+    }
+
+    private static func decode(_ png: Data) -> String? {
+        guard let image = CIImage(data: png),
+              let detector = CIDetector(ofType: CIDetectorTypeQRCode, context: nil,
+                                        options: [CIDetectorAccuracy: CIDetectorAccuracyHigh]) else { return nil }
+        return detector.features(in: image).compactMap { ($0 as? CIQRCodeFeature)?.messageString }.first
     }
 
     /// Asks whether UC Browser approved the code; on approval exchanges it and saves the token.
