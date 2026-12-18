@@ -162,7 +162,10 @@ public enum TelegramSource {
         let searching = !(query?.isEmpty ?? true)
         // Telegram searches the channel's whole history with `?q=`; every page keeps it, so `pg` walks the matches.
         let fetched = try await posts(channel: channel, page: page, query: searching ? query : nil, host: mirror, http: http)
-        let shown = hidesPromo ? fetched.filter { !isPromo($0) } : fetched
+        var shown = hidesPromo ? fetched.filter { !isPromo($0) } : fetched
+        // A channel whose every post trips the promo filter still browses: show them all
+        // rather than an empty channel (some resource channels append ads to every post).
+        if shown.isEmpty, !fetched.isEmpty { shown = fetched }
         let pageCount = Double(fetched.isEmpty ? page : 1000)
         if searching { return ["list": .array(shown.map { .object(videoFields($0)) }), "pagecount": .number(pageCount)] }
         if page == 1, fetched.isEmpty {
@@ -418,8 +421,16 @@ public enum TelegramSource {
             var items: [URLQueryItem] = []
             if let query, !query.isEmpty { items.append(URLQueryItem(name: "q", value: query)) }
             if let before { items.append(URLQueryItem(name: "before", value: String(before))) }
-            let html = try await fetchPage("s/\(channel)", query: items, host: host, http: http)
+            var html = try await fetchPage("s/\(channel)", query: items, host: host, http: http)
             shown = Array(posts(in: html, channel: channel).reversed())
+            if shown.isEmpty, query == nil, before == nil {
+                // Some channels answer the plain preview with a join page but serve posts
+                // to the search form of the same page; try that before giving up.
+                if let retry = try? await fetchPage("s/\(channel)", query: [URLQueryItem(name: "q", value: "")], host: host, http: http) {
+                    html = retry
+                    shown = Array(posts(in: html, channel: channel).reversed())
+                }
+            }
             guard let oldest = shown.last?.id else { return [] }
             before = oldest
         }
