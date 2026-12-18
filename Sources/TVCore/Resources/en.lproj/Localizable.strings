@@ -2581,3 +2581,9 @@
 "Link dead" = "Dead";
 "Checking link" = "Checking";
 "Link unknown" = "Unknown";
+"Browse Files" = "Browse Files";
+"Couldn't Delete" = "Couldn't Delete";
+"This folder and everything in it will be deleted from %@." = "This folder and everything in it will be deleted from %@.";
+"This file will be deleted from %@." = "This file will be deleted from %@.";
+"Deleting from %@ isn't supported here yet." = "Deleting from %@ isn't supported here yet.";
+"Refresh this folder, then delete again." = "Refresh this folder, then delete again.";

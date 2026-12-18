@@ -30,6 +30,17 @@
             "en": "Settings now shows the real revision (1.8.34 R3) and update checks recognise R revisions of the same version.",
             "zh-Hans": "设置页正确显示 R 号（1.8.34 R3），更新检查也能识别同版本的新 R 号。"
           }
+        },
+        {
+          "symbol": "folder.badge.gearshape",
+          "title": {
+            "en": "Browse and delete drive files",
+            "zh-Hans": "网盘文件浏览与删除"
+          },
+          "detail": {
+            "en": "Signed-in drives (Xunlei, Quark, UC, Baidu, Aliyun, 115, 123pan) can be browsed from Cloud Drive Accounts or Cloud Files; long-press a file or folder to delete it after confirming.",
+            "zh-Hans": "已登录的网盘（迅雷、夸克、UC网盘、百度网盘、阿里云盘、115、123云盘）可在「网盘账号」或「云盘文件」里直接浏览文件夹和文件，长按（电视长按确定键）可删除，删除前确认；迅雷删除同时清出回收站腾空间。"
+          }
         }
       ]
     }

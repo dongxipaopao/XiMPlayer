@@ -24,11 +24,18 @@ struct CloudDriveView: View {
                     SettingsRow(symbol: provider.symbol, tint: provider.tint, title: provider.name,
                                 subtitle: L10n.text(signedIn ? "Signed In" : "Not Signed In")) {
                         if signedIn {
-                            Button(L10n.text("Sign Out")) {
-                                provider.clear(&accounts)
-                                EmbeddedJarHost.forgetPluginSignIns(provider.pluginFiles)
-                                save()
-                            }.settingsButton()
+                            HStack(spacing: 10) {
+                                if let drive = provider.filesDrive {
+                                    RouteLink { CloudFolderView(drive: drive, folder: drive.root, name: drive.name) } label: {
+                                        Text(L10n.text("Browse Files"))
+                                    }.settingsButton()
+                                }
+                                Button(L10n.text("Sign Out")) {
+                                    provider.clear(&accounts)
+                                    EmbeddedJarHost.forgetPluginSignIns(provider.pluginFiles)
+                                    save()
+                                }.settingsButton()
+                            }
                         } else {
                             Button(L10n.text("Sign In")) {
                                 if provider == .xunlei { texting = true } else if provider.signsInOnWeb { login = provider } else { scan = provider }
@@ -353,19 +360,26 @@ struct CloudDriveView: View {
                                     : L10n.text(signedIn ? "Signed In" : "Not Signed In")) {
                         if signedIn {
                             #if os(tvOS)
-                            if provider == .quark {
-                                // Stacked, so every button on the page shares the one right-aligned column the remote
-                                // walks straight down; beside Sign Out, Clear Transfers had nothing under it to land on.
-                                VStack(alignment: .trailing, spacing: 10) {
-                                    Button(L10n.text("Sign Out")) { signOut(provider) }.settingsButton()
-                                    // T549: Quark's saved copies (the "XiMPlayer转存" folder) can be emptied right here, old ones from before the 24 hour cleanup included.
-                                    Button(L10n.text("Clear Transfers")) { confirmsClear = true }.settingsButton().disabled(clearing)
+                            VStack(alignment: .trailing, spacing: 10) {
+                                if let drive = provider.filesDrive {
+                                    RouteLink { CloudFolderView(drive: drive, folder: drive.root, name: drive.name) } label: {
+                                        Text(L10n.text("Browse Files"))
+                                    }.settingsButton()
                                 }
-                            } else {
-                                Button(L10n.text("Sign Out")) { signOut(provider) }.settingsButton()
+                                if provider == .quark {
+                                    Button(L10n.text("Sign Out")) { signOut(provider) }.settingsButton()
+                                    Button(L10n.text("Clear Transfers")) { confirmsClear = true }.settingsButton().disabled(clearing)
+                                } else {
+                                    Button(L10n.text("Sign Out")) { signOut(provider) }.settingsButton()
+                                }
                             }
                             #else
                             HStack(spacing: 10) {
+                                if let drive = provider.filesDrive {
+                                    RouteLink { CloudFolderView(drive: drive, folder: drive.root, name: drive.name) } label: {
+                                        Text(L10n.text("Browse Files"))
+                                    }.settingsButton()
+                                }
                                 // T549: Quark's saved copies (the "XiMPlayer转存" folder) can be emptied right here, old ones from before the 24 hour cleanup included.
                                 if provider == .quark {
                                     Button(L10n.text("Clear Transfers")) { confirmsClear = true }.settingsButton().disabled(clearing)
@@ -506,6 +520,20 @@ enum CloudProvider: String, Identifiable, CaseIterable {
     var signsInOnWeb: Bool { self == .quark || self == .uc }
     var domain: String { self == .quark ? "quark.cn" : "uc.cn" }
     var qrDrive: CloudDriveQRLogin.Drive { CloudDriveQRLogin.Drive(rawValue: rawValue)! }
+    /// The drive as Cloud Files browses it, for the account row's Browse Files button.
+    var filesDrive: CloudFilesDrive? {
+        switch self {
+        case .quark: .quark
+        case .uc: .uc
+        case .pan115: .pan115
+        case .tianyi: .tianyi
+        case .pan123: .pan123
+        case .guangya: .guangya
+        case .baidu: .baidu
+        case .aliyun: .aliyun
+        case .xunlei: .xunlei
+        }
+    }
     var webSignIn: WebSignIn { WebSignIn(rawValue: rawValue)! }
     var url: URL { URL(string: self == .quark ? "https://pan.quark.cn/" : "https://drive.uc.cn/")! }
     /// Where FTY plugins keep their own copy of the sign-in.

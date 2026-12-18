@@ -2619,3 +2619,9 @@
 "Search for “%@”" = "搜索「%@」";
 "UC Drive" = "UC网盘";
 "This share needs a UC Drive membership to play. Sign in to UC Drive under Cloud Drive Accounts and try again, or play another source." = "这个分享需要 UC 网盘会员才能播放。请在「网盘账号」里登录 UC 网盘后重试，或换其他源。";
+"Browse Files" = "浏览文件";
+"Couldn't Delete" = "删除失败";
+"This folder and everything in it will be deleted from %@." = "此文件夹及其全部内容将从%@中删除。";
+"This file will be deleted from %@." = "此文件将从%@中删除。";
+"Deleting from %@ isn't supported here yet." = "暂不支持在这里删除%@的文件。";
+"Refresh this folder, then delete again." = "请刷新此文件夹后再删除。";

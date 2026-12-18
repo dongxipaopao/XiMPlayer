@@ -73,6 +73,13 @@ actor Pan123Files {
         }
     }
 
+    /// Deletes a file or folder (to 123pan's recycle bin).
+    func delete(_ file: CloudFile) async throws {
+        let id = file.isFolder ? Int64(file.id) : FileKey(file.id)?.id
+        guard let id else { throw TVError.invalidURL }
+        _ = try await call("/file/trash", body: ["driveId": 0, "fileIdList": [id], "operation": true])
+    }
+
     func stream(_ id: String, name: String) async throws -> URL {
         guard CloudFile.playsOriginal(name) else { throw CloudFilesError.unsupportedFormat((name as NSString).pathExtension) }
         let source = try await link(id, name: name)

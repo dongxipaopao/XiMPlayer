@@ -114,6 +114,44 @@ public enum XunleiShare {
         return CloudStreams.register(source, parallel: DriveThreads.xunlei.count) { nil }
     }
 
+    /// The signed-in account with a fresh access token, or the sign-in prompt.
+    private static func authorizedAccount() async throws -> XunleiAccount {
+        guard var account = signedInAccount(), let refresh = account.refreshToken, !refresh.isEmpty else {
+            throw CloudFilesError.signInRequired(L10n.text("Xunlei"))
+        }
+        if (account.expireTime ?? 0) < Date().timeIntervalSince1970 * 1000 {
+            account = try await Client(account: account).refresh(account)
+            save(account)
+        }
+        return account
+    }
+
+    /// A folder of the signed-in drive ("" is its top), for Cloud Files browsing and clearing space.
+    static func list(_ folder: String) async throws -> [CloudFile] {
+        let account = try await authorizedAccount()
+        return try await Client(account: account).ownFiles(parentID: folder, account: account)
+    }
+
+    /// Deletes a file or folder from the signed-in drive: to the recycle bin, then out of it,
+    /// so the space actually comes back for the next save.
+    static func delete(_ id: String) async throws {
+        let account = try await authorizedAccount()
+        try await Client(account: account).delete(id, account: account)
+    }
+
+    /// Plays a file of the signed-in drive by its original link.
+    static func stream(_ id: String, name: String) async throws -> URL {
+        guard CloudFile.playsOriginal(name) else { throw CloudFilesError.unsupportedFormat((name as NSString).pathExtension) }
+        let source = try await source(id, name: name)
+        return CloudStreams.register(source, parallel: DriveThreads.xunlei.count) { nil }
+    }
+
+    static func source(_ id: String, name: String) async throws -> CloudStreams.Source {
+        let account = try await authorizedAccount()
+        let link = try await Client(account: account).fileLink(id, account: account)
+        return CloudStreams.Source(url: link.url, headers: ["User-Agent": agent], length: link.size, name: name)
+    }
+
     private static func signedInAccount() -> XunleiAccount? {
         ((try? CloudDriveAccounts.load()) ?? CloudDriveAccounts()).xunlei
     }
@@ -180,6 +218,36 @@ public enum XunleiShare {
                 throw TVError.unsupported(L10n.text("Xunlei didn't return a link for this file. Try again."))
             }
             return (url, (answer["size"] as? NSNumber)?.intValue ?? 0, answer["name"] as? String ?? "video.mp4")
+        }
+
+        func ownFiles(parentID: String, account: XunleiAccount) async throws -> [CloudFile] {
+            var files: [CloudFile] = []
+            var pageToken = ""
+            for _ in 0..<50 {
+                var query = [("parent_id", parentID), ("limit", "100"), ("thumbnail_size", "SIZE_SMALL"),
+                             ("with_audit", "true"), ("space", ""),
+                             ("filters", "{\"phase\":{\"eq\":\"PHASE_TYPE_COMPLETE\"},\"trashed\":{\"eq\":false}}")]
+                if !pageToken.isEmpty { query.append(("page_token", pageToken)) }
+                let answer = try await drive("/drive/v1/files", query: query, account: account)
+                let items = answer["files"] as? [[String: Any]] ?? []
+                files += items.compactMap { item in
+                    guard let id = item["id"] as? String, let name = item["name"] as? String, !name.isEmpty else { return nil }
+                    let folder = (item["kind"] as? String) == "drive#folder"
+                    let size = (item["size"] as? NSNumber)?.int64Value ?? Int64(item["size"] as? String ?? "") ?? 0
+                    let modified = (item["modified_time"] as? String).flatMap { ISO8601DateFormatter().date(from: $0) }
+                    return CloudFile(id: id, name: name, isFolder: folder, size: folder ? 0 : size, modified: modified)
+                }
+                pageToken = answer["next_page_token"] as? String ?? ""
+                if items.isEmpty || pageToken.isEmpty { break }
+            }
+            return files
+        }
+
+        func delete(_ id: String, account: XunleiAccount) async throws {
+            _ = try await drive("/drive/v1/files/trash", method: "POST", body: ["ids": [id]], account: account)
+            // Out of the recycle bin too, or a full drive stays full. If this half is refused the
+            // file is still out of its folder, so don't fail the delete over it.
+            _ = try? await drive("/drive/v1/files", method: "DELETE", body: ["ids": [id], "space": ""], account: account)
         }
 
         func refresh(_ account: XunleiAccount) async throws -> XunleiAccount {

@@ -2563,3 +2563,9 @@
 "Starting…" = "正在啟動…";
 "Try Next Source" = "換下一個源";
 "UC Drive" = "UC網盤";
+"Browse Files" = "瀏覽檔案";
+"Couldn't Delete" = "刪除失敗";
+"This folder and everything in it will be deleted from %@." = "此資料夾及其全部內容將從%@中刪除。";
+"This file will be deleted from %@." = "此檔案將從%@中刪除。";
+"Deleting from %@ isn't supported here yet." = "暫不支援在這裡刪除%@的檔案。";
+"Refresh this folder, then delete again." = "請重新整理此資料夾後再刪除。";

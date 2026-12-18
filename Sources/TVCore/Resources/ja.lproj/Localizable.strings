@@ -2669,3 +2669,9 @@
 "Link dead" = "Dead";
 "Checking link" = "Checking";
 "Link unknown" = "Unknown";
+"Browse Files" = "ファイルを見る";
+"Couldn't Delete" = "削除できませんでした";
+"This folder and everything in it will be deleted from %@." = "このフォルダと中身すべてが%@から削除されます。";
+"This file will be deleted from %@." = "このファイルが%@から削除されます。";
+"Deleting from %@ isn't supported here yet." = "%@からの削除はまだ対応していません。";
+"Refresh this folder, then delete again." = "このフォルダを更新してからもう一度削除してください。";

@@ -53,6 +53,11 @@ actor QuarkFiles {
         return files
     }
 
+    /// Deletes a file or folder (to the drive's recycle bin).
+    func delete(_ id: String) async throws {
+        _ = try await call("/file/delete?\(query)", body: ["action_type": 2, "filelist": [id], "exclude_fids": [String]()])
+    }
+
     /// Files and folders anywhere in the drive whose names hold `keywords`, newest first.
     func search(_ keywords: String, page: Int, size: Int) async throws -> (files: [CloudFile], total: Int) {
         let words = keywords.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed.subtracting(CharacterSet(charactersIn: "&=+?#"))) ?? keywords

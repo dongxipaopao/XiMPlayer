@@ -116,6 +116,8 @@ struct CloudFolderView: View {
     @State private var posters: Bool?
     @State private var asksPassword = false
     @State private var password = ""
+    @State private var deleting: CloudFile?
+    @State private var deleteError: String?
 
     var body: some View {
         Group {
@@ -171,6 +173,39 @@ struct CloudFolderView: View {
             Button(L10n.text("Cancel"), role: .cancel) {}
             Button(L10n.text("Open")) { Task { await load(password: password) } }
         } message: { Text(L10n.text("Enter the password for %@.", name)) }
+        .confirmationDialog(L10n.text("Delete “%@”?", deleting?.name ?? ""),
+                            isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }), titleVisibility: .visible) {
+            Button(L10n.text("Delete"), role: .destructive) {
+                if let deleting { remove(deleting) }
+                deleting = nil
+            }
+            Button(L10n.text("Cancel"), role: .cancel) { deleting = nil }
+        } message: {
+            Text(deleting?.isFolder == true
+                 ? L10n.text("This folder and everything in it will be deleted from %@.", drive.name)
+                 : L10n.text("This file will be deleted from %@.", drive.name))
+        }
+        .alert(L10n.text("Couldn't Delete"), isPresented: Binding(get: { deleteError != nil }, set: { if !$0 { deleteError = nil } })) {
+            Button(L10n.text("OK")) { deleteError = nil }
+        } message: { Text(deleteError ?? "") }
+    }
+
+    /// Long-press delete, where the drive's API can remove files.
+    @ViewBuilder private func deleteMenu(_ file: CloudFile) -> some View {
+        if drive.canDelete {
+            Button(L10n.text("Delete"), systemImage: "trash", role: .destructive) { deleting = file }
+        }
+    }
+
+    private func remove(_ file: CloudFile) {
+        Task {
+            do {
+                try await CloudFiles.delete(drive, file, parent: folder)
+                files?.removeAll { $0.id == file.id }
+            } catch {
+                deleteError = error.localizedDescription
+            }
+        }
     }
 
     // MARK: Posters (#880, #1465)
@@ -212,6 +247,7 @@ struct CloudFolderView: View {
                         CloudPosterLink(file: file, client: client, parent: name, play: file.isFolder ? nil : { play(file, in: files) }) {
                             CloudFolderView(drive: drive, folder: file.id, name: file.name, inheritsPosters: true)
                         }
+                        .contextMenu { deleteMenu(file) }
                     }
                 }
             }
@@ -227,6 +263,7 @@ struct CloudFolderView: View {
         let label = FileRowLabel(symbol: file.symbol, tint: file.tint, title: file.name, subtitle: subtitle(file), chevron: file.isFolder, artwork: file.artwork)
         if file.isFolder {
             FolderLink(drive: drive, folder: file.id, name: file.name) { label }
+                .contextMenu { deleteMenu(file) }
         } else if drive.plays(file) {
             let item = FavoriteItem.cloud(FavoriteCloudFile(driveKey: drive.key, folderID: folder, folderName: name, fileID: file.id, fileName: file.name, size: file.size))
             Button { play(file, in: files) } label: {
@@ -238,14 +275,19 @@ struct CloudFolderView: View {
                 }
             }
             .glassRow()
-            .contextMenu { FavoriteMenuButton(item: item, name: file.name) }
+            .contextMenu {
+                FavoriteMenuButton(item: item, name: file.name)
+                deleteMenu(file)
+            }
             .accessibilityIdentifier("files.play." + file.name)
         } else {
             // Focusable on Apple TV all the same, or the remote couldn't scroll past these rows.
             #if os(tvOS)
             Button {} label: { label.opacity(0.55) }.glassRow()
+                .contextMenu { deleteMenu(file) }
             #else
             label.opacity(0.55)
+                .contextMenu { deleteMenu(file) }
             #endif
         }
     }
@@ -537,6 +579,8 @@ extension CloudFilesDrive {
         case .tianyi: CloudProvider.tianyi.symbol
         case .pan123: CloudProvider.pan123.symbol
         case .guangya: CloudProvider.guangya.symbol
+        case .xunlei: CloudProvider.xunlei.symbol
+        case .aliyun: CloudProvider.aliyun.symbol
         case .alist(let server): server.isEmby || server.isFnOS ? "play.tv" : server.isWebDAV ? "externaldrive.connected.to.line.below" : "server.rack"
         }
     }
@@ -549,6 +593,8 @@ extension CloudFilesDrive {
         case .tianyi: CloudProvider.tianyi.tint
         case .pan123: CloudProvider.pan123.tint
         case .guangya: CloudProvider.guangya.tint
+        case .xunlei: CloudProvider.xunlei.tint
+        case .aliyun: CloudProvider.aliyun.tint
         case .alist: .teal
         }
     }

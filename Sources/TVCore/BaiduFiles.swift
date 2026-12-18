@@ -65,6 +65,33 @@ actor BaiduFiles {
         return files
     }
 
+    /// Deletes the file or folder at `path` (to Baidu's recycle bin).
+    func delete(_ path: String) async throws {
+        let tokenAnswer = try await json("/gettemplatevariable", [("fields", "[\"bdstoken\"]")])
+        let token = ((tokenAnswer["result"] as? [String: Any])?["bdstoken"] as? String) ?? ""
+        let list = String(decoding: try JSONSerialization.data(withJSONObject: [path], options: [.withoutEscapingSlashes]), as: UTF8.self)
+        var components = URLComponents(string: "https://pan.baidu.com/api/filemanager")!
+        components.queryItems = [("opera", "delete"), ("async", "2"), ("onnest", "fail"), ("channel", "chunlei"),
+                                 ("web", "1"), ("app_id", Self.appID), ("bdstoken", token)].map { URLQueryItem(name: $0.0, value: $0.1) }
+        let saved = account().trimmingCharacters(in: .whitespacesAndNewlines)
+        guard saved.contains("BDUSS") else { throw CloudFilesError.signInRequired(name) }
+        if saved != signedIn { signedIn = saved; jar = CookieJar(saved) }
+        var request = URLRequest(url: components.url!)
+        request.httpMethod = "POST"
+        for (field, value) in headers { request.setValue(value, forHTTPHeaderField: field) }
+        request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
+        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._~"))
+        request.httpBody = Data(("filelist=" + (list.addingPercentEncoding(withAllowedCharacters: allowed) ?? list)).utf8)
+        let (data, response) = try await session.data(for: request)
+        if let http = response as? HTTPURLResponse { jar.update(http) }
+        let answer = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
+        let code = Self.number(answer["errno"]) ?? -1
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        if code == 0, (200..<300).contains(status) { return }
+        if Self.signedOut(code) { throw CloudFilesError.signInRequired(name) }
+        throw Self.failure(code, message: answer["errmsg"] as? String ?? answer["show_msg"] as? String, drive: name, status: status)
+    }
+
     /// Files and folders anywhere in the drive whose names hold `keywords`. Baidu says only whether more follow.
     func search(_ keywords: String, page: Int, size: Int) async throws -> (files: [CloudFile], total: Int) {
         let answer = try await json("/search", [("key", keywords), ("dir", "/"), ("recursion", "1"), ("page", "\(page)"), ("num", "\(size)")])

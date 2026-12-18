@@ -54,9 +54,10 @@ actor Pan115Files {
         guard let name = item["n"] as? String, !name.isEmpty else { return nil }
         // `te` is when it last changed; a file's `t` is the same as "2024-05-01 20:15" in China's time.
         let modified = (number(item["te"]) ?? number(item["t"])).map { Date(timeIntervalSince1970: TimeInterval($0)) }
-        if text(item["fid"]) != nil {
+        if let fid = text(item["fid"]) {
             guard let pickCode = text(item["pc"]) else { return nil }
-            return CloudFile(id: pickCode, name: name, isFolder: false, size: number(item["s"]) ?? 0, modified: modified)
+            // The id keeps both: the pick code downloads, the fid deletes. Older history holds the pick code alone.
+            return CloudFile(id: fid + "~" + pickCode, name: name, isFolder: false, size: number(item["s"]) ?? 0, modified: modified)
         }
         guard let folder = text(item["cid"]) else { return nil }
         return CloudFile(id: folder, name: name, isFolder: true, modified: modified)
@@ -68,8 +69,18 @@ actor Pan115Files {
         return CloudStreams.register(source) { [self] in try? await link(pickCode, name: name) }
     }
 
+    /// Deletes a file or folder (to 115's recycle bin), naming the folder it was listed in.
+    func delete(_ file: CloudFile, parent: String) async throws {
+        let fid = file.isFolder ? file.id : String(file.id.split(separator: "~").first ?? "")
+        guard !fid.isEmpty, fid != file.id || file.isFolder else {
+            throw TVError.unsupported(L10n.text("Refresh this folder, then delete again."))
+        }
+        _ = try await call(URL(string: "https://webapi.115.com/rb/delete")!, form: ["pid": parent, "fid[0]": fid])
+    }
+
     /// The file's download link, through the app API the 115 browser uses; its request and answer are m115-encoded.
-    func link(_ pickCode: String, name: String) async throws -> CloudStreams.Source {
+    func link(_ id: String, name: String) async throws -> CloudStreams.Source {
+        let pickCode = id.split(separator: "~").last.map(String.init) ?? id
         let key = M115.key()
         let request = try JSONSerialization.data(withJSONObject: ["pickcode": pickCode])
         let answer = try await call(URL(string: "https://proapi.115.com/app/chrome/downurl?t=\(Int(Date().timeIntervalSince1970))")!,
