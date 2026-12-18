@@ -13,7 +13,7 @@ actor QuarkFiles {
     static let ucGuest = QuarkFiles(.uc, guest: true)
     static let userAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36"
 
-    let service: Service
+    nonisolated let service: Service
     nonisolated let guest: Bool
     private let session: URLSession
     private let account: @Sendable () -> String
