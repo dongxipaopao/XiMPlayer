@@ -63,6 +63,17 @@
             "en": "Saving a Xunlei share is an async task; the app now waits for it and reads the saved file id from the task result, instead of misreporting a full drive. Real refusal reasons from Xunlei are shown as-is.",
             "zh-Hans": "迅雷转存是异步任务，现在会等任务完成并取转存后的文件，不再误报「空间不足」；迅雷返回的真实失败原因直接显示。"
           }
+        },
+        {
+          "symbol": "rectangle.bottomthird.inset.filled",
+          "title": {
+            "en": "Bottom tab bar no longer sticks hidden",
+            "zh-Hans": "底部导航栏不再卡死隐藏"
+          },
+          "detail": {
+            "en": "After a page that hid it (the watch page), iOS 26's scroll-minimized tab bar could stay gone with no scroll bringing it back. Switching sections or reopening the app now restores it, and those pages hand visibility back on the way out.",
+            "zh-Hans": "从隐藏导航栏的页面（播放页）返回后，iOS 26 滚动收缩的底部导航栏可能卡死不显示、上下拉都出不来。现在切页或重新打开 App 会恢复，相关页面离开时也会把显示权交回。"
+          }
         }
       ]
     },

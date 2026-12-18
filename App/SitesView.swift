@@ -2800,6 +2800,10 @@ struct VideoDetailView: View {
     #if os(iOS)
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     @State private var fullScreen = false
+    /// The watch page hides the tab bar through state it restores on disappear: a plain
+    /// `.toolbar(.hidden, for: .tabBar)` can leave iOS 26's minimized bar stuck hidden
+    /// after the pop, with no scroll able to bring it back.
+    @State private var watchTabBarHidden = false
     /// Full Screen came from turning the phone sideways, so turning it upright again returns to the page.
     @State private var turnedFullScreen = false
     /// The page's player shows its picture (or an error); until then the page's cover stays over it.
@@ -3969,8 +3973,9 @@ struct VideoDetailView: View {
         // in Full Screen the player shows them with its controls (#901).
         .toolbar(.hidden, for: .navigationBar)
         .background { EdgeSwipeBack(enabled: !fullScreen, pictureHeight: playerHeight, goBack: { dismiss() }) }
-        .toolbar(.hidden, for: .tabBar)
+        .toolbar(watchTabBarHidden ? .hidden : .automatic, for: .tabBar)
         .onAppear {
+            watchTabBarHidden = true
             store.watchPageScopes.formUnion(watchScopes)
             PlayerOrientation.holdPortrait(true)
             UIDevice.current.beginGeneratingDeviceOrientationNotifications()
@@ -3982,6 +3987,7 @@ struct VideoDetailView: View {
             phoneTurned()
         }
         .onDisappear {
+            watchTabBarHidden = false
             UIDevice.current.endGeneratingDeviceOrientationNotifications()
             // Leaving the page ends its playback, as the full-screen player's Back does.
             if watchChannel != nil { store.playing = nil }

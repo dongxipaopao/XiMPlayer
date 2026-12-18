@@ -207,6 +207,19 @@ struct RootView: View {
     /// it, and why: `PhoneTabs.inUse`.
     @AppStorage(PhoneTabs.labelsKey) private var showsTabLabels = true
     @AppStorage(PhoneTabs.collapsesKey) private var collapsesTabBar = true
+    @Environment(\.scenePhase) private var scenePhase
+    /// While true the tab bar is pinned expanded: switching sections (or coming back to
+    /// the app) resets iOS 26's scroll-minimized bar, which can otherwise stick hidden
+    /// after a page that hid it (the watch page) — scrolling then never brings it back.
+    @State private var tabBarResetting = false
+    private func resetTabBar() {
+        guard collapsesTabBar, !tabBarResetting else { return }
+        tabBarResetting = true
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(800))
+            tabBarResetting = false
+        }
+    }
     private var phoneTabs: Bool { PhoneTabs.inUse(horizontal: tabSizes.horizontal) }
     /// Sections a phone reaches through More, as arranged in the tab bar editor.
     private var inMore: [AppSection] { _ = sectionHidden; return PhoneTabs(stored: storedTabs).arranged(slots: barSlots, hiding: store.hiddenSections).more }
@@ -249,7 +262,9 @@ struct RootView: View {
             }
             #endif
             #if os(iOS)
-            .minimizesTabBarOnScroll(collapsesTabBar)
+            .minimizesTabBarOnScroll(collapsesTabBar && !tabBarResetting)
+            .onChange(of: store.section) { _, _ in resetTabBar() }
+            .onChange(of: scenePhase) { _, phase in if phase == .active { resetTabBar() } }
             .onChange(of: TabSizeClasses(horizontal: sizeClass, vertical: verticalSizeClass), initial: true) { _, now in
                 followsSizeClasses(now)
             }

@@ -301,6 +301,9 @@ private struct TabBarEditor: View {
     @Environment(\.dismiss) private var dismiss
     @State private var rows: [Row]
     @State private var done = false
+    /// Hidden through state restored on disappear, so the bar can't stick hidden after
+    /// the editor closes (same iOS 26 minimized-bar trap as the watch page).
+    @State private var tabBarHidden = false
     private let slots: Int
     private let sidebar: Bool
     private let standard: PhoneTabs
@@ -398,7 +401,9 @@ private struct TabBarEditor: View {
         .onDisappear { if done { save(tabs) } }
         // The real tab bar covered Reset in the bottom toolbar, and a tap on it left the page mid-edit. The preview
         // above stands in for it; the iPad's sidebar has no tab bar to hide (#355).
-        .toolbar(sidebar ? .automatic : .hidden, for: .tabBar)
+        .toolbar(sidebar || !tabBarHidden ? .automatic : .hidden, for: .tabBar)
+        .onAppear { tabBarHidden = true }
+        .onDisappear { tabBarHidden = false }
         .toolbar {
             ToolbarItem(placement: .cancellationAction) {
                 Button(L10n.text("Cancel")) { dismiss() }
