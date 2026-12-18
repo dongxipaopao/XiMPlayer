@@ -356,8 +356,35 @@ extension QuarkFiles {
         }
         let size = (item["size"] as? NSNumber)?.intValue ?? Int(file.size)
         guard size > 0, CloudFile.playsOriginal(file.name) else { throw CloudFilesError.unsupportedFormat((file.name as NSString).pathExtension) }
+        // A share the account may not play answers with a short membership-wall video
+        // ("请使用UC浏览器播放或开通UC网盘会员") instead of refusing: its size gives it away,
+        // a fraction of the real file. Never hand that to the player as the episode.
+        if file.size > 0, Int64(size) < file.size / 2 {
+            Diagnostics.shared.record(.warning, "files", "share download is \(size) of \(file.size) bytes: membership wall, not the video")
+            throw TVError.unsupported(L10n.text("This share needs a UC Drive membership to play. Sign in to UC Drive under Cloud Drive Accounts and try again, or play another source."))
+        }
+        // The wall can also claim the real size in JSON while serving a short clip: ask the
+        // CDN for the first bytes and compare its Content-Range total with the file's size.
+        // A probe that itself fails proves nothing and never blocks playback.
+        if file.size > 0, let total = await probedLength(url), total < file.size / 2 {
+            Diagnostics.shared.record(.warning, "files", "share CDN serves \(total) of \(file.size) bytes: membership wall, not the video")
+            throw TVError.unsupported(L10n.text("This share needs a UC Drive membership to play. Sign in to UC Drive under Cloud Drive Accounts and try again, or play another source."))
+        }
         let source = CloudStreams.Source(url: url, headers: cdnHeaders, length: size, name: file.name)
         return CloudStreams.register(source) { [self] in await sharedSource(file, share: share, stoken: stoken, size: size) }
+    }
+
+    /// The total length the CDN claims for a download link, from a one-kilobyte range probe.
+    private func probedLength(_ url: URL) async -> Int64? {
+        var request = URLRequest(url: url)
+        for (field, value) in cdnHeaders { request.setValue(value, forHTTPHeaderField: field) }
+        request.setValue("bytes=0-1023", forHTTPHeaderField: "Range")
+        request.timeoutInterval = 10
+        guard let (_, response) = try? await URLSession.shared.data(for: request),
+              let http = response as? HTTPURLResponse else { return nil }
+        if let range = http.value(forHTTPHeaderField: "Content-Range"),
+           let total = range.split(separator: "/").last.flatMap({ Int64($0) }) { return total }
+        return http.expectedContentLength > 0 && http.statusCode == 200 ? http.expectedContentLength : nil
     }
 
     /// The share file's link asked for again, for the stream's refreshes. The refresh closure is concurrent, so the

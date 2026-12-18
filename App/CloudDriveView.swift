@@ -462,7 +462,7 @@ enum CloudProvider: String, Identifiable, CaseIterable {
     var name: String {
         switch self {
         case .quark: L10n.text("Quark")
-        case .uc: "UC"
+        case .uc: L10n.text("UC Drive")
         case .pan115: L10n.text("115 Cloud")
         case .tianyi: L10n.text("Tianyi Cloud")
         case .pan123: L10n.text("123pan")

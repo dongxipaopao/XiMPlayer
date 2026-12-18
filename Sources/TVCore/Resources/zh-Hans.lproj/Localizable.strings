@@ -2617,3 +2617,5 @@
 "Try Next Source" = "换下一个源";
 "Trying another source" = "正在换源重试";
 "Search for “%@”" = "搜索「%@」";
+"UC Drive" = "UC网盘";
+"This share needs a UC Drive membership to play. Sign in to UC Drive under Cloud Drive Accounts and try again, or play another source." = "这个分享需要 UC 网盘会员才能播放。请在「网盘账号」里登录 UC 网盘后重试，或换其他源。";
