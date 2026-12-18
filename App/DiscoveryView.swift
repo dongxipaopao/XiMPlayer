@@ -1637,14 +1637,14 @@ private struct SourceChip: View {
         Button { if drag?.active != true { action() } } label: {
             HStack(spacing: 6) {
                 if name == CloudSources.site(where: \.isBilibili)?.name { BilibiliGlyph(size: 15).foregroundStyle(selected ? Brand.onAccent : BilibiliMark.blue) } else if let symbol = label.symbol { Text(symbol) }
-                Text(label.title).lineLimit(1)
+                MarqueeText(text: label.title)
                 if let count { Text("\(count)").monospacedDigit().opacity(0.55) }
                 if let dot { Image(systemName: "circle.fill").font(.system(size: 7)).foregroundStyle(dot) }
             }
             .font(.system(size: 13, weight: selected ? .semibold : .medium))
             .foregroundStyle(selected ? Brand.onAccent : Color.primary.opacity(0.82))
             .padding(.horizontal, 12)
-            .frame(height: SourceStrip.controlSize)
+            .frame(width: 112, height: SourceStrip.controlSize)
             .glassOrFill(glass ? (selected ? GlassStyle.regular.tint(Brand.accent).interactive() : .regular.interactive()) : nil, fill, in: Capsule())
             .contentShape(Capsule())
         }

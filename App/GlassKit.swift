@@ -1055,6 +1055,38 @@ struct TVSourcePickerLabel: View {
 }
 #endif
 
+/// One line of text in a fixed-width slot: when the name is too long it scrolls slowly back and
+/// forth (marquee) instead of widening its chip or truncating.
+struct MarqueeText: View {
+    let text: String
+    @State private var textWidth: CGFloat = 0
+    @State private var slotWidth: CGFloat = 0
+    @State private var scrolled = false
+    private var overflow: CGFloat { max(0, textWidth - slotWidth) }
+    var body: some View {
+        Text(text).lineLimit(1).fixedSize(horizontal: true, vertical: false)
+            .background(GeometryReader { proxy in
+                Color.clear.onAppear { textWidth = proxy.size.width }
+                    .onChange(of: proxy.size.width) { _, width in textWidth = width }
+            })
+            .offset(x: scrolled ? -overflow : 0)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(GeometryReader { proxy in
+                Color.clear.onAppear { slotWidth = proxy.size.width }
+                    .onChange(of: proxy.size.width) { _, width in slotWidth = width }
+            })
+            .clipped()
+            .onChange(of: overflow) { _, value in
+                scrolled = false
+                guard value > 0 else { return }
+                withAnimation(.linear(duration: Double(value) / 28).delay(1.2).repeatForever(autoreverses: true)) {
+                    scrolled = true
+                }
+            }
+            .accessibilityLabel(text)
+    }
+}
+
 struct Chip: View {
     let title: String
     var selected = false
@@ -1067,6 +1099,8 @@ struct Chip: View {
     var subtitle: EpisodeFileInfo.Detail? = nil
     /// Finished, such as a comic chapter read to the end: a small checkmark, and a dimmed title unless selected.
     var read = false
+    /// A fixed chip width (source switching): long names marquee instead of widening the chip.
+    var fixedWidth: CGFloat? = nil
     let action: () -> Void
     @Environment(\.stripDrag) private var drag
     var body: some View {
@@ -1076,11 +1110,13 @@ struct Chip: View {
                 if read { Image(systemName: "checkmark").font(.system(size: 14, weight: .semibold)) }
                 if let subtitle {
                     VStack(spacing: 0) { Text(title).lineLimit(1); EpisodeFileDetail(detail: subtitle) }
+                } else if fixedWidth != nil {
+                    MarqueeText(text: title).opacity(read && !selected ? 0.6 : 1)
                 } else {
                     Text(title).lineLimit(1).opacity(read && !selected ? 0.6 : 1)
                 }
                 if let dot { Image(systemName: "circle.fill").font(.system(size: 12)).foregroundStyle(dot) }
-            }.padding(.horizontal, 4).frame(maxWidth: fill ? .infinity : nil)
+            }.padding(.horizontal, 4).frame(width: fixedWidth).frame(maxWidth: fill ? .infinity : nil)
         }.accessibilityAddTraits(selected ? [.isSelected] : [])
         #if os(tvOS)
         button.buttonStyle(TVChipStyle(selected: selected))
