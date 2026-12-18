@@ -590,12 +590,23 @@ struct DriveThreadsGroup: View {
             ForEach(DriveThreads.allCases, id: \.rawValue) { drive in
                 SettingsRow(symbol: "arrow.down.circle", tint: Brand.cyan, title: drive.title,
                             subtitle: L10n.text("%lld threads", Int64(counts[drive] ?? drive.count))) {
+                    #if os(tvOS)
+                    HStack(spacing: 12) {
+                        Button("-") { set(drive, (counts[drive] ?? drive.count) - 1) }.settingsButton()
+                        Button("+") { set(drive, (counts[drive] ?? drive.count) + 1) }.settingsButton()
+                    }
+                    #else
                     Stepper("", value: Binding(get: { counts[drive] ?? drive.count },
                                                set: { counts[drive] = $0; drive.save($0) }), in: 1...DriveThreads.limit)
                         .labelsHidden()
+                    #endif
                 }
             }
         }
         .onAppear { counts = Dictionary(uniqueKeysWithValues: DriveThreads.allCases.map { ($0, $0.count) }) }
+    }
+    private func set(_ drive: DriveThreads, _ value: Int) {
+        let clamped = min(DriveThreads.limit, max(1, value))
+        counts[drive] = clamped; drive.save(clamped)
     }
 }
