@@ -27,7 +27,7 @@ public enum DriveThreads: String, CaseIterable, Sendable {
         switch self {
         case .quark: return 8
         case .quarkMember: return 12
-        case .uc: return 8
+        case .uc: return 12
         case .baidu: return 6
         case .xunlei: return 6
         case .aliyun: return 8

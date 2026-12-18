@@ -120,28 +120,37 @@ public enum QuarkShare {
         // A UC share plays straight from the share, with nothing saved to the viewer's drive: the original
         // when it plays as stored, else the drive's transcoded preview (`/file/v2/play`), marked as a copy.
         if share.uc {
-            // Both UC steps done (account + TV token): save the share into the viewer's drive and
-            // play the original through UC's TV API, membership or not. Any failure falls through
-            // to the share's own routes below.
-            if file.size > 0, CloudFile.playsOriginal(file.name), signedIn(uc: true), UcTvToken.isSaved {
+            if CloudFile.playsOriginal(file.name) {
+                // Guest first, as the reference TG script plays UC: no cookie, the desktop
+                // client's UA and speedup_session — UC answers the original at full speed.
+                // The account cookie route is what drew the membership wall and the
+                // throttled link, so it is no longer tried at all.
                 do {
-                    let account = QuarkFiles.uc
-                    let saved = try await account.save(file, share: share, stoken: stoken)
-                    if let tv = try await UcTvToken.download(saved, name: file.name) {
-                        Diagnostics.shared.record(.info, "files", "uc share: tv token original ok")
-                        return CloudStreams.register(tv) { try? await UcTvToken.download(saved, name: file.name) }
-                    }
+                    let url = try await QuarkFiles.ucGuest.playShared(file, share: share, stoken: stoken)
+                    Diagnostics.shared.record(.info, "files", "uc share: guest original ok")
+                    return url
                 } catch {
-                    Diagnostics.shared.record(.info, "files", "uc share: tv token route failed (\(error.localizedDescription)), trying the share itself")
+                    Diagnostics.shared.record(.info, "files", "uc share: guest original failed (\(error.localizedDescription)), trying the TV token")
                 }
-            }
-            if file.size > 0, CloudFile.playsOriginal(file.name) {
-                do { return try await drive.playShared(file, share: share, stoken: stoken) }
-                catch let originalError {
-                    Diagnostics.shared.record(.info, "files", "uc share: original refused (\(originalError.localizedDescription)), trying the transcoded preview")
-                    do { return try await drive.transcodedStream(file.fid, name: file.name, share: share, fileToken: file.token, stoken: stoken) }
-                    catch { throw originalError }
+                // Both UC steps done (account + TV token): save into the viewer's drive and
+                // play the original through UC's TV API, on UC's thread count.
+                if signedIn(uc: true), UcTvToken.isSaved {
+                    do {
+                        let saved = try await QuarkFiles.uc.save(file, share: share, stoken: stoken)
+                        if let tv = try await UcTvToken.download(saved, name: file.name, expectedSize: file.size) {
+                            Diagnostics.shared.record(.info, "files", "uc share: tv token original ok")
+                            return CloudStreams.register(tv, parallel: DriveThreads.uc.count) {
+                                try? await UcTvToken.download(saved, name: file.name, expectedSize: file.size)
+                            }
+                        }
+                    } catch {
+                        Diagnostics.shared.record(.info, "files", "uc share: tv token route failed (\(error.localizedDescription)), trying the transcoded preview")
+                    }
                 }
+                // Last resort is the transcoded preview — never the wall clip: playShared
+                // already refuses it, and nothing below hands it to the player.
+                do { return try await drive.transcodedStream(file.fid, name: file.name, share: share, fileToken: file.token, stoken: stoken) }
+                catch { throw TVError.unsupported(QuarkFiles.membershipMessage()) }
             }
             Diagnostics.shared.record(.info, "files", "uc share: container can't play as stored, using the transcoded preview")
             return try await drive.transcodedStream(file.fid, name: file.name, share: share, fileToken: file.token, stoken: stoken)
@@ -409,14 +418,25 @@ extension QuarkFiles {
 
     /// A share file's own download link, asked of the share rather than of a saved copy, so nothing lands in the
     /// viewer's drive. The link plays as the file itself.
+    /// Playback headers for a share download link. UC's CDN wants the desktop client's UA
+    /// and the download address itself (plus a backslash) as Referer, as the reference
+    /// script sends; anything else is throttled to a trickle.
+    func shareHeaders(_ url: URL) -> [String: String] {
+        service == .uc
+            ? ["User-Agent": Self.ucUserAgent, "Referer": url.absoluteString + "\\", "Accept-Encoding": "identity"]
+            : cdnHeaders
+    }
+
     func playShared(_ file: QuarkShare.ShareFile, share: QuarkShare.Address, stoken: String) async throws -> URL {
-        let answer = try await call("/file/download?\(query)", body: ["fids": [file.fid], "fids_token": [file.token], "pwd_id": share.id, "stoken": stoken])
+        var body: [String: Any] = ["fids": [file.fid], "fids_token": [file.token], "pwd_id": share.id, "stoken": stoken]
+        if service == .uc { body["speedup_session"] = "" }
+        let answer = try await call("/file/download?\(query)", body: body)
         guard let item = (answer["data"] as? [[String: Any]])?.first, let address = item["download_url"] as? String,
               let url = URL(string: address) else {
             throw TVError.unsupported(L10n.text("UC didn't return a link for this shared video."))
         }
-        let size = (item["size"] as? NSNumber)?.intValue ?? Int(file.size)
-        guard size > 0, CloudFile.playsOriginal(file.name) else { throw CloudFilesError.unsupportedFormat((file.name as NSString).pathExtension) }
+        var size = (item["size"] as? NSNumber)?.intValue ?? Int(file.size)
+        guard CloudFile.playsOriginal(file.name) else { throw CloudFilesError.unsupportedFormat((file.name as NSString).pathExtension) }
         // A share the account may not play answers with a short membership-wall video
         // ("请使用UC浏览器播放或开通UC网盘会员") instead of refusing: its size gives it away,
         // a fraction of the real file. Never hand that to the player as the episode.
@@ -427,18 +447,26 @@ extension QuarkFiles {
         // The wall can also claim the real size in JSON while serving a short clip: ask the
         // CDN for the first bytes and compare its Content-Range total with the file's size.
         // A probe that itself fails proves nothing and never blocks playback.
-        if file.size > 0, let total = await probedLength(url), total < file.size / 2 {
-            Diagnostics.shared.record(.warning, "files", "share CDN serves \(total) of \(file.size) bytes: membership wall, not the video")
-            throw TVError.unsupported(Self.membershipMessage())
+        // Probe always: it catches the wall and supplies the length when the JSON omits
+        // it (a zero-length source is a black screen, not a video).
+        if let total = await probedLength(url, headers: shareHeaders(url)) {
+            if file.size > 0, total < file.size / 2 {
+                Diagnostics.shared.record(.warning, "files", "share CDN serves \(total) of \(file.size) bytes: membership wall, not the video")
+                throw TVError.unsupported(Self.membershipMessage())
+            }
+            if size <= 0 { size = Int(total) }
         }
-        let source = CloudStreams.Source(url: url, headers: cdnHeaders, length: size, name: file.name)
-        return CloudStreams.register(source) { [self] in await sharedSource(file, share: share, stoken: stoken, size: size) }
+        guard size > 0 else { throw TVError.unsupported(L10n.text("UC didn't return a link for this shared video.")) }
+        let source = CloudStreams.Source(url: url, headers: shareHeaders(url), length: size, name: file.name)
+        return CloudStreams.register(source, parallel: service == .uc ? DriveThreads.uc.count : nil) {
+            [self] in await sharedSource(file, share: share, stoken: stoken, size: size)
+        }
     }
 
     /// The total length the CDN claims for a download link, from a one-kilobyte range probe.
-    private func probedLength(_ url: URL) async -> Int64? {
+    private func probedLength(_ url: URL, headers: [String: String]) async -> Int64? {
         var request = URLRequest(url: url)
-        for (field, value) in cdnHeaders { request.setValue(value, forHTTPHeaderField: field) }
+        for (field, value) in headers { request.setValue(value, forHTTPHeaderField: field) }
         request.setValue("bytes=0-1023", forHTTPHeaderField: "Range")
         request.timeoutInterval = 10
         guard let (_, response) = try? await URLSession.shared.data(for: request),
@@ -451,10 +479,12 @@ extension QuarkFiles {
     /// The share file's link asked for again, for the stream's refreshes. The refresh closure is concurrent, so the
     /// JSON answer must stay inside the actor and only the Sendable source crosses it (T532).
     private func sharedSource(_ file: QuarkShare.ShareFile, share: QuarkShare.Address, stoken: String, size: Int) async -> CloudStreams.Source? {
-        guard let answer = try? await call("/file/download?\(query)", body: ["fids": [file.fid], "fids_token": [file.token], "pwd_id": share.id, "stoken": stoken]),
+        var body: [String: Any] = ["fids": [file.fid], "fids_token": [file.token], "pwd_id": share.id, "stoken": stoken]
+        if service == .uc { body["speedup_session"] = "" }
+        guard let answer = try? await call("/file/download?\(query)", body: body),
               let item = (answer["data"] as? [[String: Any]])?.first, let address = item["download_url"] as? String,
               let fresh = URL(string: address) else { return nil }
-        return CloudStreams.Source(url: fresh, headers: cdnHeaders, length: size, name: file.name)
+        return CloudStreams.Source(url: fresh, headers: shareHeaders(fresh), length: size, name: file.name)
     }
 
     /// The transfer folder's id, made when the drive has none yet.

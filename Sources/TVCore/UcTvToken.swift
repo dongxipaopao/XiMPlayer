@@ -104,22 +104,22 @@ public enum UcTvToken {
 
     /// The original link for a file in the viewer's own UC drive, through the TV app's API:
     /// no membership needed. Nil when no TV token is saved; throws when UC refuses.
-    public static func download(_ fid: String, name: String) async throws -> CloudStreams.Source? {
+    public static func download(_ fid: String, name: String, expectedSize: Int64 = 0) async throws -> CloudStreams.Source? {
         guard var saved = account() else { return nil }
         if saved.accessToken?.isEmpty != false {
             saved = try await refresh(saved)
         }
         do {
-            return try await download(fid, name: name, account: saved)
+            return try await download(fid, name: name, account: saved, expectedSize: expectedSize)
         } catch let error as TVError {
             // An expired access token (errno 10001) refreshes once and retries.
             guard error.localizedDescription.contains("10001") else { throw error }
             saved = try await refresh(saved)
-            return try await download(fid, name: name, account: saved)
+            return try await download(fid, name: name, account: saved, expectedSize: expectedSize)
         }
     }
 
-    private static func download(_ fid: String, name: String, account: UcTvAccount) async throws -> CloudStreams.Source {
+    private static func download(_ fid: String, name: String, account: UcTvAccount, expectedSize: Int64 = 0) async throws -> CloudStreams.Source {
         let answer = try await request("/file", deviceID: account.deviceID, reqID: UUID().uuidString.lowercased(),
                                        accessToken: account.accessToken ?? "",
                                        extra: [("method", "download"), ("group_by", "source"), ("fid", fid),
@@ -131,8 +131,15 @@ public enum UcTvToken {
             throw TVError.unsupported(L10n.text("UC TV didn't return this file's original link (%@).",
                                                 errno == 10001 ? "10001" : (answer["error_info"] as? String ?? "errno \(errno)")))
         }
-        let size = (data?["size"] as? NSNumber)?.intValue ?? 0
-        return CloudStreams.Source(url: url, headers: ["User-Agent": agent], length: size, name: name)
+        let reported = (data?["size"] as? NSNumber)?.int64Value ?? 0
+        // A wall clip is a fraction of the real file; a missing size falls back to the
+        // share's, since a zero-length source plays as a black screen.
+        if expectedSize > 0, reported > 0, reported < expectedSize / 2 {
+            throw TVError.unsupported(L10n.text("UC TV returned a short clip instead of this file."))
+        }
+        let size = reported > 0 ? reported : expectedSize
+        guard size > 0 else { throw TVError.unsupported(L10n.text("UC TV didn't return this file's size.")) }
+        return CloudStreams.Source(url: url, headers: ["User-Agent": agent], length: Int(size), name: name)
     }
 
     private static func exchange(code: String, deviceID: String) async throws {

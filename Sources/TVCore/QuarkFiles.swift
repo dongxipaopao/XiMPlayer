@@ -12,6 +12,11 @@ actor QuarkFiles {
     /// UC with no sign-in: a public UC share lists and previews without an account, as a Quark share does.
     static let ucGuest = QuarkFiles(.uc, guest: true)
     static let userAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36"
+    /// UC's desktop client, as the reference TG script asks UC with: its guest share download
+    /// answers the original at full speed, where a browser UA with an account cookie gets the
+    /// membership wall / a throttled link.
+    static let ucUserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) uc-cloud-drive/2.5.20 Chrome/100.0.4896.160 Electron/18.3.5.4-b478491100 Safari/537.36 Channel/pckk_other_ch"
+    var agent: String { service == .uc ? Self.ucUserAgent : Self.userAgent }
 
     nonisolated let service: Service
     nonisolated let guest: Bool
@@ -86,7 +91,7 @@ actor QuarkFiles {
                 // UC's TV token plays the original without membership; only then the transcoded copy.
                 if service == .uc, let tv = try? await UcTvToken.download(id, name: name) {
                     Diagnostics.shared.record(.info, "files", "uc tv token original ok")
-                    return CloudStreams.register(tv) { try? await UcTvToken.download(id, name: name) }
+                    return CloudStreams.register(tv, parallel: DriveThreads.uc.count) { try? await UcTvToken.download(id, name: name) }
                 }
                 Diagnostics.shared.record(.info, "files", "\(service) using the transcoded copy")
             }
@@ -146,7 +151,7 @@ actor QuarkFiles {
                                     name: (name as NSString).deletingPathExtension + (best.playlist ? ".m3u8" : ".mp4")), best.playlist)
     }
 
-    var cdnHeaders: [String: String] { ["Cookie": jar.header, "User-Agent": Self.userAgent, "Referer": referer] }
+    var cdnHeaders: [String: String] { ["Cookie": jar.header, "User-Agent": agent, "Referer": referer] }
 
     func call(_ path: String, body: [String: Any]? = nil) async throws -> [String: Any] {
         let saved = guest ? "" : account().trimmingCharacters(in: .whitespacesAndNewlines)
@@ -156,7 +161,7 @@ actor QuarkFiles {
         }
         var request = URLRequest(url: URL(string: api + path)!)
         if !jar.header.isEmpty { request.setValue(jar.header, forHTTPHeaderField: "Cookie") }
-        request.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
+        request.setValue(agent, forHTTPHeaderField: "User-Agent")
         request.setValue(referer, forHTTPHeaderField: "Referer")
         if let body {
             request.httpMethod = "POST"

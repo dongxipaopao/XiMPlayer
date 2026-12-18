@@ -19,6 +19,17 @@
             "en": "Xunlei no longer appears in detail source lines, PanSou drive filters or results, Cloud Drive Accounts, Cloud Files, or thread settings. Other drives are unchanged.",
             "zh-Hans": "迅雷不再出现在详情页源胶囊、盘搜网盘筛选与结果、网盘账号、云盘文件和线程设置里。其他网盘不变。"
           }
+        },
+        {
+          "symbol": "bolt.fill",
+          "title": {
+            "en": "UC plays the original at full speed",
+            "zh-Hans": "UC 原画满速播放"
+          },
+          "detail": {
+            "en": "UC shares now play guest-first with UC's desktop client identity, as the reference script does — no membership wall, no throttled link — on 12 parallel connections. The TV token route remains as fallback, and the wall clip is never handed to the player.",
+            "zh-Hans": "UC 分享改免登录直链优先（桌面端身份+speedup_session，照参考脚本链路），不再播会员墙、不再限速，12 线程并行；TV token 链路作兜底，会员墙视频永不下发播放。"
+          }
         }
       ]
     },
