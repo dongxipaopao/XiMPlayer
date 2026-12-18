@@ -23,11 +23,14 @@ public enum SourceTitleMatch {
         public let year: Year
         /// Its place among its source's results.
         public let position: Int
+        /// The title is the work's name itself, not merely containing it (PanSou/TG titles
+        /// wrap the name in brackets, years and quality notes).
+        public let exact: Bool
         public var id: String { SourceTitleMatch.candidateID(site: site, videoID: video.id) }
         public static func == (lhs: Candidate, rhs: Candidate) -> Bool { lhs.id == rhs.id }
 
         /// The work itself in the year it came out: nothing better can turn up, so it can show at once.
-        public var decisive: Bool { laterSeason == nil && year == .same }
+        public var decisive: Bool { exact && laterSeason == nil && year == .same }
     }
 
     /// The work's names (TMDB's and the original), normalized once for every result.
@@ -56,14 +59,22 @@ public enum SourceTitleMatch {
         var seen = Set<String>()
         for (position, video) in videos.enumerated() where video.action == nil && !video.isFolder && seen.insert(video.id).inserted {
             let laterSeason: Int?
-            if wanted.names.contains(TitleMatch.normalize(video.name)) {
-                laterSeason = nil
+            let exact: Bool
+            let normalized = TitleMatch.normalize(video.name)
+            if wanted.names.contains(normalized) {
+                laterSeason = nil; exact = true
             } else {
                 let parsed = SeasonTitles.parse(video.name)
-                guard wanted.names.contains(TitleMatch.normalize(parsed.core)) else { continue }
-                laterSeason = (parsed.season ?? 1) > 1 ? parsed.season : nil
+                if wanted.names.contains(TitleMatch.normalize(parsed.core)) {
+                    laterSeason = (parsed.season ?? 1) > 1 ? parsed.season : nil; exact = true
+                } else if wanted.names.contains(where: { $0.count >= 2 && normalized.contains($0) }) {
+                    // PanSou and Telegram titles carry the name inside brackets, years and
+                    // quality notes ("【4K】雪中悍刀行（2026）更至04集"): containing the
+                    // name is the match those sources can offer, ranked after exact ones.
+                    laterSeason = (parsed.season ?? 1) > 1 ? parsed.season : nil; exact = false
+                } else { continue }
             }
-            found.append(Candidate(site: site, video: video, laterSeason: laterSeason, year: fit(video.year, wanted.year), position: position))
+            found.append(Candidate(site: site, video: video, laterSeason: laterSeason, year: fit(video.year, wanted.year), position: position, exact: exact))
         }
         return found
     }
@@ -73,8 +84,8 @@ public enum SourceTitleMatch {
     /// unlisted ones last), then each source's own order.
     public static func ranked(_ candidates: [Candidate], sourceOrder: [String: Int]) -> [Candidate] {
         candidates.sorted { lhs, rhs in
-            let left = (lhs.laterSeason ?? 0, lhs.year.rawValue, sourceOrder[lhs.site.key] ?? .max, lhs.position)
-            let right = (rhs.laterSeason ?? 0, rhs.year.rawValue, sourceOrder[rhs.site.key] ?? .max, rhs.position)
+            let left = (lhs.exact ? 0 : 1, lhs.laterSeason ?? 0, lhs.year.rawValue, sourceOrder[lhs.site.key] ?? .max, lhs.position)
+            let right = (rhs.exact ? 0 : 1, rhs.laterSeason ?? 0, rhs.year.rawValue, sourceOrder[rhs.site.key] ?? .max, rhs.position)
             return left == right ? lhs.site.key < rhs.site.key : left < right
         }
     }

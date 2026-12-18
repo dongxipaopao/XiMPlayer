@@ -30,6 +30,17 @@
             "en": "Type a channel name to browse its public preview without joining. Resource posts with an ad footer (vip115hot) are no longer hidden as promotions.",
             "zh-Hans": "输入频道名直接浏览公开频道资源，不用加入。带广告尾巴的资源帖（如 vip115hot）不再被推广过滤误杀。"
           }
+        },
+        {
+          "symbol": "play.rectangle",
+          "title": {
+            "en": "Discover finds sources",
+            "zh-Hans": "发现页自动匹配资源"
+          },
+          "detail": {
+            "en": "Discover detail now matches PanSou and Telegram results whose titles wrap the name in brackets and quality notes, instead of showing no playable source.",
+            "zh-Hans": "发现页详情现在能匹配盘搜/TG 里带括号画质标注的标题，不再暂无可用资源。"
+          }
         }
       ]
     },

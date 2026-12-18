@@ -72,7 +72,7 @@ public enum TelegramSource {
     /// its public preview without joining or subscribing.
     public static func searchSite() -> Site {
         let raw: [String: JSONValue] = ["key": .string(searchKey), "name": .string("频道搜索"), "type": .number(3),
-                                        "api": .string(api), "searchable": .number(1), "quickSearch": .number(1)]
+                                        "api": .string(api), "searchable": .number(0), "quickSearch": .number(0)]
         return Site(key: searchKey, name: "频道搜索", type: 3, api: api, raw: raw)
     }
 

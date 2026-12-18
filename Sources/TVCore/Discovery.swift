@@ -6,7 +6,7 @@ extension Site {
     public var hidden: Bool { raw["hide"]?.int == 1 }
     public func canBrowse(jarURL: URL?) -> Bool {
         // Cloud Files and Telegram channels are answered by the app itself, not by a spider.
-        if isCloudFiles || isTelegram || isPanSou { return true }
+        if isCloudFiles || isTelegram || isPanSou || isTelegramSearch { return true }
         let jarURL = spider(or: jarURL)
         if native { return true }
         if runsLitePort { return true }
