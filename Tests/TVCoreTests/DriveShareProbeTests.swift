@@ -33,6 +33,19 @@ struct DriveShareProbeTests {
         ]
         #expect(DriveShareProbe.droppingXunleiPlaceholder(line).count == 1)
         #expect(DriveShareProbe.droppingXunleiPlaceholder([line[1]]).count == 1)
+        // Every drive, not just Xunlei: 夸克 beside 1-2 / 2-2 drops, alone it stands.
+        let quark = [
+            episode("夸克", "https://pan.quark.cn/s/abc123?fid=f1"),
+            episode("夸克", "https://pan.quark.cn/s/abc123?fid=f2"),
+            episode("夸克", "https://pan.quark.cn/s/abc123"),
+        ]
+        #expect(DriveShareProbe.droppingPlaceholders(quark).count == 2)
+        #expect(DriveShareProbe.droppingPlaceholders([quark[2]]).count == 1)
+        let baidu = [
+            episode("百度网盘", "https://pan.baidu.com/s/1abcDEF?pwd=9527&fid=f1"),
+            episode("百度网盘", "https://pan.baidu.com/s/1abcDEF?pwd=9527"),
+        ]
+        #expect(DriveShareProbe.droppingPlaceholders(baidu).count == 1)
     }
 
     @Test func onlyDefiniteRefusalsReadAsDead() {

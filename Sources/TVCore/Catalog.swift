@@ -173,7 +173,7 @@ public struct Video: Identifiable, Hashable, Sendable, Codable {
                 let parts = item.split(separator: "$", maxSplits: 1).map(String.init)
                 episodes.append(Episode(id: "\(groupIndex)-\(index)", name: parts.count == 2 ? HTMLText.name(parts[0]) : L10n.text("Play"), address: parts.last ?? item, flag: flag, videoID: id))
             }
-            groups.append(episodes)
+            groups.append(DriveShareProbe.droppingPlaceholders(episodes))
         }
         // Collection APIs often list a web player group (".../share/<id>") before the m3u8 group of the
         // same episodes, so groups of direct media come first and are what playback starts with.

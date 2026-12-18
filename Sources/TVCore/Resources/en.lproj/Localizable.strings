@@ -2618,3 +2618,7 @@
 "Clear Now" = "Clear Now";
 "Nothing to clear in the transfer folders." = "Nothing to clear in the transfer folders.";
 "Cleared %lld items from the transfer folders." = "Cleared %lld items from the transfer folders.";
+"Every no-sign-in route for this Quark share was tried and none would play. Signing in to Quark under Cloud Drive Accounts adds one more: saving the video to your drive and playing that copy." = "Every no-sign-in route for this Quark share was tried and none would play. Signing in to Quark under Cloud Drive Accounts adds one more: saving the video to your drive and playing that copy.";
+"Xunlei couldn't save this share to your drive (%@). Try again." = "Xunlei couldn't save this share to your drive (%@). Try again.";
+"Xunlei's save task didn't finish in time. Try playing again in a moment." = "Xunlei's save task didn't finish in time. Try playing again in a moment.";
+"Xunlei didn't return a link for this file (%@). Try again." = "Xunlei didn't return a link for this file (%@). Try again.";

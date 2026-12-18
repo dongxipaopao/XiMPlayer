@@ -91,8 +91,17 @@ public enum QuarkShare {
     /// Saves one video of a share into the transfer folder and gives the local address that plays it.
     static func play(_ text: String, drive: QuarkFiles? = nil) async throws -> URL {
         guard let share = address(text) else { throw TVError.invalidURL }
-        let drive = drive ?? playDrive(for: share, signedIn: signedIn(uc: share.uc))
-        let stoken = try await drive.shareToken(share)
+        var drive = drive ?? playDrive(for: share, signedIn: signedIn(uc: share.uc))
+        let stoken: String
+        do { stoken = try await drive.shareToken(share) }
+        catch {
+            // Guest first, always: only when the guest token itself is refused does a
+            // signed-in account list the share instead.
+            guard !share.uc, signedIn(uc: false) else { throw error }
+            Diagnostics.shared.record(.info, "files", "quark share: guest token refused (\(error.localizedDescription)), listing with the account")
+            drive = QuarkFiles.quark
+            stoken = try await drive.shareToken(share)
+        }
         var target: ShareFile?
         var folders: [(fid: String, token: String)] = [("0", "")]
         var depth = 0
@@ -166,7 +175,18 @@ public enum QuarkShare {
             Diagnostics.shared.record(.info, "files", "quark share: level 1.5 transcoded preview ok (about 810p)")
             return url
         }
-        Diagnostics.shared.record(.info, "files", "quark share: no transcoded preview, trying the account's direct link")
+        // Still guest: the share's transcoded stream through /file/v2/play, the route UC
+        // shares already play by, before any account is involved.
+        if let url = try? await drive.transcodedStream(file.fid, name: file.name, share: share, fileToken: file.token, stoken: stoken) {
+            Diagnostics.shared.record(.info, "files", "quark share: guest transcoded stream ok")
+            return url
+        }
+        Diagnostics.shared.record(.info, "files", "quark share: guest routes exhausted, trying the account's direct link")
+        // Every guest route ran. Signed out, that is the answer — not a login demand:
+        // signing in only adds the save-a-copy route, so say so as an option.
+        guard signedIn(uc: false) else {
+            throw TVError.unsupported(L10n.text("Every no-sign-in route for this Quark share was tried and none would play. Signing in to Quark under Cloud Drive Accounts adds one more: saving the video to your drive and playing that copy."))
+        }
         // No no-save preview at all: the signed-in account asks the share for its download link (still no save).
         let account = QuarkFiles.quark
         do { return try await account.playShared(file, share: share, stoken: stoken) }

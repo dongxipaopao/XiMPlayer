@@ -41,6 +41,28 @@
             "en": "The XiMPlayer转存 folders in Quark and UC empty themselves every two days (switch and last-cleared time in Cloud Drive Accounts, plus Clear Now). Only those folders' contents go; signed-out drives and failures are skipped silently and retried next launch.",
             "zh-Hans": "夸克、UC 的「XiMPlayer转存」文件夹每 2 天自动清空（网盘账号页可开关、看上次清理时间，也可立即清理）。只清转存文件夹内内容，不动其他文件；未登录/失败静默跳过，下次打开再试。"
           }
+        },
+        {
+          "symbol": "list.number",
+          "title": {
+            "en": "No drive-name placeholder among episodes; Quark guest routes first",
+            "zh-Hans": "分集不再混入网盘名占位，夸克免登录路线走完才提示"
+          },
+          "detail": {
+            "en": "Episode lists show only playable files: a 夸克/UC/百度网盘/迅雷 placeholder beside real episodes is dropped for every drive. Quark shares run every no-sign-in route (preview, guest download, transcoded) before any account is involved, and signed out they say so instead of demanding a login.",
+            "zh-Hans": "分集只显示可播放集数，夸克/UC/百度/迅雷等源名占位（1-2/2-2 旁边的「夸克」）一律去掉。夸克分享先走完免登录链路（预览/免登录直链/转码），未登录时不再直接提示登录。"
+          }
+        },
+        {
+          "symbol": "arrow.down.circle",
+          "title": {
+            "en": "Xunlei save fixed: async restore task, real error shown",
+            "zh-Hans": "迅雷转存修复：等异步任务完成，报错透传真实原因"
+          },
+          "detail": {
+            "en": "Saving a Xunlei share is an async task; the app now waits for it and reads the saved file id from the task result, instead of misreporting a full drive. Real refusal reasons from Xunlei are shown as-is.",
+            "zh-Hans": "迅雷转存是异步任务，现在会等任务完成并取转存后的文件，不再误报「空间不足」；迅雷返回的真实失败原因直接显示。"
+          }
         }
       ]
     },

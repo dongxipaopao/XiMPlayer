@@ -201,16 +201,68 @@ public enum XunleiShare {
         }
 
         func restore(_ share: Address, fileID: String, passCodeToken: String, account: XunleiAccount) async throws -> String {
+            // The body the reference clients send (ancestor_ids/specify_parent_id included).
+            // Restore is an async task: it answers a restore_task_id to poll, not file ids —
+            // reading only file_ids made every task answer read as "drive full".
+            let failure: (String) -> String = { L10n.text("Xunlei couldn't save this share to your drive (%@). Try again.", $0) }
             let body: [String: Any] = ["parent_id": "", "share_id": share.id,
-                                       "pass_code_token": passCodeToken, "file_ids": [fileID]]
-            let answer = try await drive("/drive/v1/share/restore", method: "POST", body: body, account: account)
-            if let ids = answer["file_ids"] as? [String], let first = ids.first { return first }
-            if let files = answer["files"] as? [[String: Any]], let id = files.first?["id"] as? String { return id }
-            throw TVError.unsupported(L10n.text("Xunlei couldn't save this share to your drive. It may be full."))
+                                       "pass_code_token": passCodeToken, "ancestor_ids": [String](),
+                                       "specify_parent_id": true, "file_ids": [fileID]]
+            let answer = try await drive("/drive/v1/share/restore", method: "POST", body: body, account: account, failure: failure)
+            if let id = Self.restoredID(answer, for: fileID) { return id }
+            guard let task = answer["restore_task_id"] as? String, !task.isEmpty else {
+                throw TVError.unsupported(failure(Self.errorText(answer) ?? "no restore_task_id"))
+            }
+            for _ in 0..<30 {
+                try await Task.sleep(for: .seconds(1))
+                let state = try await drive("/drive/v1/tasks/\(task)", account: account, failure: failure)
+                if let id = Self.restoredID(state, for: fileID) { return id }
+                let progress = (state["progress"] as? NSNumber)?.intValue ?? Int(state["progress"] as? String ?? "") ?? -1
+                let phase = ((state["status"] as? String ?? "") + " " + (state["phase"] as? String ?? "")).uppercased()
+                if progress == 100 || phase.contains("COMPLETE") || phase.contains("SUCCESS") {
+                    throw TVError.unsupported(failure(Self.errorText(state) ?? "task done, no file id"))
+                }
+                if phase.contains("FAIL") || phase.contains("ERROR") {
+                    throw TVError.unsupported(failure(Self.errorText(state) ?? phase))
+                }
+            }
+            throw TVError.unsupported(L10n.text("Xunlei's save task didn't finish in time. Try playing again in a moment."))
+        }
+
+        /// The saved copy's id from a restore/task answer, in whichever shape it came:
+        /// file_ids, files, file_id, or params.trace_file_ids (a JSON string mapping the
+        /// share's file id to the saved copy's, or a plain array).
+        private static func restoredID(_ answer: [String: Any], for fileID: String) -> String? {
+            if let ids = answer["file_ids"] as? [String], let first = ids.first, !first.isEmpty { return first }
+            if let files = answer["files"] as? [[String: Any]], let id = files.first?["id"] as? String, !id.isEmpty { return id }
+            if let id = answer["file_id"] as? String, !id.isEmpty { return id }
+            let params = answer["params"] as? [String: Any] ?? [:]
+            if let ids = params["file_ids"] as? [String], let first = ids.first, !first.isEmpty { return first }
+            var trace = params["trace_file_ids"]
+            if let text = trace as? String, let data = text.data(using: .utf8) {
+                trace = try? JSONSerialization.jsonObject(with: data)
+            }
+            if let map = trace as? [String: Any] {
+                if let id = map[fileID] as? String, !id.isEmpty { return id }
+                if let id = map.values.compactMap({ $0 as? String }).first(where: { !$0.isEmpty }) { return id }
+            }
+            if let ids = trace as? [String], let first = ids.first, !first.isEmpty { return first }
+            return nil
+        }
+
+        /// The drive's own error wording (error_description/message/error_code/error), so a
+        /// refusal says what it actually was instead of a guessed "drive full".
+        private static func errorText(_ answer: [String: Any]) -> String? {
+            for key in ["error_description", "message", "error_code", "error"] {
+                if let text = answer[key] as? String, !text.isEmpty { return text }
+                if let number = answer[key] as? NSNumber { return number.stringValue }
+            }
+            return nil
         }
 
         func fileLink(_ fileID: String, account: XunleiAccount) async throws -> (url: URL, size: Int, name: String) {
-            let answer = try await drive("/drive/v1/files/\(fileID)", query: [("space", "")], account: account)
+            let answer = try await drive("/drive/v1/files/\(fileID)", query: [("space", "")], account: account,
+                                         failure: { L10n.text("Xunlei didn't return a link for this file (%@). Try again.", $0) })
             let links = answer["links"] as? [String: Any]
             let octet = links?["application/octet-stream"] as? [String: Any]
             let address = octet?["url"] as? String ?? answer["web_content_link"] as? String ?? ""
@@ -325,7 +377,9 @@ public enum XunleiShare {
             let (data, response) = try await URLSession.shared.data(for: request)
             let answer = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
             let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-            if let error = answer["error"] as? String, !error.isEmpty, answer["files"] == nil {
+            let error = Self.errorText(answer)
+            if let error, !error.isEmpty, answer["files"] == nil, answer["file_ids"] == nil,
+               answer["restore_task_id"] == nil, answer["params"] == nil {
                 Diagnostics.shared.record(.warning, "files", "xunlei \(method) \(url.path) status=\(status) error=\(error)")
                 // The caller's own wording: a failed delete must not read as a share listing.
                 throw TVError.unsupported(failure?(error) ?? L10n.text("Xunlei didn't return this share's file list (%@). Try again.", error))

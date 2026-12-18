@@ -2614,3 +2614,7 @@
 "Clear Now" = "立即清理";
 "Nothing to clear in the transfer folders." = "轉存資料夾裡沒有要清理的。";
 "Cleared %lld items from the transfer folders." = "已從轉存資料夾清理 %lld 項。";
+"Every no-sign-in route for this Quark share was tried and none would play. Signing in to Quark under Cloud Drive Accounts adds one more: saving the video to your drive and playing that copy." = "夸克免登入的播放路線都試過了，這個分享暫時播不了。在「網盤帳號」登入夸克後多一條路線：轉存到你的網盤再播副本。";
+"Xunlei couldn't save this share to your drive (%@). Try again." = "迅雷轉存失敗（%@），請重試。";
+"Xunlei's save task didn't finish in time. Try playing again in a moment." = "迅雷轉存任務還沒完成，稍等一下再點播放。";
+"Xunlei didn't return a link for this file (%@). Try again." = "迅雷沒返回這個檔案的播放連結（%@），請重試。";
