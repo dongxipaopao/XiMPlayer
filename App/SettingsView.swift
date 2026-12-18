@@ -3485,7 +3485,7 @@ struct TelegramProxyView: View {
                     .autocorrectionDisabled()
                 Button(L10n.text("Use Default Proxy")) { proxies = TelegramSource.defaultProxy }
             } footer: {
-                Text(L10n.text("One https address per line, for example https://tg.paobei.dpdns.org. They race, then Telegram's own site; empty uses the default proxy."))
+                Text(L10n.text("One https address per line, for example https://tg.beipao.dpdns.org. They race, then Telegram's own site; empty uses the default proxy."))
             }
         }
         .navigationTitle(L10n.text("Telegram Proxies"))

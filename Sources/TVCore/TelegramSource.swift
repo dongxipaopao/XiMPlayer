@@ -411,7 +411,11 @@ public enum TelegramSource {
 
     /// The setting behind Settings' Telegram proxies: one address per line, tried in order before t.me itself.
     public static let proxiesKey = "telegram.proxies"
-    public static let defaultProxy = "https://tg.paobei.dpdns.org"
+    /// The working proxies, raced together. The old default tg.paobei.dpdns.org answers with an
+    /// empty reply (measured 2026-12-18), while tg/tg1/tg0.beipao.dpdns.org each serve the
+    /// channel page in ~1-2s; a saved old default gains these as fallbacks in `proxies()`.
+    public static let defaultProxy = "https://tg.beipao.dpdns.org\nhttps://tg1.beipao.dpdns.org\nhttps://tg0.beipao.dpdns.org"
+    static let deadProxy = "https://tg.paobei.dpdns.org"
 
     /// The retired default; a saved entry that is exactly this address (with or without trailing slashes) becomes the current default.
     static let retiredDefaultProxy = "https://tg.gendago.cc"
@@ -439,6 +443,11 @@ public enum TelegramSource {
         // An empty saved value (a LiveContainer guest's defaults can hold one) means the default
         // proxy, not a direct t.me read that simply fails where Telegram is unreachable.
         if raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { raw = defaultProxy }
+        // A saved list naming only the dead old default (or naming it at all, without any working
+        // fallback) gains the working proxies, so existing installs heal without a settings edit.
+        if raw.contains(deadProxy), !raw.contains("beipao.dpdns.org") {
+            raw += "\n" + defaultProxy
+        }
         if text == nil {
             // The saved setting is rewritten once when it still names the retired default.
             let moved = migrated(raw)
