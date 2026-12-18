@@ -118,6 +118,10 @@ struct CloudFolderView: View {
     @State private var password = ""
     @State private var deleting: CloudFile?
     @State private var deleteError: String?
+    /// Rows rendered so far. A transfer folder can hold thousands of files; handing SwiftUI's
+    /// List/LazyVStack (and a context menu per row) all of them at once hung and crashed the
+    /// folder on open, so the rest arrive a page at a time behind "Show More".
+    @State private var shownCount = 200
 
     var body: some View {
         Group {
@@ -129,7 +133,9 @@ struct CloudFolderView: View {
                         #if os(tvOS)
                         if Self.hasTitles(files, drive) { layoutButton.glassRow() }
                         #endif
-                        ForEach(files) { row($0, in: files) }
+                        ForEach(files.prefix(shownCount)) { row($0, in: files) }
+                        if files.count > shownCount { showMore(files.count).glassRow() }
+                        if files.count >= CloudFiles.listLimit { limitNote }
                     }
                 }
                 #if os(iOS)
@@ -208,6 +214,16 @@ struct CloudFolderView: View {
         }
     }
 
+    private func showMore(_ total: Int) -> some View {
+        Button(L10n.text("Show More (%lld more)", Int64(total - shownCount))) { shownCount += 400 }
+            .accessibilityIdentifier("files.showMore")
+    }
+
+    private var limitNote: some View {
+        Text(L10n.text("Showing the first %lld items. Delete files you no longer need, then reopen this folder to see the rest.", Int64(CloudFiles.listLimit)))
+            .font(.footnote).foregroundStyle(.secondary)
+    }
+
     // MARK: Posters (#880, #1465)
 
     private var showsPosters: Bool { posters ?? CloudFilesLayout.posters(drive, folder: folder) ?? inheritsPosters }
@@ -243,13 +259,15 @@ struct CloudFolderView: View {
                 layoutButton.controlButton()
                 #endif
                 LazyVGrid(columns: Layout.posterColumns, spacing: Layout.gridRowSpacing) {
-                    ForEach(shown) { file in
+                    ForEach(shown.prefix(shownCount)) { file in
                         CloudPosterLink(file: file, client: client, parent: name, play: file.isFolder ? nil : { play(file, in: files) }) {
                             CloudFolderView(drive: drive, folder: file.id, name: file.name, inheritsPosters: true)
                         }
                         .contextMenu { deleteMenu(file) }
                     }
                 }
+                if shown.count > shownCount { showMore(shown.count).controlButton() }
+                if files.count >= CloudFiles.listLimit { limitNote }
             }
             .frame(maxWidth: Layout.maxWidth).frame(maxWidth: .infinity)
             .padding(.horizontal, Layout.gutter).padding(.vertical, 16)
@@ -260,7 +278,7 @@ struct CloudFolderView: View {
     }
 
     @ViewBuilder private func row(_ file: CloudFile, in files: [CloudFile]) -> some View {
-        let label = FileRowLabel(symbol: file.symbol, tint: file.tint, title: file.name, subtitle: subtitle(file), chevron: file.isFolder, artwork: file.artwork)
+        let label = FileRowLabel(symbol: file.symbol, tint: file.tint, title: String(file.name.prefix(200)), subtitle: subtitle(file), chevron: file.isFolder, artwork: file.artwork)
         if file.isFolder {
             FolderLink(drive: drive, folder: file.id, name: file.name) { label }
                 .contextMenu { deleteMenu(file) }

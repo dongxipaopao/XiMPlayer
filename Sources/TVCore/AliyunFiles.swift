@@ -27,6 +27,7 @@ actor AliyunFiles {
     func list(_ folder: String) async throws -> [CloudFile] {
         var files: [CloudFile] = []
         var marker = ""
+        var seenMarkers = Set<String>()
         for _ in 0..<50 {
             var body: [String: Any] = ["drive_id": try await drive(), "parent_file_id": folder,
                                        "limit": 100, "order_by": "name", "order_direction": "ASC"]
@@ -35,7 +36,7 @@ actor AliyunFiles {
             let items = answer["items"] as? [[String: Any]] ?? []
             files += items.compactMap(Self.file)
             marker = answer["next_marker"] as? String ?? ""
-            if items.isEmpty || marker.isEmpty { break }
+            if items.isEmpty || marker.isEmpty || !seenMarkers.insert(marker).inserted { break }
         }
         return files
     }

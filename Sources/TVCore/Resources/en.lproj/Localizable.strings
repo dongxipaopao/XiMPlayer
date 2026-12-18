@@ -2587,3 +2587,7 @@
 "This file will be deleted from %@." = "This file will be deleted from %@.";
 "Deleting from %@ isn't supported here yet." = "Deleting from %@ isn't supported here yet.";
 "Refresh this folder, then delete again." = "Refresh this folder, then delete again.";
+"Xunlei couldn't delete this file (%@). Try again." = "Xunlei couldn't delete this file (%@). Try again.";
+"Xunlei couldn't list this folder (%@). Try again." = "Xunlei couldn't list this folder (%@). Try again.";
+"Show More (%lld more)" = "Show More (%lld more)";
+"Showing the first %lld items. Delete files you no longer need, then reopen this folder to see the rest." = "Showing the first %lld items. Delete files you no longer need, then reopen this folder to see the rest.";

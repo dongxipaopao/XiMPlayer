@@ -168,7 +168,7 @@ public enum XunleiShare {
         var deviceID: String { account?.deviceId ?? "ximplayer-guest-device" }
         var userID: String { account?.userId ?? "0" }
 
-        func captchaToken(action: String) async throws -> String {
+        func captchaToken(action: String, failure: ((String) -> String)? = nil) async throws -> String {
             let timestamp = String(Int64(Date().timeIntervalSince1970 * 1000))
             var sign = clientID + clientVersion + packageName + deviceID + timestamp
             for algorithm in algorithms {
@@ -179,9 +179,9 @@ public enum XunleiShare {
                                        "meta": ["client_version": clientVersion, "package_name": packageName,
                                                 "user_id": userID, "timestamp": timestamp, "captcha_sign": "1." + sign],
                                        "redirect_uri": "xlaccsdk01://xunlei.com/callback?state=harbor"]
-            let answer = try await request("https://xluser-ssl.xunlei.com/v1/shield/captcha/init", method: "POST", body: body)
+            let answer = try await request("https://xluser-ssl.xunlei.com/v1/shield/captcha/init", method: "POST", body: body, failure: failure)
             guard let token = answer["captcha_token"] as? String, !token.isEmpty else {
-                throw TVError.unsupported(L10n.text("Xunlei didn't return this share's file list. Try again."))
+                throw TVError.unsupported(failure?("captcha") ?? L10n.text("Xunlei didn't return this share's file list. Try again."))
             }
             return token
         }
@@ -222,32 +222,59 @@ public enum XunleiShare {
 
         func ownFiles(parentID: String, account: XunleiAccount) async throws -> [CloudFile] {
             var files: [CloudFile] = []
+            var seenIDs = Set<String>()
+            var seenTokens = Set<String>()
             var pageToken = ""
+            let plainDate = ISO8601DateFormatter()
+            let fractionalDate = ISO8601DateFormatter()
+            fractionalDate.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
             for _ in 0..<50 {
-                var query = [("parent_id", parentID), ("limit", "100"), ("thumbnail_size", "SIZE_SMALL"),
-                             ("with_audit", "true"), ("space", ""),
+                // The parameters AList's thunder driver lists with, page_token included from the
+                // first page: without them a folder's next_page_token can repeat the same page.
+                let query = [("parent_id", parentID), ("limit", "100"), ("thumbnail_size", "SIZE_SMALL"),
+                             ("with_audit", "true"), ("space", ""), ("__type", "drive"),
+                             ("refresh", "true"), ("__sync", "true"), ("page_token", pageToken),
                              ("filters", "{\"phase\":{\"eq\":\"PHASE_TYPE_COMPLETE\"},\"trashed\":{\"eq\":false}}")]
-                if !pageToken.isEmpty { query.append(("page_token", pageToken)) }
-                let answer = try await drive("/drive/v1/files", query: query, account: account)
+                let answer = try await drive("/drive/v1/files", query: query, account: account,
+                                             failure: { L10n.text("Xunlei couldn't list this folder (%@). Try again.", $0) })
                 let items = answer["files"] as? [[String: Any]] ?? []
-                files += items.compactMap { item in
-                    guard let id = item["id"] as? String, let name = item["name"] as? String, !name.isEmpty else { return nil }
+                var added = 0
+                for item in items {
+                    guard let id = item["id"] as? String, !id.isEmpty,
+                          let name = item["name"] as? String, !name.isEmpty,
+                          seenIDs.insert(id).inserted else { continue }
                     let folder = (item["kind"] as? String) == "drive#folder"
                     let size = (item["size"] as? NSNumber)?.int64Value ?? Int64(item["size"] as? String ?? "") ?? 0
-                    let modified = (item["modified_time"] as? String).flatMap { ISO8601DateFormatter().date(from: $0) }
-                    return CloudFile(id: id, name: name, isFolder: folder, size: folder ? 0 : size, modified: modified)
+                    let modified = (item["modified_time"] as? String).flatMap { plainDate.date(from: $0) ?? fractionalDate.date(from: $0) }
+                    files.append(CloudFile(id: id, name: name, isFolder: folder,
+                                           size: folder ? 0 : max(0, size), modified: modified))
+                    added += 1
                 }
                 pageToken = answer["next_page_token"] as? String ?? ""
-                if items.isEmpty || pageToken.isEmpty { break }
+                // Stop on an empty page, no next token, a token already used, or a page that
+                // added nothing new: each of those repeats forever otherwise, piling duplicate
+                // ids into the list until SwiftUI crashes on them.
+                if items.isEmpty || added == 0 || pageToken.isEmpty || !seenTokens.insert(pageToken).inserted { break }
+                if files.count >= CloudFiles.listLimit { break }
             }
             return files
         }
 
         func delete(_ id: String, account: XunleiAccount) async throws {
-            _ = try await drive("/drive/v1/files/trash", method: "POST", body: ["ids": [id]], account: account)
+            // AList's thunder driver trashes with PATCH /files/{id}/trash and an empty body; the
+            // browser driver batches with POST /files:batchTrash. POST /files/trash (R3/R4) is
+            // not an endpoint at all: the drive answered "unimplemented" and nothing deleted.
+            let failure: (String) -> String = { L10n.text("Xunlei couldn't delete this file (%@). Try again.", $0) }
+            do {
+                _ = try await drive("/drive/v1/files/\(id)/trash", method: "PATCH", body: [:], account: account, failure: failure)
+            } catch {
+                _ = try await drive("/drive/v1/files:batchTrash", method: "POST",
+                                    body: ["ids": [id], "space": ""], account: account, failure: failure)
+            }
             // Out of the recycle bin too, or a full drive stays full. If this half is refused the
             // file is still out of its folder, so don't fail the delete over it.
-            _ = try? await drive("/drive/v1/files", method: "DELETE", body: ["ids": [id], "space": ""], account: account)
+            _ = try? await drive("/drive/v1/files:batchDelete", method: "POST",
+                                 body: ["ids": [id], "space": ""], account: account, failure: failure)
         }
 
         func refresh(_ account: XunleiAccount) async throws -> XunleiAccount {
@@ -267,20 +294,22 @@ public enum XunleiShare {
         }
 
         private func drive(_ path: String, query: [(String, String)] = [], method: String = "GET",
-                           body: [String: Any]? = nil, account: XunleiAccount? = nil) async throws -> [String: Any] {
+                           body: [String: Any]? = nil, account: XunleiAccount? = nil,
+                           failure: ((String) -> String)? = nil) async throws -> [String: Any] {
             var components = URLComponents()
             components.scheme = "https"; components.host = "api-pan.xunlei.com"; components.path = path
             if !query.isEmpty { components.queryItems = query.map { URLQueryItem(name: $0.0, value: $0.1) } }
             guard let url = components.url else { throw TVError.invalidURL }
-            var headers = ["x-captcha-token": try await captchaToken(action: "\(method):\(path)")]
+            var headers = ["x-captcha-token": try await captchaToken(action: "\(method):\(path)", failure: failure)]
             if let account, let access = account.accessToken, !access.isEmpty {
                 headers["Authorization"] = "Bearer " + access
             }
-            return try await request(url.absoluteString, method: method, body: body, headers: headers)
+            return try await request(url.absoluteString, method: method, body: body, headers: headers, failure: failure)
         }
 
         private func request(_ address: String, method: String, body: [String: Any]? = nil,
-                             headers: [String: String] = [:]) async throws -> [String: Any] {
+                             headers: [String: String] = [:],
+                             failure: ((String) -> String)? = nil) async throws -> [String: Any] {
             guard let url = URL(string: address) else { throw TVError.invalidURL }
             var request = URLRequest(url: url)
             request.httpMethod = method
@@ -298,7 +327,8 @@ public enum XunleiShare {
             let status = (response as? HTTPURLResponse)?.statusCode ?? 0
             if let error = answer["error"] as? String, !error.isEmpty, answer["files"] == nil {
                 Diagnostics.shared.record(.warning, "files", "xunlei \(method) \(url.path) status=\(status) error=\(error)")
-                throw TVError.unsupported(L10n.text("Xunlei didn't return this share's file list (%@). Try again.", error))
+                // The caller's own wording: a failed delete must not read as a share listing.
+                throw TVError.unsupported(failure?(error) ?? L10n.text("Xunlei didn't return this share's file list (%@). Try again.", error))
             }
             return answer
         }

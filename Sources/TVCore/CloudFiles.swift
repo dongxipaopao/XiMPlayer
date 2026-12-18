@@ -181,7 +181,27 @@ public enum CloudFiles {
         case .alist(let server) where server.isFnOS: files = try await FnOS.shared.list(server, id: folder)
         case .alist(let server): files = try await AList.shared.list(server, path: folder, password: password)
         }
-        return CloudFile.arranged(files)
+        return CloudFile.arranged(sanitized(files))
+    }
+
+    /// The most rows one folder listing hands the UI. A folder with more than this (a Xunlei
+    /// transfer folder every play adds to, say) still opens and can be cleared out from the top.
+    public static let listLimit = 3000
+
+    /// One row per id, no empty ids or names, capped. Drives page their listings, and a page
+    /// token or page number the server ignores repeats the same page: the duplicates then reach
+    /// SwiftUI's `ForEach`/`List` as duplicate identifiers, which crashes the list outright
+    /// (Xunlei's transfer folder, R4). Every drive goes through here, so none can do that again.
+    static func sanitized(_ files: [CloudFile]) -> [CloudFile] {
+        var seen = Set<String>()
+        var kept: [CloudFile] = []
+        kept.reserveCapacity(min(files.count, listLimit))
+        for file in files {
+            guard !file.id.isEmpty, !file.name.isEmpty, seen.insert(file.id).inserted else { continue }
+            kept.append(file)
+            if kept.count >= listLimit { break }
+        }
+        return kept
     }
 
     /// The channel that plays `file`. Its history entry is the folder's, as a series is one entry

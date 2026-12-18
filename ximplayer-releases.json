@@ -2,6 +2,28 @@
   "releases": [
     {
       "version": "1.8.34",
+      "build": 125,
+      "date": "2026-12-18",
+      "links": {
+        "ios": "https://github.com/dongxipaopao/xiplayer_ipa_back/releases/download/ximplayer-v1.8.34-r5/XiMPlayer-iOS-1.0.34R5.ipa",
+        "tvos": "https://github.com/dongxipaopao/xiplayer_ipa_back/releases/download/ximplayer-v1.8.34-r5/XiMPlayer-tvOS-1.0.34R5.ipa"
+      },
+      "features": [
+        {
+          "symbol": "folder.badge.gearshape",
+          "title": {
+            "en": "Xunlei browsing crash and delete fixed",
+            "zh-Hans": "迅雷浏览闪退与删除修复"
+          },
+          "detail": {
+            "en": "Opening a big Xunlei folder (such as the transfer folder) no longer crashes: repeated pages are de-duplicated, empty ids dropped, listings capped, and rows render a page at a time behind Show More. The same guard covers every drive. Long-press delete now uses Xunlei's real trash endpoint (it answered 'unimplemented' before) and also purges the recycle bin so space comes back; failures say delete failed, not share list.",
+            "zh-Hans": "进迅雷大文件夹（如「我的转存」）不再闪退：分页重复自动去重、空 id 过滤、列表上限、行分批渲染（显示更多），其他网盘同类问题一并防护。长按删除改走迅雷正确的回收站接口（之前报 unimplemented），并顺带彻底删除释放空间；失败提示也改成准确的删除失败文案。"
+          }
+        }
+      ]
+    },
+    {
+      "version": "1.8.34",
       "build": 124,
       "date": "2026-12-18",
       "links": {

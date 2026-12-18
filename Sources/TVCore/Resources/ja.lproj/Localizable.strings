@@ -2675,3 +2675,7 @@
 "This file will be deleted from %@." = "このファイルが%@から削除されます。";
 "Deleting from %@ isn't supported here yet." = "%@からの削除はまだ対応していません。";
 "Refresh this folder, then delete again." = "このフォルダを更新してからもう一度削除してください。";
+"Xunlei couldn't delete this file (%@). Try again." = "Xunleiで削除できませんでした（%@）。もう一度お試しください。";
+"Xunlei couldn't list this folder (%@). Try again." = "Xunleiがこのフォルダの一覧を返しませんでした（%@）。もう一度お試しください。";
+"Show More (%lld more)" = "さらに表示（あと %lld 件）";
+"Showing the first %lld items. Delete files you no longer need, then reopen this folder to see the rest." = "最初の %lld 件を表示しています。不要なファイルを削除してから、このフォルダを開き直してください。";
