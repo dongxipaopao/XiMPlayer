@@ -1611,6 +1611,118 @@ struct PanSouBrowseView: View {
     }
 }
 
+
+/// The 「频道搜索」 page: type a channel name, @name or t.me link, open its public
+/// preview and browse its resources without joining or subscribing.
+struct TelegramChannelSearchView: View {
+    let origin: URL
+    let jarURL: URL?
+    @State private var query = ""
+    @State private var results: [TelegramSource.ChannelInfo] = []
+    @State private var searched = false
+    @State private var busy = false
+    @State private var error: String?
+    @State private var history: [String] = UserDefaults.standard.stringArray(forKey: "telegram.channelHistory") ?? []
+    #if os(tvOS)
+    @FocusState private var queryFocused: Bool
+    #endif
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                HStack(spacing: 12) {
+                    TextField("输入频道名 / @频道 / t.me 链接", text: $query)
+                        .padding(.horizontal, 14).padding(.vertical, 10)
+                        .background(Color.secondary.opacity(0.12), in: RoundedRectangle(cornerRadius: 12))
+                        #if !os(tvOS)
+                        .submitLabel(.search)
+                        .autocorrectionDisabled()
+                        .textInputAutocapitalization(.never)
+                        #endif
+                        .onSubmit { search() }
+                        #if os(tvOS)
+                        .focused($queryFocused)
+                        #endif
+                        .accessibilityIdentifier("tgsearch.query")
+                    Button(L10n.text("Search")) { search() }
+                        .controlButton(prominent: true)
+                        .disabled(busy || query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        .accessibilityIdentifier("tgsearch.search")
+                }
+                if busy {
+                    HStack(spacing: 12) { ProgressView(); Text("正在打开频道预览…").font(.subheadline).foregroundStyle(.secondary) }
+                        .padding(.vertical, 24)
+                } else if let error {
+                    EmptyResults(symbol: "exclamationmark.triangle", title: "频道打开失败", message: error)
+                } else if !searched {
+                    if !history.isEmpty {
+                        Text(L10n.text("Recent searches")).font(.subheadline).foregroundStyle(.secondary)
+                        ChipRow {
+                            HStack(spacing: 8) {
+                                ForEach(history, id: \.self) { name in
+                                    Chip(title: "@" + name) { query = name; search() }
+                                }
+                            }.padding(.vertical, 4)
+                        }
+                    }
+                    EmptyResults(symbol: "magnifyingglass", title: "频道搜索",
+                                 message: "输入公开频道名就能直接浏览频道内资源，不用加入频道，也不用订阅。")
+                } else {
+                    LazyVStack(alignment: .leading, spacing: 10) {
+                        ForEach(results) { info in
+                            RouteLink { SiteView(site: TelegramSource.browseSite(info.channel), origin: origin, jarURL: jarURL) } label: {
+                                HStack(spacing: 12) {
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        Text(info.title).font(.headline).lineLimit(2).multilineTextAlignment(.leading)
+                                        Text("@\(info.channel) · 最近 \(info.posts) 条").font(.subheadline).foregroundStyle(.secondary)
+                                    }
+                                    Spacer(minLength: 0)
+                                    Image(systemName: "chevron.right").foregroundStyle(.secondary)
+                                }
+                                .padding(.horizontal, 16).padding(.vertical, 12)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 14))
+                                .contentShape(Rectangle())
+                            }.cardButton()
+                        }
+                    }
+                }
+            }
+            .pageContainer()
+        }
+        #if os(tvOS)
+        .defaultFocus($queryFocused, true)
+        #endif
+    }
+
+    private func search() {
+        let typed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !typed.isEmpty, !busy else { return }
+        let names = TelegramSource.channels(typed: typed)
+            ?? URL(string: typed).flatMap(TelegramSource.channel).map { [$0] }
+            ?? [typed.trimmingCharacters(in: CharacterSet(charactersIn: "@ "))]
+        busy = true; error = nil
+        Task { @MainActor in
+            defer { busy = false }
+            var found: [TelegramSource.ChannelInfo] = []
+            var failure: String?
+            for name in names {
+                do { found.append(try await TelegramSource.lookup(name)) }
+                catch { failure = error.localizedDescription }
+            }
+            results = found
+            searched = true
+            if found.isEmpty { error = failure ?? "没找到这个公开频道，检查频道名。" }
+            else {
+                history = Array((found.map(\.channel) + history).reduce(into: [String]()) { out, name in
+                    if !out.contains(name) { out.append(name) }
+                }.prefix(12))
+                UserDefaults.standard.set(history, forKey: "telegram.channelHistory")
+            }
+        }
+    }
+}
+
 struct SiteBrowseView: View {
     @Environment(Store.self) private var store
     @Environment(\.dismiss) private var dismiss
@@ -1732,6 +1844,8 @@ struct SiteBrowseView: View {
                 bilibiliTVSpace
             } else if site.isPanSou {
                 PanSouBrowseView(site: site, origin: origin, jarURL: jarURL)
+            } else if site.isTelegramSearch {
+                TelegramChannelSearchView(origin: origin, jarURL: jarURL)
             } else {
                 ScrollViewReader { scroller in
                 ScrollView {

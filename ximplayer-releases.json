@@ -19,6 +19,17 @@
             "en": "UC shares are now read end to end as a guest, exactly like the reference script: an account-issued share token was making the download link throttled even when asked for as a guest.",
             "zh-Hans": "UC 分享全程免登录读取，和参考脚本一致：之前登录账号签发的分享令牌会让直链被限速，哪怕免登录取链也只有约190KB/s。"
           }
+        },
+        {
+          "symbol": "magnifyingglass",
+          "title": {
+            "en": "Telegram channel search",
+            "zh-Hans": "TG 频道搜索"
+          },
+          "detail": {
+            "en": "Type a channel name to browse its public preview without joining. Resource posts with an ad footer (vip115hot) are no longer hidden as promotions.",
+            "zh-Hans": "输入频道名直接浏览公开频道资源，不用加入。带广告尾巴的资源帖（如 vip115hot）不再被推广过滤误杀。"
+          }
         }
       ]
     },

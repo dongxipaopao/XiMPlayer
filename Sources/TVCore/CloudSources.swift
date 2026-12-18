@@ -56,7 +56,8 @@ extension Subscription {
     public func withCloudFiles() -> Subscription {
         let extra = CloudFilesSource.sites().filter { site in !sites.contains { $0.key == site.key } }
         let pansou = sites.contains { $0.isPanSou } ? [] : [PanSouSource.site()]
-        return Subscription(origin: origin, importedAt: importedAt, sites: pansou + sites + extra, lives: lives, raw: raw)
+        let tgSearch = sites.contains { $0.isTelegramSearch } ? [] : [TelegramSource.searchSite()]
+        return Subscription(origin: origin, importedAt: importedAt, sites: pansou + tgSearch + sites + extra, lives: lives, raw: raw)
     }
 }
 
@@ -83,7 +84,7 @@ extension Site {
     var yingxia: [String: JSONValue] { raw["yingxia"]?.object ?? [:] }
     /// A source the app provides itself: Yingxia's own (from its subscription) or a drive in Cloud Files.
     /// It never falls back to a subscription's JAR.
-    public var isBuiltIn: Bool { isCloudFiles || isTelegram || isPanSou || yingxia["builtin"].map { if case .bool(true) = $0 { true } else { false } } == true }
+    public var isBuiltIn: Bool { isCloudFiles || isTelegram || isPanSou || isTelegramSearch || yingxia["builtin"].map { if case .bool(true) = $0 { true } else { false } } == true }
     public var isBilibili: Bool { key == Bilibili.siteKey }
     /// The service account whose sign-in the source uses ("bilibili"), if any.
     public var account: String? { yingxia["account"]?.string }

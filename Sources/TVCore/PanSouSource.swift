@@ -393,4 +393,5 @@ public enum PanSouSource {
 extension Site {
     /// The built-in 「盘搜」 channel.
     public var isPanSou: Bool { key == PanSouSource.key }
+    public var isTelegramSearch: Bool { key == TelegramSource.searchKey }
 }

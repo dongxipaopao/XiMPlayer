@@ -67,6 +67,38 @@ public enum TelegramSource {
         Subscription(origin: origin, importedAt: Date(), sites: [site(channel, host: Self.origin(of: origin))], lives: [], raw: [:])
     }
 
+    public static let searchKey = "builtin.telegramsearch"
+    /// The built-in 「频道搜索」 entry: type a channel name, @name or t.me link and browse
+    /// its public preview without joining or subscribing.
+    public static func searchSite() -> Site {
+        let raw: [String: JSONValue] = ["key": .string(searchKey), "name": .string("频道搜索"), "type": .number(3),
+                                        "api": .string(api), "searchable": .number(1), "quickSearch": .number(1)]
+        return Site(key: searchKey, name: "频道搜索", type: 3, api: api, raw: raw)
+    }
+
+    /// A channel to browse without joining: its ordinary source, not added to subscriptions.
+    public static func browseSite(_ channel: String) -> Site { site(channel) }
+
+    public struct ChannelInfo: Equatable, Sendable, Identifiable {
+        public let channel: String
+        public let title: String
+        public let posts: Int
+        public var id: String { channel }
+    }
+
+    /// Whether a public channel exists and what it is called, from its preview page.
+    public static func lookup(_ channel: String, http: HTTPClient = HTTPClient()) async throws -> ChannelInfo {
+        let html = try await fetchPage("s/\(channel)", host: "t.me", http: http)
+        let found = posts(in: html, channel: channel)
+        guard !found.isEmpty else {
+            throw TVError.unsupported(L10n.text("This Telegram channel's public preview is empty. Only public channels can be added, and some public channels do not show their posts in the web preview."))
+        }
+        var title = first("<title>([^<]+)</title>", in: html) ?? channel
+        title = HTMLText.plain(title).replacingOccurrences(of: " – Telegram", with: "")
+            .replacingOccurrences(of: " - Telegram", with: "").trimmingCharacters(in: .whitespaces)
+        return ChannelInfo(channel: channel, title: title.isEmpty ? channel : title, posts: found.count)
+    }
+
     static func site(_ channel: String, host: String = "t.me") -> Site {
         let key = keyPrefix + channel.lowercased(), name = "@\(channel)"
         var ext: [String: JSONValue] = ["channel": .string(channel)]
@@ -99,6 +131,9 @@ public enum TelegramSource {
 
     /// Advertising and promotion posts: ad and sponsorship wording, or a post with nothing to play whose text only points elsewhere.
     static func isPromo(_ post: Post) -> Bool {
+        // A resource post (structured title, drive links) stays even when its footer
+        // carries an ad line (vip115hot appends a USDT ad to every post).
+        if !post.links.isEmpty, structured(post.text).title != nil { return false }
         let text = post.text.lowercased()
         let words = ["广告", "推广", "赞助", "招商", "代理", "开户", "博彩", "彩票", "棋牌", "返水", "充值", "加盟", "合作联系", "商务合作", "广告位", "sponsored", "advertisement"]
         if words.contains(where: { text.contains($0) }) { return true }
