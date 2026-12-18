@@ -1142,7 +1142,7 @@ struct Chip: View {
                     VStack(spacing: 0) { Text(title).lineLimit(1); EpisodeFileDetail(detail: subtitle) }
                 } else if let maxWidth {
                     // The slot is what is left of the cap after the row's padding and extras.
-                    let extras = (mark ? 27 : 0) + (read ? 19 : 0) + (dot != nil ? 17 : 0)
+                    let extras: CGFloat = (mark ? 27 : 0) + (read ? 19 : 0) + (dot != nil ? 17 : 0)
                     SourceMarqueeText(text: title, slotWidth: max(40, maxWidth - 8 - extras))
                         .opacity(read && !selected ? 0.6 : 1)
                 } else {
