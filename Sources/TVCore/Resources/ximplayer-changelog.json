@@ -19,6 +19,17 @@
             "en": "Opening a big Xunlei folder (such as the transfer folder) no longer crashes: repeated pages are de-duplicated, empty ids dropped, listings capped, and rows render a page at a time behind Show More. The same guard covers every drive. Long-press delete now uses Xunlei's real trash endpoint (it answered 'unimplemented' before) and also purges the recycle bin so space comes back; failures say delete failed, not share list.",
             "zh-Hans": "进迅雷大文件夹（如「我的转存」）不再闪退：分页重复自动去重、空 id 过滤、列表上限、行分批渲染（显示更多），其他网盘同类问题一并防护。长按删除改走迅雷正确的回收站接口（之前报 unimplemented），并顺带彻底删除释放空间；失败提示也改成准确的删除失败文案。"
           }
+        },
+        {
+          "symbol": "person.crop.circle.badge.checkmark",
+          "title": {
+            "en": "UC two-step sign-in (TV token)",
+            "zh-Hans": "UC 两步登录（TV token）"
+          },
+          "detail": {
+            "en": "UC now shows both sign-in steps in Cloud Drive Accounts: account, then TV token. Get the TV token by approving a code in UC Browser; with it, UC shares and your own UC files play the original without a membership. The membership prompt now names the missing step.",
+            "zh-Hans": "网盘账号页 UC 明确两步状态：账号已登录 / TV token 已获取，缺哪步提示补哪步。点「获取 TV token」用 UC 浏览器扫码确认后，UC 分享和自己网盘文件不用会员也能播原画；会员提示也会指明缺的是哪一步。"
+          }
         }
       ]
     },

@@ -36,7 +36,7 @@ actor QuarkFiles {
         }
     }
 
-    private var name: String { service == .quark ? L10n.text("Quark") : "UC" }
+    var name: String { service == .quark ? L10n.text("Quark") : "UC" }
     private var api: String { service == .quark ? "https://drive-pc.quark.cn/1/clouddrive" : "https://pc-api.uc.cn/1/clouddrive" }
     var query: String { service == .quark ? "pr=ucpro&fr=pc&uc_param_str=" : "pr=UCBrowser&fr=pc&uc_param_str=" }
     private var referer: String { service == .quark ? "https://pan.quark.cn/" : "https://drive.uc.cn/" }
@@ -82,7 +82,13 @@ actor QuarkFiles {
                 let source = try await original(id, name: name)
                 return CloudStreams.register(source) { [self] in try? await original(id, name: name) }
             } catch TVError.unsupported(let reason) where CloudFile.kind(of: name) == .video {
-                Diagnostics.shared.record(.info, "files", "\(service) original refused, using the transcoded copy: \(reason)")
+                Diagnostics.shared.record(.info, "files", "\(service) original refused: \(reason)")
+                // UC's TV token plays the original without membership; only then the transcoded copy.
+                if service == .uc, let tv = try? await UcTvToken.download(id, name: name) {
+                    Diagnostics.shared.record(.info, "files", "uc tv token original ok")
+                    return CloudStreams.register(tv) { try? await UcTvToken.download(id, name: name) }
+                }
+                Diagnostics.shared.record(.info, "files", "\(service) using the transcoded copy")
             }
         }
         guard CloudFile.kind(of: name) == .video else { throw CloudFilesError.unsupportedFormat((name as NSString).pathExtension) }

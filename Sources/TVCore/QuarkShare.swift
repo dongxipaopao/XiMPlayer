@@ -111,6 +111,21 @@ public enum QuarkShare {
         // A UC share plays straight from the share, with nothing saved to the viewer's drive: the original
         // when it plays as stored, else the drive's transcoded preview (`/file/v2/play`), marked as a copy.
         if share.uc {
+            // Both UC steps done (account + TV token): save the share into the viewer's drive and
+            // play the original through UC's TV API, membership or not. Any failure falls through
+            // to the share's own routes below.
+            if file.size > 0, CloudFile.playsOriginal(file.name), signedIn(uc: true), UcTvToken.isSaved {
+                do {
+                    let account = QuarkFiles.uc
+                    let saved = try await account.save(file, share: share, stoken: stoken)
+                    if let tv = try await UcTvToken.download(saved, name: file.name) {
+                        Diagnostics.shared.record(.info, "files", "uc share: tv token original ok")
+                        return CloudStreams.register(tv) { try? await UcTvToken.download(saved, name: file.name) }
+                    }
+                } catch {
+                    Diagnostics.shared.record(.info, "files", "uc share: tv token route failed (\(error.localizedDescription)), trying the share itself")
+                }
+            }
             if file.size > 0, CloudFile.playsOriginal(file.name) {
                 do { return try await drive.playShared(file, share: share, stoken: stoken) }
                 catch let originalError {
@@ -346,6 +361,17 @@ extension QuarkFiles {
         return link
     }
 
+    /// The membership wall, naming the UC step that's missing: the account, or its TV token.
+    static func membershipMessage() -> String {
+        if !QuarkShare.signedIn(uc: true) {
+            return L10n.text("This UC share needs a membership to play as it is. Sign in to UC under Cloud Drive Accounts (account first, then the TV token) and try again, or play another source.")
+        }
+        if !UcTvToken.isSaved {
+            return L10n.text("You're signed in to UC, but the TV token (step 2) is missing, so this share asks for a membership. Get the TV token under Settings, Cloud Drive Accounts, UC, then play again, or choose another source.")
+        }
+        return L10n.text("This UC share needs a membership to play as it is, even with the TV token. Play another source.")
+    }
+
     /// A share file's own download link, asked of the share rather than of a saved copy, so nothing lands in the
     /// viewer's drive. The link plays as the file itself.
     func playShared(_ file: QuarkShare.ShareFile, share: QuarkShare.Address, stoken: String) async throws -> URL {
@@ -361,14 +387,14 @@ extension QuarkFiles {
         // a fraction of the real file. Never hand that to the player as the episode.
         if file.size > 0, Int64(size) < file.size / 2 {
             Diagnostics.shared.record(.warning, "files", "share download is \(size) of \(file.size) bytes: membership wall, not the video")
-            throw TVError.unsupported(L10n.text("This share needs a UC Drive membership to play. Sign in to UC Drive under Cloud Drive Accounts and try again, or play another source."))
+            throw TVError.unsupported(Self.membershipMessage())
         }
         // The wall can also claim the real size in JSON while serving a short clip: ask the
         // CDN for the first bytes and compare its Content-Range total with the file's size.
         // A probe that itself fails proves nothing and never blocks playback.
         if file.size > 0, let total = await probedLength(url), total < file.size / 2 {
             Diagnostics.shared.record(.warning, "files", "share CDN serves \(total) of \(file.size) bytes: membership wall, not the video")
-            throw TVError.unsupported(L10n.text("This share needs a UC Drive membership to play. Sign in to UC Drive under Cloud Drive Accounts and try again, or play another source."))
+            throw TVError.unsupported(Self.membershipMessage())
         }
         let source = CloudStreams.Source(url: url, headers: cdnHeaders, length: size, name: file.name)
         return CloudStreams.register(source) { [self] in await sharedSource(file, share: share, stoken: stoken, size: size) }
@@ -401,7 +427,7 @@ extension QuarkFiles {
         if let folder = try await list("0").first(where: { $0.isFolder && $0.name == QuarkShare.transferFolderName }) { return folder.id }
         let answer = try await call("/file?\(query)", body: ["pdir_fid": "0", "file_name": QuarkShare.transferFolderName, "dir_path": "", "dir_init_lock": false])
         guard let fid = (answer["data"] as? [String: Any])?["fid"] as? String, !fid.isEmpty else {
-            throw TVError.unsupported(L10n.text("Quark couldn't make the transfer folder."))
+            throw TVError.unsupported(L10n.text("%@ couldn't make the transfer folder.", name))
         }
         return fid
     }
@@ -440,7 +466,7 @@ extension QuarkFiles {
             "fid_list": [file.fid], "fid_token_list": [file.token], "to_pdir_fid": folder,
             "pwd_id": share.id, "stoken": stoken, "pdir_fid": "0", "scene": "link"])
         guard let task = (answer["data"] as? [String: Any])?["task_id"] as? String, !task.isEmpty else {
-            throw TVError.unsupported(L10n.text("Quark didn't start saving this video."))
+            throw TVError.unsupported(L10n.text("%@ didn't start saving this video.", name))
         }
         for attempt in 0..<40 {
             let state = try await call("/task?\(query)&task_id=\(task)&retry_index=\(attempt)")
@@ -449,14 +475,14 @@ extension QuarkFiles {
             case 2:
                 if let fid = ((data?["save_as"] as? [String: Any])?["save_as_top_fids"] as? [String])?.first { Self.recordTransfer(fid); return fid }
                 if let copy = try await list(folder).first(where: { !$0.isFolder && $0.name == file.name }) { Self.recordTransfer(copy.id); return copy.id }
-                throw TVError.unsupported(L10n.text("Quark didn't start saving this video."))
+                throw TVError.unsupported(L10n.text("%@ didn't start saving this video.", name))
             case 3, 4, 5:
-                throw TVError.unsupported((data?["message"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? L10n.text("Quark couldn't save this video to your drive (is there space left?)."))
+                throw TVError.unsupported((data?["message"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? L10n.text("%@ couldn't save this video to your drive (is there space left?).", name))
             default:
                 try await Task.sleep(nanoseconds: 700_000_000)
             }
         }
-        throw TVError.unsupported(L10n.text("Quark took too long to save this video."))
+        throw TVError.unsupported(L10n.text("%@ took too long to save this video.", name))
     }
 
     /// Clears the transfer folder's contents (the folder stays). Returns how many items were removed.
