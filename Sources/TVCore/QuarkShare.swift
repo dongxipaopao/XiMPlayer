@@ -46,6 +46,9 @@ public enum QuarkShare {
         let name: String
         let isFolder: Bool
         let size: Int64
+        /// The folder the file was listed under, when the listing walked into one:
+        /// a multi-title collection keeps one folder per title.
+        var folder = ""
     }
 
     /// Whether the viewer is signed in to the share's drive, so its saved cookie is used automatically.
@@ -75,22 +78,32 @@ public enum QuarkShare {
     }
 
     /// Every video in a share (one level of folders deep), in natural name order, capped so a huge share stays a list.
-    static func videos(of share: Address, drive: QuarkFiles? = nil, limit: Int = 200) async throws -> [ShareFile] {
+    static func videos(of share: Address, drive: QuarkFiles? = nil, limit: Int = 5000) async throws -> [ShareFile] {
         let drive = drive ?? listingDrive(for: share, signedIn: signedIn(uc: share.uc))
         let stoken = try await drive.shareToken(share)
         var found: [ShareFile] = []
-        var folders: [(fid: String, token: String)] = [("0", "")]
+        var folders: [(fid: String, token: String, name: String)] = [("0", "", "")]
         var depth = 0
+        // A short-drama collection holds ten titles of 40–88 episodes in one share:
+        // keep them all (the old 200 cap cut it mid-way), grouped by their folder
+        // (the title), episodes in natural order inside it.
         while !folders.isEmpty, depth < 3, found.count < limit {
-            var next: [(fid: String, token: String)] = []
+            var next: [(fid: String, token: String, name: String)] = []
             for folder in folders {
                 for file in try await drive.shareList(share, stoken: stoken, folder: folder.fid, folderToken: folder.token) {
-                    if file.isFolder { next.append((file.fid, file.token)) } else if CloudFile.kind(of: file.name) == .video { found.append(file) }
+                    if file.isFolder { next.append((file.fid, file.token, file.name)) }
+                    else if CloudFile.kind(of: file.name) == .video {
+                        var video = file; video.folder = folder.name; found.append(video)
+                    }
                 }
             }
             folders = next; depth += 1
         }
-        return Array(found.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }.prefix(limit))
+        return Array(found.sorted {
+            let byFolder = $0.folder.localizedStandardCompare($1.folder)
+            return byFolder != .orderedSame ? byFolder == .orderedAscending
+                : $0.name.localizedStandardCompare($1.name) == .orderedAscending
+        }.prefix(limit))
     }
 
     /// Saves one video of a share into the transfer folder and gives the local address that plays it.
@@ -474,7 +487,7 @@ extension QuarkFiles {
     }
 
     /// The total length the CDN claims for a download link, from a one-kilobyte range probe.
-    private func probedLength(_ url: URL, headers: [String: String]) async -> Int64? {
+    func probedLength(_ url: URL, headers: [String: String]) async -> Int64? {
         var request = URLRequest(url: url)
         for (field, value) in headers { request.setValue(value, forHTTPHeaderField: field) }
         request.setValue("bytes=0-1023", forHTTPHeaderField: "Range")

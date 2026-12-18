@@ -241,6 +241,12 @@ extension BaiduFiles {
         let name: String
         var path = ""
         var size: Int64 = 0
+        /// The folder the file sits in, as the share names it: a multi-title collection
+        /// (短剧合集) keeps one folder per title, each holding its own 第1集…第N集.
+        var folder: String {
+            let parent = (path as NSString).deletingLastPathComponent
+            return (parent as NSString).lastPathComponent
+        }
     }
 
     /// Opens a share link and plays its first video from the share itself, with nothing saved to the signed-in
@@ -256,6 +262,11 @@ extension BaiduFiles {
     /// The share page verified and its ids read: the extraction code is posted when the first load
     /// is the code page, then the page is loaded again for its embedded file list.
     private func openShare(_ link: BaiduShareLink) async throws -> (html: String, sid: String, uk: String, sekey: String) {
+        // BDCLND belongs to one share: a saved cookie's, or the last share's, value
+        // must not ride into this share (the reference script strips it and takes the
+        // fresh randsk from verify). With it gone the first load is the code page,
+        // verify runs, and this share's own BDCLND is set for the reload.
+        jar.remove("BDCLND")
         let page = try await loadSharePage(link)
         var html = page.html
         var sekey = ""
@@ -288,10 +299,10 @@ extension BaiduFiles {
         // as the fallback for when the client API refuses (T566).
         let sekeyFinal = sekey
         do {
-            let source = try await shareDirectSource(video, shareID: sid, shareUK: uk, sekey: sekeyFinal)
+            let source = try await shareDirectSource(video, link: link, shareID: sid, shareUK: uk, sekey: sekeyFinal)
             Diagnostics.shared.record(.info, "files", "baidu share: direct link ok, playing the original without saving")
             return CloudStreams.register(source) { [self] in
-                try? await shareDirectSource(video, shareID: sid, shareUK: uk, sekey: sekeyFinal)
+                try? await shareDirectSource(video, link: link, shareID: sid, shareUK: uk, sekey: sekeyFinal)
             }
         } catch CloudFilesError.signInRequired(let name) { throw CloudFilesError.signInRequired(name) }
         catch {
@@ -333,6 +344,7 @@ extension BaiduFiles {
     /// a folder of someone else's files, so it has to be saved before this account's APIs can stream it.
     /// Already-saved copies are reused, so opening the same line twice never makes duplicates (#2811).
     func saveFirstVideo(from link: BaiduShareLink) async throws -> (path: String, name: String) {
+        jar.remove("BDCLND") // one share's permission cookie never rides into another
         // A fresh page seeds BAIDUID/csrfToken; its redirect reveals the `surl` verify needs.
         let page = try await loadSharePage(link)
         var shareID = Self.shareValue("shareid", in: page.html)
@@ -426,7 +438,11 @@ extension BaiduFiles {
             }
         }
         var depth = 0
-        while !folders.isEmpty, depth < 3, found.count < 200 {
+        // A short-drama collection holds ten titles of 40–88 episodes in one share
+        // (550-odd files): the old 200 cap cut it mid-way and, sorted by file name
+        // alone, every title's 第1集 clustered at the top. Keep them all, grouped
+        // by their folder (the title), episodes in natural order inside it.
+        while !folders.isEmpty, depth < 3, found.count < 5000 {
             var next: [String] = []
             for folder in folders {
                 let items = try await listShareItems(folder: folder, shareID: shareID, shareUK: shareUK, sekey: sekey)
@@ -435,7 +451,11 @@ extension BaiduFiles {
             }
             folders = next; depth += 1
         }
-        return Array(found.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }.prefix(200))
+        return Array(found.sorted {
+            let byFolder = $0.folder.localizedStandardCompare($1.folder)
+            return byFolder != .orderedSame ? byFolder == .orderedAscending
+                : $0.name.localizedStandardCompare($1.name) == .orderedAscending
+        }.prefix(5000))
     }
 
     /// The signed-in account's numeric id, which the Android client's request signature mixes in.
@@ -444,10 +464,10 @@ extension BaiduFiles {
         let (data, _) = try await send(url)
         let answer = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
         let fields = (answer["data"] as? [String: Any])?["fields"] as? [String: Any]
-        guard let uid = (fields?["uid"] as? String).flatMap({ $0.isEmpty ? nil : $0 }) ?? Self.number(fields?["uid"]).map({ String($0) }) else {
-            throw TVError.unsupported(L10n.text("Baidu Netdisk didn't return the account's id."))
-        }
-        return uid
+        // The reference script signs with "default_uid" when the account id won't
+        // read, rather than refusing to play at all.
+        return (fields?["uid"] as? String).flatMap({ $0.isEmpty ? nil : $0 })
+            ?? Self.number(fields?["uid"]).map({ String($0) }) ?? "default_uid"
     }
 
     private static func sha1(_ text: String) -> String {
@@ -456,29 +476,53 @@ extension BaiduFiles {
 
     /// The Android client asks `share/list` with `origin=dlna` and a request signed from the account's BDUSS; the
     /// answer's `dlink` plays the shared file itself, with nothing saved to the drive (T566).
-    private func shareDirectSource(_ video: SharedVideo, shareID sid: String, shareUK uk: String, sekey: String) async throws -> CloudStreams.Source {
+    private func shareDirectSource(_ video: SharedVideo, link: BaiduShareLink, shareID sid: String, shareUK uk: String,
+                                   sekey: String) async throws -> CloudStreams.Source {
         guard let bduss = jar["BDUSS"], !bduss.isEmpty else { throw CloudFilesError.signInRequired(name) }
         let uid = try await userID()
         let devuid = "73CED981D0F186D12BC18CAE1684FFD5|VSRCQTF6W"
-        let stamp = String(Int64(Date().timeIntervalSince1970 * 1000))
-        let rand = Self.sha1(Self.sha1(bduss) + uid + "ebrcUYiuxaZv2XGu7KIYKxUrqfnOfpDF" + stamp + devuid + "11.30.2ae5821440fab5e1a61a025f014bd8972")
-        let query: [(String, String)] = [("shareid", sid), ("uk", uk), ("fid", video.fsID), ("sekey", sekey),
-                                         ("origin", "dlna"), ("devuid", devuid), ("clienttype", "1"),
-                                         ("channel", "android_12_zhao_bd-netdisk_1024266h"), ("version", "11.30.2"),
-                                         ("time", stamp), ("rand", rand)]
-        guard let url = URL(string: "https://pan.baidu.com/share/list?" + Self.query(query)) else { throw TVError.invalidURL }
         let agent = "netdisk;P2SP;2.2.91.136;android-android;"
-        let (data, _) = try await send(url, extraHeaders: ["User-Agent": agent])
-        let answer = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
-        guard let item = (answer["list"] as? [[String: Any]])?.first,
-              let link = item["dlink"] as? String, !link.isEmpty, let address = URL(string: link) else {
+        // As the reference TG script asks: app version 12.0.0 in the signature and
+        // the query, the fresh BDCLND on the request, and on errno -9 one fresh
+        // verify and a second ask before giving up.
+        func ask(_ sekey: String) async throws -> [String: Any] {
+            let stamp = String(Int64(Date().timeIntervalSince1970 * 1000))
+            let rand = Self.sha1(Self.sha1(bduss) + uid + "ebrcUYiuxaZv2XGu7KIYKxUrqfnOfpDF" + stamp + devuid
+                                 + "12.0.0ae5821440fab5e1a61a025f014bd8972")
+            let query: [(String, String)] = [("shareid", sid), ("uk", uk), ("fid", video.fsID), ("sekey", sekey),
+                                             ("origin", "dlna"), ("devuid", devuid), ("clienttype", "1"),
+                                             ("channel", "android_12_zhao_bd-netdisk_1024266h"), ("version", "12.0.0"),
+                                             ("time", stamp), ("rand", rand)]
+            guard let url = URL(string: "https://pan.baidu.com/share/list?" + Self.query(query)) else { throw TVError.invalidURL }
+            let (data, _) = try await send(url, referer: "https://pan.baidu.com/", extraHeaders: ["User-Agent": agent])
+            return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
+        }
+        var answer = try await ask(sekey)
+        if Self.number(answer["errno"]) == -9, !link.password.isEmpty {
+            Diagnostics.shared.record(.info, "files", "baidu share: dlink errno -9, verifying again and retrying")
+            let randsk = try await verify(link, surl: link.surl)
+            answer = try await ask(randsk.removingPercentEncoding ?? randsk)
+        }
+        let items = (answer["list"] as? [[String: Any]]) ?? (answer["info"] as? [[String: Any]]) ?? []
+        // The single-file answer sometimes carries only the dlink; a named file must
+        // be this episode, never another one from the collection.
+        let item = items.first { Self.number($0["fs_id"]).map(String.init) == video.fsID }
+            ?? (items.count == 1 && Self.number(items[0]["fs_id"]) == nil ? items[0] : nil)
+        guard Self.number(answer["errno"]) == 0, let item,
+              let dlink = item["dlink"] as? String, !dlink.isEmpty else {
             let code = Self.number(answer["errno"]) ?? -1
+            Diagnostics.shared.record(.warning, "files", "baidu share: dlink errno=\(code) items=\(items.count)")
             throw Self.failure(code, message: answer["errmsg"] as? String ?? answer["show_msg"] as? String, drive: name, status: 200)
         }
-        // The cookies ride along: without them Baidu answers the link's redirect with its sign-in page (a 200 the
-        // player reads as broken media), which played as the bare "This operation couldn't be completed" (T576).
-        return CloudStreams.Source(url: address, headers: ["User-Agent": agent, "Referer": "https://pan.baidu.com", "Cookie": jar.header],
-                                   length: Int(video.size), name: video.name, cookieHosts: Self.downloadHosts)
+        // Only the devuid separator is escaped: iOS re-encodes a bare `|` by
+        // re-encoding the whole address, turning the signature's %2F/%3D into
+        // %252F/%253D and breaking it (the reference script's playback fix).
+        guard let address = URL(string: dlink.replacingOccurrences(of: "|", with: "%7C")) else { throw TVError.invalidURL }
+        // The signed link plays with UA/Referer alone; the account cookie is only
+        // for asking, as the reference script plays it. Carrying the cookie to the
+        // CDN is what answered signed-in playback with the sign-in page.
+        return CloudStreams.Source(url: address, headers: ["User-Agent": agent, "Referer": "https://pan.baidu.com/"],
+                                   length: Int(video.size), name: video.name)
     }
 
     /// List a folder of the share. The parameters mirror the ones the drive's own share page sends.
@@ -620,7 +664,9 @@ extension BaiduFiles {
         // A share page lists and verifies as a guest (BAIDUID/BDCLND from the page itself); the saved
         // account's cookies ride along when there are any, and only the direct-link path needs BDUSS.
         let saved = account().trimmingCharacters(in: .whitespacesAndNewlines)
-        if saved.contains("BDUSS"), saved != signedIn { signedIn = saved; jar = CookieJar(saved) }
+        if saved.contains("BDUSS"), saved != signedIn {
+            signedIn = saved; jar = CookieJar(saved); jar.remove("BDCLND")
+        }
         var fields = headers
         if let referer = referer { fields["Referer"] = referer }
         for (key, value) in extraHeaders { fields[key] = value }

@@ -41,6 +41,28 @@
             "en": "Discover detail now matches PanSou and Telegram results whose titles wrap the name in brackets and quality notes, instead of showing no playable source.",
             "zh-Hans": "发现页详情现在能匹配盘搜/TG 里带括号画质标注的标题，不再暂无可用资源。"
           }
+        },
+        {
+          "symbol": "play.circle",
+          "title": {
+            "en": "Baidu playback fix",
+            "zh-Hans": "百度登录播放修复"
+          },
+          "detail": {
+            "en": "Baidu shares play exactly as the reference script does: fresh per-share permission, app version 12.0.0 signing, the | in the signed link escaped, and UA/Referer-only playback headers. UC cloud files use the same full-speed chain instead of the membership wall.",
+            "zh-Hans": "百度分享照参考脚本原样播放：每分享新鲜权限、12.0.0 签名、直链里的 | 转义、播放只带 UA/Referer。UC 云盘文件也走同一条满速链路，不再播会员墙。"
+          }
+        },
+        {
+          "symbol": "rectangle.stack",
+          "title": {
+            "en": "Collections grouped by title",
+            "zh-Hans": "多剧合集按剧名筛选"
+          },
+          "detail": {
+            "en": "A share holding several shows (one folder per title, each with its own episode 1) now shows title capsules above the episodes and keeps every episode, instead of a mixed list capped at 200.",
+            "zh-Hans": "一个分享装多部剧（每剧一个文件夹、各有第1集）时，选集上方出现剧名胶囊按剧筛选，集数不再截断到200集混排。"
+          }
         }
       ]
     },

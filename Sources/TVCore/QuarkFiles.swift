@@ -85,7 +85,9 @@ actor QuarkFiles {
         if CloudFile.playsOriginal(name) {
             do {
                 let source = try await original(id, name: name)
-                return CloudStreams.register(source) { [self] in try? await original(id, name: name) }
+                return CloudStreams.register(source, parallel: service == .uc ? DriveThreads.uc.count : nil) {
+                    [self] in try? await original(id, name: name)
+                }
             } catch TVError.unsupported(let reason) where CloudFile.kind(of: name) == .video {
                 Diagnostics.shared.record(.info, "files", "\(service) original refused: \(reason)")
                 // UC's TV token plays the original without membership; only then the transcoded copy.
@@ -115,12 +117,42 @@ actor QuarkFiles {
     }
 
     func original(_ id: String, name: String) async throws -> CloudStreams.Source {
-        let answer = try await call("/file/download?\(query)", body: ["fids": [id]])
+        // UC's own drive plays through the same chain as a UC share (the reference TG
+        // script's): the desktop client's UA, `speedup_session`, and playback headers
+        // of UA + the download address itself as Referer, no account cookie. Asked
+        // the browser way, UC answers its own files with the membership-wall clip
+        // or a throttled link instead of the original.
+        var body: [String: Any] = ["fids": [id]]
+        if service == .uc { body["speedup_session"] = "" }
+        let answer = try await call("/file/download?\(query)", body: body)
         guard let item = (answer["data"] as? [[String: Any]])?.first, let address = item["download_url"] as? String,
               let url = URL(string: address), let size = (item["size"] as? NSNumber)?.intValue, size > 0 else {
             throw TVError.unsupported(L10n.text("%@ didn't return a link for this file. Try again.", name))
         }
-        return CloudStreams.Source(url: url, headers: cdnHeaders, length: size, name: name)
+        let headers = service == .uc ? shareHeaders(url) : cdnHeaders
+        if service == .uc {
+            // Never play the wall: when the link serves a fraction of the file's real
+            // size, refuse it so `stream` falls to the TV token, then the transcoded
+            // copy. The real size comes from the file's own info; a probe or info
+            // call that fails proves nothing and never blocks playback.
+            let real = await fileSize(id)
+            if real > 0, Int64(size) < real / 2 {
+                Diagnostics.shared.record(.warning, "files", "uc own download is \(size) of \(real) bytes: membership wall, not the video")
+                throw TVError.unsupported(Self.membershipMessage())
+            }
+            if real > 0, let total = await probedLength(url, headers: headers), total < real / 2 {
+                Diagnostics.shared.record(.warning, "files", "uc own CDN serves \(total) of \(real) bytes: membership wall, not the video")
+                throw TVError.unsupported(Self.membershipMessage())
+            }
+        }
+        return CloudStreams.Source(url: url, headers: headers, length: size, name: name)
+    }
+
+    /// A file's real size from its info, or 0 when the drive won't say.
+    private func fileSize(_ id: String) async -> Int64 {
+        guard let answer = try? await call("/file/info?\(query)&fid=\(id)"),
+              let size = ((answer["data"] as? [String: Any])?["size"] as? NSNumber)?.int64Value else { return 0 }
+        return size
     }
 
     /// The best transcoded copy this account may play: free accounts get the lower resolutions. A share file
@@ -195,6 +227,10 @@ struct CookieJar: Sendable {
     }
     var header: String { names.map { "\($0)=\(values[$0]!)" }.joined(separator: "; ") }
     subscript(name: String) -> String? { values[name] }
+    mutating func remove(_ name: String) {
+        names.removeAll { $0 == name }
+        values[name] = nil
+    }
     mutating func set(_ name: String, _ value: String) {
         if values[name] == nil { names.append(name) }
         values[name] = value

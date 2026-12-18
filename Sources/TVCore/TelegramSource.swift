@@ -317,6 +317,34 @@ public enum TelegramSource {
         return nil
     }
 
+    /// A collection folder's title: "京夜归稚（47集）郭鑫蕊＆林世杰" is the show
+    /// 京夜归稚, the rest is its episode count and cast. Anything else stands as-is.
+    static func folderTitle(_ folder: String) -> String {
+        let name = folder.trimmingCharacters(in: .whitespaces)
+        if let match = name.firstMatch(of: /^(.+?)[（(]\d+\s*集[）)]/) {
+            return String(match.1).trimmingCharacters(in: .whitespaces)
+        }
+        return name
+    }
+
+    /// Whether a share's videos are a multi-title collection: several folders whose
+    /// episode names repeat across them (every title has its own 第1集). Then each
+    /// episode carries its folder's title, so the detail page's title capsules
+    /// filter the playlist per show instead of one mixed list of 第1集s. A single
+    /// show's season folders, or movies with distinct names, stay ungrouped.
+    static func collectionTitles(_ videos: [(folder: String, name: String)]) -> [String: String] {
+        var foldersByName: [String: Set<String>] = [:]
+        for video in videos where !video.folder.isEmpty {
+            foldersByName[video.name, default: []].insert(video.folder)
+        }
+        guard foldersByName.values.contains(where: { $0.count > 1 }) else { return [:] }
+        var titles: [String: String] = [:]
+        for video in videos where !video.folder.isEmpty {
+            titles[video.folder] = folderTitle(video.folder)
+        }
+        return Set(titles.values).count > 1 ? titles : [:]
+    }
+
     /// Every drive share among the episodes becomes its own line （源） — 夸克 / 百度网盘 / 迅雷 side by
     /// side in the detail page — with one episode per video found three folder levels deep in the
     /// share, in ascending episode order. A share that can't be listed stays as its line's single
@@ -368,13 +396,23 @@ public enum TelegramSource {
                     }
                     if let videos = listed, !videos.isEmpty {
                         if share.uc { expandedUC = true } else { expandedQuark = true }
-                        add(label, videos.map { (titled(lineName(($0.name as NSString).deletingPathExtension)),
-                                                  QuarkShare.fileAddress(share, fid: $0.fid)) })
+                        let titles = title == nil
+                            ? collectionTitles(videos.map { (folder: $0.folder, name: $0.name) }) : [:]
+                        add(label, videos.map { video in
+                            let episode = lineName((video.name as NSString).deletingPathExtension)
+                            let grouped = titles[video.folder].map { lineName($0) + titleSeparator + episode }
+                            return (grouped ?? titled(episode), QuarkShare.fileAddress(share, fid: video.fid))
+                        })
                     } else { placeholder(label, (name.isEmpty ? titled(label) : name, address)) }
                 case .baidu(let link):
                     if let videos = try? await BaiduFiles.shared.shareVideos(from: link), !videos.isEmpty {
-                        add(label, videos.map { (titled(lineName(($0.name as NSString).deletingPathExtension)),
-                                                  link.fileAddress(fsID: $0.fsID)) })
+                        let titles = title == nil
+                            ? collectionTitles(videos.map { (folder: $0.folder, name: $0.name) }) : [:]
+                        add(label, videos.map { video in
+                            let episode = lineName((video.name as NSString).deletingPathExtension)
+                            let grouped = titles[video.folder].map { lineName($0) + titleSeparator + episode }
+                            return (grouped ?? titled(episode), link.fileAddress(fsID: video.fsID))
+                        })
                     } else { placeholder(label, (name.isEmpty ? titled(label) : name, address)) }
                 case .yun139(let share):
                     if let videos = try? await Yun139Share.videos(of: share), !videos.isEmpty {
@@ -395,8 +433,20 @@ public enum TelegramSource {
         var out = fields
         out["vod_play_from"] = .string(order.joined(separator: "$$$"))
         out["vod_play_url"] = .string(order.map { flag in
-            lines[flag]!.sorted { episodeOrder(titleAndName($0.name).name, titleAndName($1.name).name) }
-                .map { "\($0.name)$\($0.address)" }.joined(separator: "#")
+            // Titles stay grouped in first-appearance order; episodes ascend inside
+            // their title. Sorting by episode name alone mixed a collection's ten
+            // shows into one list where every 第1集 sat together.
+            var titleOrder: [String: Int] = [:]
+            for episode in lines[flag]! {
+                let title = titleAndName(episode.name).title ?? ""
+                if titleOrder[title] == nil { titleOrder[title] = titleOrder.count }
+            }
+            return lines[flag]!.sorted { a, b in
+                let (ta, tb) = (titleOrder[titleAndName(a.name).title ?? ""] ?? 0,
+                                titleOrder[titleAndName(b.name).title ?? ""] ?? 0)
+                return ta != tb ? ta < tb
+                    : episodeOrder(titleAndName(a.name).name, titleAndName(b.name).name)
+            }.map { "\($0.name)$\($0.address)" }.joined(separator: "#")
         }.joined(separator: "$$$"))
         if expandedQuark || expandedUC {
             let note = expandedQuark
