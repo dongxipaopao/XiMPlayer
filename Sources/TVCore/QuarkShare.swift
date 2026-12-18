@@ -457,9 +457,10 @@ extension QuarkFiles {
             if size <= 0 { size = Int(total) }
         }
         guard size > 0 else { throw TVError.unsupported(L10n.text("UC didn't return a link for this shared video.")) }
-        let source = CloudStreams.Source(url: url, headers: shareHeaders(url), length: size, name: file.name)
+        let length = size
+        let source = CloudStreams.Source(url: url, headers: shareHeaders(url), length: length, name: file.name)
         return CloudStreams.register(source, parallel: service == .uc ? DriveThreads.uc.count : nil) {
-            [self] in await sharedSource(file, share: share, stoken: stoken, size: size)
+            [self] in await sharedSource(file, share: share, stoken: stoken, size: length)
         }
     }
 
