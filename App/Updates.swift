@@ -35,7 +35,7 @@ import TVCore
     /// Newer releases for this platform, newest first. Drives the "New" badges.
     var available: [ReleaseFeed.Release] {
         switch Self.channel {
-        case .direct: feed.updates(after: current)
+        case .direct: feed.updates(after: current, build: build)
         case .testFlight: feed.testFlightUpdates(after: build)
         case .none: []
         }
@@ -56,14 +56,20 @@ import TVCore
     /// The newest release to install, as people will see it once it's installed.
     var latestVersion: String? {
         guard let latest = available.first else { return nil }
-        guard Self.channel == .testFlight, let live = feed.testflight?[ReleaseFeed.platform]?.build else { return latest.version }
+        guard Self.channel == .testFlight, let live = feed.testflight?[ReleaseFeed.platform]?.build else {
+            // Name the R revision too, so a same-version update never reads as the installed one.
+            let base = [ReleaseFeed.bundled, feed].compactMap { $0 }.flatMap(\.releases)
+                .filter { AppVersion($0.version) == AppVersion(latest.version) }.compactMap(\.build).min()
+            if let latestBuild = latest.build, let base { return "\(latest.version) R\(max(1, latestBuild - base + 1))" }
+            return latest.version
+        }
         return "\(current) (\(live))"
     }
     /// "Yingxia 1.7.10 is available", or for testers, where to get it.
     var availableTitle: String? {
         guard let latest = available.first else { return nil }
         guard Self.channel == .testFlight, let live = feed.testflight?[ReleaseFeed.platform]?.build else {
-            return L10n.text("Yingxia %@ is available", latest.version)
+            return L10n.text("Yingxia %@ is available", latestVersion ?? latest.version)
         }
         return L10n.text("New build (%@) in TestFlight", String(live))
     }
@@ -155,7 +161,8 @@ import TVCore
             defaults.set(current, forKey: Keys.lastVersion)
             let lastBuild = defaults.object(forKey: Keys.lastBuild) == nil ? 0 : defaults.integer(forKey: Keys.lastBuild)
             defaults.set(build, forKey: Keys.lastBuild)
-            if previous != nil || returning, previous.map({ AppVersion($0) < AppVersion(current) }) ?? true {
+            if previous != nil || returning,
+               previous.map({ AppVersion($0) < AppVersion(current) }) ?? true || (lastBuild > 0 && lastBuild < build) {
                 // Bundled entries newer than the recorded install carry the notes; the feed is the fallback.
                 let local = (ReleaseFeed.bundled?.releases ?? []).filter { release in
                     guard let releaseBuild = release.build, !release.features(for: ReleaseFeed.platform).isEmpty else { return false }
@@ -207,7 +214,7 @@ import TVCore
     func show() {
         guard !available.isEmpty else { return }
         sheet = .available(available)
-        defaults.set(available.first?.version, forKey: Keys.announced)
+        defaults.set(available.first?.id, forKey: Keys.announced)
     }
 
     func showCurrentNotes() {
@@ -216,8 +223,9 @@ import TVCore
 
     /// Presents a newer release the first time it is seen; later it only shows as a badge.
     private func announce() {
-        guard sheet == nil, let latest = available.first,
-              defaults.string(forKey: Keys.announced).map({ AppVersion($0) < AppVersion(latest.version) }) ?? true else { return }
+        guard sheet == nil, let latest = available.first else { return }
+        // Announced once per version+build, so a later R of the same version announces again.
+        guard defaults.string(forKey: Keys.announced) != latest.id else { return }
         show()
     }
 

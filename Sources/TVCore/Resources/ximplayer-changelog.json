@@ -1,6 +1,77 @@
 {
   "releases": [
     {
+      "version": "1.8.34",
+      "build": 123,
+      "date": "2026-12-18",
+      "links": {
+        "ios": "https://github.com/dongxipaopao/xiplayer_ipa_back/releases/download/ximplayer-v1.8.34-r3/XiMPlayer-iOS-1.0.34R3.ipa",
+        "tvos": "https://github.com/dongxipaopao/xiplayer_ipa_back/releases/download/ximplayer-v1.8.34-r3/XiMPlayer-tvOS-1.0.34R3.ipa"
+      },
+      "features": [
+        {
+          "symbol": "link.badge.plus",
+          "title": {
+            "en": "Drive dead-link precheck",
+            "zh-Hans": "网盘死链预检"
+          },
+          "detail": {
+            "en": "Opening a detail page checks Quark/UC/Baidu/Xunlei share links in the background: dead lines grey out with a Dead badge, slow ones show Checking then Unknown, never a false dead.",
+            "zh-Hans": "进详情页自动后台验夸克/UC/百度网盘/迅雷分享链接：死链源胶囊标灰并标注「失效」，慢链先显示「检测中」、超时显示「未知」，不误杀。"
+          }
+        },
+        {
+          "symbol": "number.circle",
+          "title": {
+            "en": "Revision number fixed",
+            "zh-Hans": "R号显示修复"
+          },
+          "detail": {
+            "en": "Settings now shows the real revision (1.8.34 R3) and update checks recognise R revisions of the same version.",
+            "zh-Hans": "设置页正确显示 R 号（1.8.34 R3），更新检查也能识别同版本的新 R 号。"
+          }
+        }
+      ]
+    },
+    {
+      "version": "1.8.34",
+      "build": 122,
+      "date": "2026-12-18",
+      "links": {},
+      "features": [
+        {
+          "symbol": "capsule",
+          "title": {
+            "en": "Source chips hug their names",
+            "zh-Hans": "源胶囊自适应宽度"
+          },
+          "detail": {
+            "en": "Drive source chips size to their text, long names scroll inside, episode lists show playable videos only, and Telegram proxies race in parallel.",
+            "zh-Hans": "源胶囊按文字自适应宽度，长名胶囊内滚动不重叠；分集只显示可播放视频；TG 三代理并行竞速。"
+          }
+        }
+      ]
+    },
+    {
+      "version": "1.8.34",
+      "build": 121,
+      "date": "2026-12-18",
+      "links": {},
+      "features": [
+        {
+          "symbol": "square.stack.3d.up",
+          "title": {
+            "en": "Drive sources side by side",
+            "zh-Hans": "网盘并列选源"
+          },
+          "detail": {
+            "en": "Quark, UC, Baidu and Xunlei shares each become their own source line, three folder levels deep, with guest-first Quark playback and multi-thread prefetch.",
+            "zh-Hans": "夸克/UC/百度网盘/迅雷分享各自成源并列切换，下探3级目录；夸克免登录优先，多线程分片预取提速。"
+          }
+        }
+      ]
+    },
+    {
       "version": "1.8.32",
       "build": 84,
       "date": "2026-11-29",

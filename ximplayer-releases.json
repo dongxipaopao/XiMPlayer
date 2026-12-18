@@ -1,3 +1,37 @@
 {
-  "releases": []
+  "releases": [
+    {
+      "version": "1.8.34",
+      "build": 123,
+      "date": "2026-12-18",
+      "links": {
+        "ios": "https://github.com/dongxipaopao/xiplayer_ipa_back/releases/download/ximplayer-v1.8.34-r3/XiMPlayer-iOS-1.0.34R3.ipa",
+        "tvos": "https://github.com/dongxipaopao/xiplayer_ipa_back/releases/download/ximplayer-v1.8.34-r3/XiMPlayer-tvOS-1.0.34R3.ipa"
+      },
+      "features": [
+        {
+          "symbol": "link.badge.plus",
+          "title": {
+            "en": "Drive dead-link precheck",
+            "zh-Hans": "网盘死链预检"
+          },
+          "detail": {
+            "en": "Opening a detail page checks Quark/UC/Baidu/Xunlei share links in the background: dead lines grey out with a Dead badge, slow ones show Checking then Unknown, never a false dead.",
+            "zh-Hans": "进详情页自动后台验夸克/UC/百度网盘/迅雷分享链接：死链源胶囊标灰并标注「失效」，慢链先显示「检测中」、超时显示「未知」，不误杀。"
+          }
+        },
+        {
+          "symbol": "number.circle",
+          "title": {
+            "en": "Revision number fixed",
+            "zh-Hans": "R号显示修复"
+          },
+          "detail": {
+            "en": "Settings now shows the real revision (1.8.34 R3) and update checks recognise R revisions of the same version.",
+            "zh-Hans": "设置页正确显示 R 号（1.8.34 R3），更新检查也能识别同版本的新 R 号。"
+          }
+        }
+      ]
+    }
+  ]
 }

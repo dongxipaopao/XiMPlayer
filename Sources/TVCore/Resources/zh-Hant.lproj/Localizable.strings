@@ -2558,3 +2558,7 @@
 "Link dead" = "失效";
 "Checking link" = "檢測中";
 "Link unknown" = "未知";
+"Discard" = "放棄";
+"No Live Playlists" = "暫無直播源";
+"Starting…" = "正在啟動…";
+"Try Next Source" = "換下一個源";

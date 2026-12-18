@@ -94,10 +94,24 @@ public struct ReleaseFeed: Codable, Sendable, Equatable {
         #endif
     }
 
-    /// Releases for `platform` newer than `version`, newest first.
-    public func updates(after version: String, platform: String = ReleaseFeed.platform, intelMac: Bool = ReleaseFeed.isIntelMac) -> [Release] {
+    /// Releases for `platform` newer than `version`/`build`, newest first. A later R revision
+    /// of the same marketing version (same version, higher build) is an update too.
+    public func updates(after version: String, build: Int = 0, platform: String = ReleaseFeed.platform, intelMac: Bool = ReleaseFeed.isIntelMac) -> [Release] {
         let current = AppVersion(version)
-        return newestFirst.filter { AppVersion($0.version) > current && $0.link(for: platform, intelMac: intelMac) != nil }
+        return newestFirst.filter { release in
+            let candidate = AppVersion(release.version)
+            let newer = candidate > current || (candidate == current && (release.build ?? 0) > build)
+            return newer && release.link(for: platform, intelMac: intelMac) != nil
+        }
+    }
+
+    /// The R revision a release carries on its marketing version: its build counted from the
+    /// oldest build of that version in this feed (R1), so "1.8.34 R3" names one package.
+    public func revision(of release: Release) -> Int? {
+        guard let build = release.build,
+              let base = releases.filter { AppVersion($0.version) == AppVersion(release.version) }.compactMap(\.build).min()
+        else { return nil }
+        return max(1, build - base + 1)
     }
 
     /// The releases someone skipped over when updating from `previous` to `current`, newest first.
@@ -129,10 +143,11 @@ public struct ReleaseFeed: Codable, Sendable, Equatable {
         }
     }
 
-    /// Entries from `newer` replace same-version entries here; the rest are kept.
+    /// Entries from `newer` replace same version+build entries here; the rest are kept, so
+    /// several R revisions of one marketing version all survive a merge.
     public func merged(with newer: ReleaseFeed) -> ReleaseFeed {
-        let replaced = Set(newer.releases.map { AppVersion($0.version) })
-        return ReleaseFeed(releases: newer.releases + releases.filter { !replaced.contains(AppVersion($0.version)) },
+        let replaced = Set(newer.releases.map(\.id))
+        return ReleaseFeed(releases: newer.releases + releases.filter { !replaced.contains($0.id) },
                            testflight: newer.testflight ?? testflight)
     }
 
@@ -143,7 +158,13 @@ public struct ReleaseFeed: Codable, Sendable, Equatable {
         return try? JSONDecoder().decode(ReleaseFeed.self, from: data)
     }
 
-    private var newestFirst: [Release] { releases.sorted { AppVersion($0.version) > AppVersion($1.version) } }
+    private var newestFirst: [Release] {
+        releases.sorted {
+            AppVersion($0.version) != AppVersion($1.version)
+                ? AppVersion($0.version) > AppVersion($1.version)
+                : ($0.build ?? 0) > ($1.build ?? 0)
+        }
+    }
 
     public static func fetch(_ url: URL = address, session: URLSession = .shared) async throws -> ReleaseFeed {
         let request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
