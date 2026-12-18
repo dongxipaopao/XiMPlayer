@@ -1131,6 +1131,10 @@ struct Chip: View {
     /// A capped chip width (source switching): the chip hugs its name up to this width, and a
     /// longer name marquees inside instead of widening the chip past it.
     var maxWidth: CGFloat? = nil
+    /// A small status word after the title (失效 / 检测中 / 未知 for a drive share line).
+    var badge: String? = nil
+    /// Greyed out, such as a drive share line whose link is dead. Still tappable.
+    var dimmed = false
     let action: () -> Void
     @Environment(\.stripDrag) private var drag
     var body: some View {
@@ -1143,13 +1147,16 @@ struct Chip: View {
                 } else if let maxWidth {
                     // The slot is what is left of the cap after the row's padding and extras.
                     let extras: CGFloat = (mark ? 27 : 0) + (read ? 19 : 0) + (dot != nil ? 17 : 0)
+                        + (badge.map { CGFloat($0.count) * 15 + 5 } ?? 0)
                     SourceMarqueeText(text: title, slotWidth: max(40, maxWidth - 8 - extras))
                         .opacity(read && !selected ? 0.6 : 1)
                 } else {
                     Text(title).lineLimit(1).opacity(read && !selected ? 0.6 : 1)
                 }
+                if let badge { Text(badge).font(.system(size: 13, weight: .medium)).opacity(0.65).lineLimit(1) }
                 if let dot { Image(systemName: "circle.fill").font(.system(size: 12)).foregroundStyle(dot) }
             }.padding(.horizontal, 4).frame(maxWidth: maxWidth).clipped().frame(maxWidth: fill ? .infinity : nil)
+            .opacity(dimmed && !selected ? 0.45 : 1)
         }.accessibilityAddTraits(selected ? [.isSelected] : [])
         #if os(tvOS)
         button.buttonStyle(TVChipStyle(selected: selected))

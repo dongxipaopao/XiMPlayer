@@ -2578,3 +2578,6 @@
 "Download Threads" = "Download Threads";
 "%lld threads" = "%lld threads";
 "Threads each drive may use to prefetch playback in parallel. More is not always faster: past the cap a drive throttles or flags the account, so the limit is %lld." = "Threads each drive may use to prefetch playback in parallel. More is not always faster: past the cap a drive throttles or flags the account, so the limit is %lld.";
+"Link dead" = "Dead";
+"Checking link" = "Checking";
+"Link unknown" = "Unknown";

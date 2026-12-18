@@ -1414,6 +1414,10 @@ struct SourceStrip: View {
         let name: String
         var count: Int? = nil
         var dot: Color? = nil
+        /// A small status word after the name (失效 / 检测中 / 未知 for a drive share line).
+        var badge: String? = nil
+        /// Greyed out, such as a drive share line whose link is dead. Still tappable.
+        var dimmed = false
     }
     let items: [Item]
     let selection: String
@@ -1425,7 +1429,8 @@ struct SourceStrip: View {
         ScrollStrip(scrollTo: selection, leftLabel: "Scroll sources left", rightLabel: "Scroll sources right") {
             HStack(spacing: 6) {
                 ForEach(items) { item in
-                    let chip = SourceChip(name: item.name, count: item.count, dot: item.dot, selected: item.id == selection) { select(item.id) }
+                    let chip = SourceChip(name: item.name, count: item.count, dot: item.dot, badge: item.badge,
+                                          dimmed: item.dimmed, selected: item.id == selection) { select(item.id) }
                     Group {
                         if let actions { chip.contextMenu { actions(item.id) } } else { chip }
                     }
@@ -1625,6 +1630,8 @@ private struct SourceChip: View {
     let name: String
     var count: Int? = nil
     var dot: Color? = nil
+    var badge: String? = nil
+    var dimmed = false
     let selected: Bool
     let action: () -> Void
     @State private var hovering = false
@@ -1641,7 +1648,9 @@ private struct SourceChip: View {
                 // name marquees. The slot is the cap minus padding and the symbol/count/dot beside it.
                 let extras = (label.symbol != nil || name == CloudSources.site(where: \.isBilibili)?.name ? 24 : 0)
                     + (count.map { String($0).count * 8 + 6 } ?? 0) + (dot != nil ? 13 : 0)
+                    + (badge.map { $0.count * 13 + 6 } ?? 0)
                 SourceMarqueeText(text: label.title, slotWidth: max(36, 150 - 24 - CGFloat(extras)))
+                if let badge { Text(badge).font(.system(size: 11, weight: .medium)).opacity(0.65).lineLimit(1) }
                 if let count { Text("\(count)").monospacedDigit().opacity(0.55) }
                 if let dot { Image(systemName: "circle.fill").font(.system(size: 7)).foregroundStyle(dot) }
             }
@@ -1652,6 +1661,7 @@ private struct SourceChip: View {
             .clipped()
             .glassOrFill(glass ? (selected ? GlassStyle.regular.tint(Brand.accent).interactive() : .regular.interactive()) : nil, fill, in: Capsule())
             .contentShape(Capsule())
+            .opacity(dimmed && !selected ? 0.45 : 1)
         }
         .buttonStyle(.plain)
         .onHover { hovering = $0 }

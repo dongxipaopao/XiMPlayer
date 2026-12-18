@@ -2555,3 +2555,6 @@
 "Download Threads" = "下載執行緒數";
 "%lld threads" = "%lld 執行緒";
 "Threads each drive may use to prefetch playback in parallel. More is not always faster: past the cap a drive throttles or flags the account, so the limit is %lld." = "每個網盤播放時多執行緒分片預取的執行緒數。不是越多越快：超過上限網盤會限速或風控，所以上限 %lld。";
+"Link dead" = "失效";
+"Checking link" = "檢測中";
+"Link unknown" = "未知";

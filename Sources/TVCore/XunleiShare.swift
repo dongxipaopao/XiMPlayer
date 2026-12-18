@@ -81,6 +81,15 @@ public enum XunleiShare {
         return found.prefix(200).map { Episode(name: $0.name, address: fileAddress(share, fid: $0.id)) }
     }
 
+    /// Whether the share still lists: true when it answers with files, false when it answers
+    /// empty. Throws whatever the listing threw, so the caller can tell a refusal from a
+    /// network failure (`DriveShareProbe`).
+    static func probe(_ text: String) async throws -> Bool {
+        guard let share = address(text) else { return false }
+        let root = try await Client(account: signedInAccount()).shareList(share, parentID: nil)
+        return !root.files.isEmpty
+    }
+
     /// Plays one episode: restore it into the signed-in drive, then its original link.
     static func play(_ text: String) async throws -> URL {
         guard let share = address(text) else { throw TVError.invalidURL }
@@ -221,7 +230,7 @@ public enum XunleiShare {
             let status = (response as? HTTPURLResponse)?.statusCode ?? 0
             if let error = answer["error"] as? String, !error.isEmpty, answer["files"] == nil {
                 Diagnostics.shared.record(.warning, "files", "xunlei \(method) \(url.path) status=\(status) error=\(error)")
-                throw TVError.unsupported(L10n.text("Xunlei didn't return this share's file list. Try again."))
+                throw TVError.unsupported(L10n.text("Xunlei didn't return this share's file list (%@). Try again.", error))
             }
             return answer
         }

@@ -2684,6 +2684,8 @@ struct VideoDetailView: View {
     @State private var choosingQuality = false
     @State private var synopsisExpanded = false
     @State private var selectedFlag: String?
+    /// Drive share lines' link health （夸克/UC/百度/迅雷）, probed as the detail opens.
+    @State private var shareHealth: [String: DriveShareHealth] = [:]
     /// 倒序: the episode lists show the last episode first. Remembered for every video.
     @AppStorage("episodesReversed") private var reversesEpisodes = false
     /// Play takes over focus from the loading placeholder; otherwise nothing is focused once details load.
@@ -3093,6 +3095,7 @@ struct VideoDetailView: View {
             try Task.checkCancellation()
             await workOutEpisodeInfo(value.episodes)
             detail = value
+            probeShareLines(value.episodes)
             // Start on the line watched last (#362), else on one that can play: not one from a drive the viewer has no
             // way to sign in to.
             if selectedFlag == nil { selectedFlag = watchedFlag ?? CloudDrive.preferredFlag(flags) }
@@ -3107,6 +3110,27 @@ struct VideoDetailView: View {
             // The loading placeholder that held focus is gone: Retry in the hero takes it.
             Task { try? await Task.sleep(for: .milliseconds(100)); playFocused = true }
             #endif
+        }
+    }
+    /// Drive share lines check their links in the background as the detail opens: expanded
+    /// lines are alive, bare shares probe concurrently, dead ones grey out with 失效.
+    /// Nothing here blocks the page, and a slow drive reads 未知， never a false 失效.
+    private func probeShareLines(_ episodes: [Episode]) {
+        let (health, probes) = DriveShareProbe.initial(episodes: episodes)
+        shareHealth = health
+        for (flag, address) in probes {
+            Task {
+                let result = await DriveShareProbe.probe(address)
+                if shareHealth[flag] == .checking { shareHealth[flag] = result }
+            }
+        }
+    }
+    private func shareBadge(_ flag: String) -> String? {
+        switch shareHealth[flag] {
+        case .dead: L10n.text("Link dead")
+        case .checking: L10n.text("Checking link")
+        case .unknown: L10n.text("Link unknown")
+        case .alive, nil: nil
         }
     }
     /// What this device knows shows at once; otherwise the lookup starts once the source's details are in (their
@@ -3459,6 +3483,10 @@ struct VideoDetailView: View {
                         Spacer(minLength: 8)
                         if flags.count == 1, !activeFlag.isEmpty {
                             Text(SourceLabel(activeFlag).text).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                                .opacity(shareHealth[activeFlag] == .dead ? 0.45 : 1)
+                            if let badge = shareBadge(activeFlag) {
+                                Text(badge).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                            }
                         }
                     }
                     flagPicker
@@ -3473,13 +3501,17 @@ struct VideoDetailView: View {
             ChipRow {
                 HStack(spacing: 8) {
                     ForEach(flags, id: \.self) { flag in
-                        Chip(title: flag.isEmpty ? L10n.text("Play") : flag, selected: flag == activeFlag, maxWidth: 220) { selectedFlag = flag }
+                        Chip(title: flag.isEmpty ? L10n.text("Play") : flag, selected: flag == activeFlag, maxWidth: 220,
+                             badge: shareBadge(flag), dimmed: shareHealth[flag] == .dead) { selectedFlag = flag }
                             .accessibilityIdentifier("discover.sources.flag.\(flag.isEmpty ? "play" : flag)")
                     }
                 }
             }.tvFocusSection()
             #else
-            SourceStrip(items: flags.map { .init(id: $0, name: $0.isEmpty ? L10n.text("Play") : $0) }, selection: activeFlag) { selectedFlag = $0 }
+            SourceStrip(items: flags.map {
+                .init(id: $0, name: $0.isEmpty ? L10n.text("Play") : $0,
+                      badge: shareBadge($0), dimmed: shareHealth[$0] == .dead)
+            }, selection: activeFlag) { selectedFlag = $0 }
             #endif
         }
     }
