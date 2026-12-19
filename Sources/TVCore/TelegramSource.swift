@@ -440,6 +440,9 @@ public enum TelegramSource {
             if let held = placeholders[flag] { lines[flag] = [held] }
         }
         order.removeAll { lines[$0]!.isEmpty }
+        // The viewer asked for no Telegram entry in the netdisk source filter: when drive
+        // lines exist, the post's own Telegram line is dropped from the filter row.
+        if order.contains(where: { $0 != "Telegram" }) { order.removeAll { $0 == "Telegram" } }
         // Drive lines keep the order the post wrote them; a leftover original line (the post's own
         // video) stays first only when it holds something that isn't a drive share.
         var out = fields
