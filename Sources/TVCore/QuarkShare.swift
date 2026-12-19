@@ -335,7 +335,7 @@ extension QuarkFiles {
             files += items.compactMap { item in
                 guard let fid = item["fid"] as? String, let name = item["file_name"] as? String else { return nil }
                 var file = QuarkShare.ShareFile(fid: fid, token: item["share_fid_token"] as? String ?? "", name: name,
-                                            isFolder: item["dir"] as? Bool ?? (item["dir"] as? NSNumber)?.intValue == 1,
+                                            isFolder: (item["dir"] as? Bool) ?? ((item["dir"] as? NSNumber)?.intValue == 1),
                                             size: (item["size"] as? NSNumber)?.int64Value ?? 0)
                 file.markedVideo = (item["obj_category"] as? String) == "video"
                     || (item["category"] as? NSNumber)?.intValue == 1 || (item["category"] as? String) == "1"
