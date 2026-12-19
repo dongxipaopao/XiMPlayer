@@ -25,7 +25,7 @@ public enum QuarkShare {
         guard let components = URLComponents(string: text), let linkHost = components.host?.lowercased(),
               linkHost == host || ucHosts.contains(linkHost) else { return nil }
         let parts = components.path.split(separator: "/").map(String.init)
-        guard parts.count >= 2, parts[0] == "s", !parts[1].isEmpty, parts[1].allSatisfy({ $0.isLetter || $0.isNumber }) else { return nil }
+        guard parts.count >= 2, parts[0] == "s", !parts[1].isEmpty, parts[1].allSatisfy({ $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" }) else { return nil }
         let items = components.queryItems ?? []
         return Address(id: parts[1], passcode: items.first { $0.name == "pwd" }?.value ?? "", fid: items.first { $0.name == "fid" }?.value, uc: linkHost != host)
     }
@@ -121,6 +121,7 @@ public enum QuarkShare {
             stoken = try await drive.shareToken(share)
         }
         var target: ShareFile?
+        var targetParent = "0"
         var folders: [(fid: String, token: String)] = [("0", "")]
         var depth = 0
         while target == nil, !folders.isEmpty, depth < 3 {
@@ -128,8 +129,8 @@ public enum QuarkShare {
             for folder in folders {
                 for file in try await drive.shareList(share, stoken: stoken, folder: folder.fid, folderToken: folder.token) {
                     if file.isFolder { next.append((file.fid, file.token)) }
-                    else if let wanted = share.fid { if file.fid == wanted { target = file } }
-                    else if target == nil, CloudFile.kind(of: file.name) == .video { target = file }
+                    else if let wanted = share.fid { if file.fid == wanted { target = file; targetParent = folder.fid } }
+                    else if target == nil, CloudFile.kind(of: file.name) == .video { target = file; targetParent = folder.fid }
                 }
             }
             folders = next; depth += 1
@@ -148,7 +149,21 @@ public enum QuarkShare {
                     Diagnostics.shared.record(.info, "files", "uc share: guest original ok")
                     return url
                 } catch {
-                    Diagnostics.shared.record(.info, "files", "uc share: guest original failed (\(error.localizedDescription)), trying the TV token")
+                    Diagnostics.shared.record(.info, "files", "uc share: guest original failed (\(error.localizedDescription)), refreshing the share file and retrying as guest")
+                    // As tg.js does (cpRefreshShareFile): a stale stoken/share_fid_token pair
+                    // is answered with the membership wall; ask for a fresh token, re-list
+                    // the file's folder under it, and download again — still no account.
+                    do {
+                        let fresh = try await QuarkFiles.ucGuest.shareToken(share)
+                        let relisted = try await QuarkFiles.ucGuest.shareList(share, stoken: fresh, folder: targetParent)
+                        if let again = relisted.first(where: { $0.fid == file.fid }) {
+                            let url = try await QuarkFiles.ucGuest.playShared(again, share: share, stoken: fresh)
+                            Diagnostics.shared.record(.info, "files", "uc share: guest original ok after refresh")
+                            return url
+                        }
+                    } catch {
+                        Diagnostics.shared.record(.info, "files", "uc share: guest refresh retry failed (\(error.localizedDescription)), trying the TV token")
+                    }
                 }
                 // Both UC steps done (account + TV token): save into the viewer's drive and
                 // play the original through UC's TV API, on UC's thread count.
@@ -453,8 +468,9 @@ extension QuarkFiles {
         var body: [String: Any] = ["fids": [file.fid], "fids_token": [file.token], "pwd_id": share.id, "stoken": stoken]
         if service == .uc { body["speedup_session"] = "" }
         let answer = try await call("/file/download?\(query)", body: body)
-        guard let item = (answer["data"] as? [[String: Any]])?.first, let address = item["download_url"] as? String,
-              let url = URL(string: address) else {
+        let items = (answer["data"] as? [[String: Any]]) ?? []
+        guard let item = items.first(where: { ($0["fid"] as? String) == file.fid }) ?? (items.count == 1 ? items.first : nil),
+              let address = item["download_url"] as? String, let url = URL(string: address) else {
             throw TVError.unsupported(L10n.text("UC didn't return a link for this shared video."))
         }
         var size = (item["size"] as? NSNumber)?.intValue ?? Int(file.size)
@@ -492,7 +508,8 @@ extension QuarkFiles {
         for (field, value) in headers { request.setValue(value, forHTTPHeaderField: field) }
         request.setValue("bytes=0-1023", forHTTPHeaderField: "Range")
         request.timeoutInterval = 10
-        guard let (_, response) = try? await URLSession.shared.data(for: request),
+        let probeSession = URLSession(configuration: .ephemeral)
+        guard let (_, response) = try? await probeSession.data(for: request),
               let http = response as? HTTPURLResponse else { return nil }
         if let range = http.value(forHTTPHeaderField: "Content-Range"),
            let total = range.split(separator: "/").last.flatMap({ Int64($0) }) { return total }
