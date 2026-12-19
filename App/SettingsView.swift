@@ -1244,8 +1244,8 @@ struct FormSettingsView: View {
             Button(store.importing ? L10n.text("Importing…") : L10n.text("Add Subscription")) { add() }
                 .prominentButton().disabled(!canAdd)
         }
-        .fileImporter(isPresented: $choosesFile, allowedContentTypes: SubscriptionFile.types) { result in
-            if case .success(let file) = result { Task { await store.importSubscriptionFile(file) } }
+        .fileImporter(isPresented: $choosesFile, allowedContentTypes: SubscriptionFile.types, allowsMultipleSelection: true) { result in
+            if case .success(let files) = result { Task { for file in files { await store.importSubscriptionFile(file) } } }
         }
     }
     #endif
@@ -1849,7 +1849,7 @@ struct AddSubscriptionSheet: View {
                             .foregroundStyle(.primary)
                     }
                     .disabled(store.importing)
-                } footer: { Text(L10n.text("A TVBox JSON subscription, an M3U or TXT live playlist, or one Python (.py) or JavaScript (.js) spider.")) }
+                } footer: { Text(L10n.text("A TVBox JSON subscription, an M3U or TXT live playlist, or Python (.py) / JavaScript (.js) spiders. Several files can be picked at once.")) }
             }.settingsRows() }
             .settingsForm(L10n.text("Add Subscription"))
             .toolbar {
@@ -1868,10 +1868,10 @@ struct AddSubscriptionSheet: View {
         // reaches an app inside LiveContainer (its security scope goes to the container), so the picker answered
         // nothing there and the tap looked dead. A copy lands in the app's own Inbox on any install.
         .sheet(isPresented: $choosesFile) {
-            CopyingDocumentPicker(types: SubscriptionFile.types) { file in
+            CopyingDocumentPicker(types: SubscriptionFile.types, multiple: true) { files in
                 choosesFile = false
                 Task {
-                    await store.importSubscriptionFile(file)
+                    for file in files { await store.importSubscriptionFile(file) }
                     if store.importError == nil { dismiss() }
                 }
             } onCancel: { choosesFile = false }
@@ -3543,7 +3543,7 @@ private struct BackupSubscriptionsPage: View {
         .settingsForm(L10n.text("Back Up or Restore"))
         .sheet(item: $share) { ActivityView(url: $0.url) }
         .sheet(isPresented: $picking) {
-            CopyingDocumentPicker(types: [.json], onPick: picked, onCancel: { picking = false })
+            CopyingDocumentPicker(types: [.json], onPick: { if let file = $0.first { picked(file) } }, onCancel: { picking = false })
         }
         .alert(L10n.text("Set a backup password"), isPresented: $settingPassword) {
             SecureField(L10n.text("Password (6+ characters)"), text: $password)

@@ -13,3 +13,8 @@
 "%lld threads" = "%lld 线程";
 "Threads each drive may use to prefetch playback in parallel. More is not always faster: past the cap a drive throttles or flags the account, so the limit is %lld." = "每个网盘播放时多线程分片预取的线程数。不是越多越快：超过上限网盘会限速或风控，所以上限 %lld。";
 "Global Search" = "全局搜索";
+"Add from File…" = "从文件添加…";
+"Add from Phone" = "从手机添加";
+"A TVBox JSON subscription, an M3U or TXT live playlist, or Python (.py) / JavaScript (.js) spiders. Several files can be picked at once." = "TVBox JSON 订阅、M3U / TXT 直播列表，或 Python（.py）/ JavaScript（.js）源，可多选文件一次添加。";
+"Scan the code with a phone or computer on the same Wi-Fi, then paste an address or upload files (several .py/.js at once)." = "用同一 Wi-Fi 下的手机或电脑扫码，粘贴地址或上传文件（.py/.js 可多选）。";
+"Received %lld file(s): %@. Add them?" = "收到 %lld 个文件：%@。添加吗？";

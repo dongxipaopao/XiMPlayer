@@ -232,6 +232,8 @@ struct MusicExtensionReceiveScreen: View {
     private(set) var address: String?
     private(set) var pendingLink: String?
     private(set) var pendingName = ""
+    /// Files uploaded from the phone (py/js spiders, JSON, M3U, TXT), waiting for the TV's confirm.
+    private(set) var pendingFiles: [(name: String, text: String)] = []
     private(set) var note: String?
     private var server: MusicExtensionReceiver.Server?
 
@@ -251,10 +253,18 @@ struct MusicExtensionReceiveScreen: View {
         }
     }
 
-    func stop() { server?.stop(); server = nil; address = nil; pendingLink = nil }
+    func stop() { server?.stop(); server = nil; address = nil; pendingLink = nil; pendingFiles = [] }
 
     /// The first line is the link, an optional second line its name. Only a web address is taken.
     private func received(_ text: String) -> Bool {
+        // A file upload arrives as one JSON envelope per file; several can queue up.
+        if let data = text.data(using: .utf8),
+           let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+           let name = object["fileName"] as? String, let body = object["text"] as? String {
+            let clean = (name as NSString).lastPathComponent
+            guard !clean.isEmpty, !clean.hasPrefix("."), body.count <= 4_000_000, pendingFiles.count < 50 else { return false }
+            pendingFiles.append((clean, body)); note = nil; return true
+        }
         guard pendingLink == nil else { return false }
         let lines = text.split(separator: "\n", omittingEmptySubsequences: false).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
         guard let link = lines.first, !link.isEmpty, link.count < 2000, (try? WebAddress.resolve(typed: link)) != nil else { return false }
@@ -264,24 +274,40 @@ struct MusicExtensionReceiveScreen: View {
         return true
     }
 
-    func reject() { pendingLink = nil; pendingName = "" }
+    func reject() { pendingLink = nil; pendingName = ""; pendingFiles = [] }
 
     static let page = """
-    <!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-    <title>XiMPlayer</title></head><body style="font-family:-apple-system,sans-serif;max-width:560px;margin:32px auto;padding:0 16px">
-    <h2>Add a subscription</h2>
-    <p>Paste a subscription address (TVBox JSON) or a live list (M3U or TXT). It is sent to your Apple TV, which asks you to confirm.</p>
+    <!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+    <title>XiMPlayer 添加订阅</title></head><body style="font-family:-apple-system,sans-serif;max-width:560px;margin:32px auto;padding:0 16px">
+    <h2>添加订阅</h2>
+    <p>粘贴订阅地址（TVBox JSON）或直播列表（M3U / TXT），发送到 Apple TV 后在电视上确认添加。</p>
     <p><input id="u" type="url" placeholder="https://" style="width:100%;font-size:18px;padding:10px;box-sizing:border-box"></p>
-    <p><input id="n" type="text" placeholder="Name (optional)" style="width:100%;font-size:18px;padding:10px;box-sizing:border-box"></p>
-    <p><button id="b" style="font-size:18px;padding:10px 20px">Send to Apple TV</button></p>
+    <p><input id="n" type="text" placeholder="名称（可选）" style="width:100%;font-size:18px;padding:10px;box-sizing:border-box"></p>
+    <p><button id="b" style="font-size:18px;padding:10px 20px">发送到 Apple TV</button></p>
+    <hr>
+    <h3>上传文件</h3>
+    <p>选择文件上传：Python 源（.py）、JavaScript 源（.js）、订阅 JSON、直播 M3U / TXT，可多选。发送后在电视上确认添加。</p>
+    <p><input id="f" type="file" multiple accept=".py,.js,.json,.m3u,.txt"></p>
+    <p><button id="fb" style="font-size:18px;padding:10px 20px">上传文件到 Apple TV</button></p>
     <p id="m"></p>
     <script>
     document.getElementById('b').onclick=async function(){
       var m=document.getElementById('m'),u=document.getElementById('u').value.trim(),n=document.getElementById('n').value.trim();
-      if(!u){m.textContent='Paste an address first.';return}
-      try{var r=await fetch(location.pathname,{method:'POST',headers:{'Content-Type':'text/plain'},body:u+'\\n'+n});
-      m.textContent=r.ok?'Sent. Confirm on your Apple TV.':(r.status==409?'The TV is waiting for an answer, or this is not a web address.':'Failed')}
-      catch(e){m.textContent='Failed: '+e}
+      if(!u){m.textContent='请先粘贴地址。';return}
+      try{var r=await fetch(location.pathname,{method:'POST',headers:{'Content-Type':'text/plain'},body:u+'\n'+n});
+      m.textContent=r.ok?'已发送，请在 Apple TV 上确认。':(r.status==409?'电视正在等待确认，或这不是网址。':'发送失败')}
+      catch(e){m.textContent='发送失败：'+e}
+    }
+    document.getElementById('fb').onclick=async function(){
+      var m=document.getElementById('m'),files=document.getElementById('f').files;
+      if(!files.length){m.textContent='请先选择文件。';return}
+      var ok=0;
+      for(var i=0;i<files.length;i++){
+        try{var t=await files[i].text();
+        var r=await fetch(location.pathname,{method:'POST',headers:{'Content-Type':'text/plain'},body:JSON.stringify({fileName:files[i].name,text:t})});
+        if(r.ok)ok++;}catch(e){}
+        m.textContent='已上传 '+ok+' / '+files.length+' 个文件，请在 Apple TV 上确认添加。';
+      }
     }
     </script></body></html>
     """
@@ -296,7 +322,7 @@ struct SubscriptionReceiveScreen: View {
     var body: some View {
         VStack(spacing: 24) {
             Text(L10n.text("Add from Phone")).font(.title2.bold())
-            Text(L10n.text("Scan the code with a phone or computer on the same Wi-Fi, then paste the subscription or live-list address.")).multilineTextAlignment(.center)
+            Text(L10n.text("Scan the code with a phone or computer on the same Wi-Fi, then paste an address or upload files (several .py/.js at once).")).multilineTextAlignment(.center)
             if let address = receiver.address {
                 if let image = QRCode.image(address, scale: 8) {
                     Image(image, scale: 1, label: Text(L10n.text("Address code"))).interpolation(.none).resizable().scaledToFit()
@@ -320,6 +346,27 @@ struct SubscriptionReceiveScreen: View {
                     Button(L10n.text("Discard")) { receiver.reject() }.focused($focus, equals: .discard)
                 }
             }
+            if !receiver.pendingFiles.isEmpty {
+                Text(L10n.text("Received %lld file(s): %@. Add them?", receiver.pendingFiles.count,
+                               receiver.pendingFiles.map(\.name).joined(separator: ", ")))
+                    .font(.headline).lineLimit(3).accessibilityIdentifier("sub.receiver.pendingFiles")
+                HStack(spacing: 24) {
+                    Button(L10n.text("Add")) {
+                        let files = receiver.pendingFiles
+                        receiver.reject()
+                        Task {
+                            for file in files {
+                                let temp = FileManager.default.temporaryDirectory.appending(path: file.name)
+                                try? Data(file.text.utf8).write(to: temp, options: .atomic)
+                                await store.importSubscriptionFile(temp)
+                            }
+                        }
+                        dismiss()
+                    }
+                    .focused($focus, equals: .accept)
+                    Button(L10n.text("Discard")) { receiver.reject() }.focused($focus, equals: .discard)
+                }
+            }
             if let note = receiver.note { Text(note).foregroundStyle(.secondary) }
             Button(L10n.text("Close")) { dismiss() }.focused($focus, equals: .close)
         }
@@ -327,6 +374,7 @@ struct SubscriptionReceiveScreen: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color(red: 0.03, green: 0.03, blue: 0.10).ignoresSafeArea())
         .onChange(of: receiver.pendingLink) { _, link in focus = link == nil ? .close : .accept }
+        .onChange(of: receiver.pendingFiles.count) { _, count in if count > 0 { focus = .accept } }
         .onAppear { focus = .close; receiver.start() }
         .onDisappear { receiver.stop() }
     }

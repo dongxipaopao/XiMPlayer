@@ -8,13 +8,14 @@ import UniformTypeIdentifiers
 /// own Inbox first, which works inside LiveContainer and on a plain install alike.
 struct CopyingDocumentPicker: UIViewControllerRepresentable {
     let types: [UTType]
-    let onPick: (URL) -> Void
+    var multiple = false
+    let onPick: ([URL]) -> Void
     let onCancel: () -> Void
 
     func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
         let picker = UIDocumentPickerViewController(forOpeningContentTypes: types, asCopy: true)
         picker.delegate = context.coordinator
-        picker.allowsMultipleSelection = false
+        picker.allowsMultipleSelection = multiple
         return picker
     }
 
@@ -26,7 +27,7 @@ struct CopyingDocumentPicker: UIViewControllerRepresentable {
         private let parent: CopyingDocumentPicker
         init(_ parent: CopyingDocumentPicker) { self.parent = parent }
         func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
-            if let url = urls.first { parent.onPick(url) } else { parent.onCancel() }
+            if urls.isEmpty { parent.onCancel() } else { parent.onPick(urls) }
         }
         func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) { parent.onCancel() }
     }
