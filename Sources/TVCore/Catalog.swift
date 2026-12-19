@@ -254,6 +254,9 @@ public struct CatalogPage: Sendable {
     public let categories: [Category]
     public let videos: [Video]
     public let pageCount: Int
+    public init(categories: [Category] = [], videos: [Video], pageCount: Int = 1) {
+        self.categories = categories; self.videos = videos; self.pageCount = pageCount
+    }
     public init(json: [String: JSONValue], origin: URL) {
         let filters = CategoryFilter.all(json["filters"])
         categories = (json["class"]?.array ?? []).compactMap {

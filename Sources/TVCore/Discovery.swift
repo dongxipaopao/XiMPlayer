@@ -40,6 +40,7 @@ public struct SearchSourceResult: Identifiable, Sendable {
     public let page: CatalogPage?
     public let error: String?
     public var id: String { site.id }
+    public init(site: Site, page: CatalogPage?, error: String?) { self.site = site; self.page = page; self.error = error }
 }
 
 /// One source currently executing a global search, regardless of runtime or subscription.

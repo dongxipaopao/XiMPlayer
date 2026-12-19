@@ -4367,6 +4367,10 @@ struct VideoDetailView: View {
                 WatchPlateLabel(symbol: "heart", caption: saved ? L10n.text("Saved") : L10n.text("Favorite"), on: saved)
             }
             .accessibilityLabel(title).accessibilityIdentifier("detail.favorite")
+            Button { store.searchVideos(currentVideo().name) } label: {
+                WatchPlateLabel(symbol: "magnifyingglass", caption: L10n.text("Global Search"))
+            }
+            .accessibilityLabel(L10n.text("Global Search")).accessibilityIdentifier("detail.search")
         }
         .buttonStyle(.plain)
         .padding(.leading, -7)
@@ -5410,17 +5414,25 @@ extension VideoDetailView {
             HStack(alignment: .top, spacing: 72) {
                 VStack(alignment: .leading, spacing: 22) {
                     bilibiliTVPlay
-                    HStack(alignment: .top, spacing: 16) {
+                    // Cache, Favorite and the global-search magnifier, smaller plates spread evenly under Play.
+                    // Search stays enabled even with no episodes: that is exactly when it is needed.
+                    HStack(alignment: .top, spacing: 0) {
                         tvPlate("arrow.down.circle", caption: L10n.text("Cache"), id: "detail.download", focus: .download) {
                             choosingDownloads = true
                         }
+                        .disabled(detail?.episodes.isEmpty ?? true)
+                        Spacer(minLength: 0)
                         let saved = store.favorites.contains(videoFavorite())
                         tvPlate(saved ? "heart.fill" : "heart", tint: saved ? Brand.rose : nil, caption: L10n.text(saved ? "Saved" : "Favorite"),
                                 id: "detail.favorite", focus: .favorite) {
                             store.favorites.toggle(videoFavorite())
                         }
+                        .disabled(detail?.episodes.isEmpty ?? true)
+                        Spacer(minLength: 0)
+                        tvPlate("magnifyingglass", caption: L10n.text("Global Search"), id: "detail.search", focus: .search) {
+                            store.searchVideos(tmdb.details?.name ?? currentVideo().name)
+                        }
                     }
-                    .disabled(detail?.episodes.isEmpty ?? true)
                 }
                 .frame(width: TVDetailMetrics.actionsWidth)
                 .focusSection()
@@ -5623,13 +5635,13 @@ struct HeroTitleArt: View {
 #if os(tvOS)
 /// The cover behind Apple TV's loading page, as the Bilibili page's: a landscape cover across the screen, sharp; a
 /// poster, which would crop to a few enlarged pixels, as a soft blur of its colours. Darker toward the text.
-enum TVHeroItem: Hashable { case download, favorite, synopsis }
+enum TVHeroItem: Hashable { case download, favorite, search, synopsis }
 
 private enum TVDetailMetrics {
     static let gutter: CGFloat = 96
     /// Play, and the plates under it.
     static let actionsWidth: CGFloat = 540
-    static let plateWidth: CGFloat = 123
+    static let plateWidth: CGFloat = 110
 }
 
 private struct TVCoverBackdrop: View {

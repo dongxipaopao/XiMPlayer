@@ -67,7 +67,7 @@ public enum SourceTitleMatch {
                 let parsed = SeasonTitles.parse(video.name)
                 if wanted.names.contains(TitleMatch.normalize(parsed.core)) {
                     laterSeason = (parsed.season ?? 1) > 1 ? parsed.season : nil; exact = true
-                } else if wanted.names.contains(where: { $0.count >= 2 && normalized.contains($0) }) {
+                } else if wanted.names.contains(where: { $0.count >= 2 && (normalized.contains($0) || TitleMatch.matches(title: video.name, keyword: $0)) }) {
                     // PanSou and Telegram titles carry the name inside brackets, years and
                     // quality notes ("【4K】雪中悍刀行（2026）更至04集"): containing the
                     // name is the match those sources can offer, ranked after exact ones.

@@ -744,6 +744,11 @@ private struct DiscoverMacSeasonButton: View {
     @ObservationIgnored private var pending = 0
     @ObservationIgnored private var generation = 0
     @ObservationIgnored private var grace: Task<Void, Never>?
+    /// For loading later result pages, as global search does when scrolled: detail resources
+    /// must not stop at each source's first page while global search shows more.
+    @ObservationIgnored private var config: Subscription?
+    @ObservationIgnored private var seenBatches: Set<String> = []
+    @ObservationIgnored private var paging = false
 
     private static var kept: [String: DiscoverSources] = [:]
     private static var recent: [String] = []
@@ -767,13 +772,14 @@ private struct DiscoverMacSeasonButton: View {
     /// The page is on screen: the first time it searches; later it carries on a search the page left unfinished.
     func start(_ store: Store) {
         guard let config = store.subscription else { return }
+        self.config = config
         let identity = "\(config.origin)|\(config.importedAt.timeIntervalSince1970)"
         if subscription != identity {
             subscription = identity
             began = ContinuousClock.now
             generation += 1; pending = 0
             grace?.cancel(); grace = nil
-            found = []; matches = []; chosen = nil; finished = false
+            found = []; matches = []; chosen = nil; finished = false; seenBatches = []; paging = false
             search.reset()
         }
         order = Dictionary(store.recommendationSites(config).enumerated().map { ($1.key, $0) }) { first, _ in first }
@@ -870,7 +876,25 @@ private struct DiscoverMacSeasonButton: View {
     /// four seconds after the first match, so a slow source doesn't hold the page up. Then it stays: a better match
     /// that comes later goes under Change Source rather than swapping the episodes under the viewer.
     private func settle() {
-        let done = pending == 0 && !search.suspended && search.completed >= search.total
+        // Later pages, like global search's load-more: absorb each batch once, keep asking
+        // until every source is exhausted, so detail matches global search results.
+        if pending == 0, !search.suspended, search.completed >= search.total, let config {
+            for batch in search.batches where seenBatches.insert(batch.id).inserted {
+                if let site = search.results.first(where: { $0.id == batch.source })?.site {
+                    absorb(SearchSourceResult(site: site, page: CatalogPage(videos: batch.videos), error: nil))
+                }
+            }
+            if search.canLoadMore(nil) {
+                if !search.loadingMore { search.loadMore(nil, config: config) }
+                paging = true
+                Task { [weak self] in
+                    try? await Task.sleep(for: .milliseconds(600))
+                    guard let self, self.paging else { return }
+                    self.settle()
+                }
+            } else { paging = false }
+        }
+        let done = pending == 0 && !paging && !search.suspended && search.completed >= search.total
         if finished != done { finished = done }
         guard chosen == nil, let best = matches.first else { return }
         if done || best.decisive { choose(best); return }

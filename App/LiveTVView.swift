@@ -489,6 +489,8 @@ struct LiveRail: View {
     let exit: () -> Void
     @FocusState private var focus: String?
     @State private var channelProxy: ScrollViewProxy?
+    @State private var groupProxy: ScrollViewProxy?
+    @State private var pendingGroupFocus: String?
     /// A channel id a focusChannel call is still trying to land: the nil-focus recovery must not pre-empt it.
     @State private var pendingChannelFocus: String?
     @State private var lastTouch = Date()
@@ -553,6 +555,32 @@ struct LiveRail: View {
         }
     }
 
+    /// Focuses a category row by name, scrolling it on screen first when the lazy list has not rendered it:
+    /// a plain `focus =` on an off-screen category failed silently, the nil-focus recovery put focus back on
+    /// the channels, and Right (swipe or button) could never reach the categories on the right.
+    private func focusGroup(_ target: String, attempts: Int = 3) {
+        touch()
+        pinned = nil
+        pendingGroupFocus = target
+        withAnimation { groupProxy?.scrollTo(target, anchor: .center) }
+        focus = target
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(200))
+            guard pendingGroupFocus == target else { return }
+            if focus == target { pendingGroupFocus = nil; return }
+            guard focus == nil else { pendingGroupFocus = nil; return }
+            withAnimation { groupProxy?.scrollTo(target, anchor: .center) }
+            try? await Task.sleep(for: .milliseconds(300))
+            guard pendingGroupFocus == target, focus == nil || focus == target else { return }
+            pendingGroupFocus = nil
+            focus = target
+            if attempts > 1 {
+                try? await Task.sleep(for: .milliseconds(150))
+                if focus != target, pendingGroupFocus == nil { focusGroup(target, attempts: attempts - 1) }
+            }
+        }
+    }
+
     var body: some View {
         GeometryReader { screen in
             let panel = screen.size.width / 3
@@ -582,21 +610,24 @@ struct LiveRail: View {
                         }.contentMargins(.horizontal, 12, for: .scrollContent).scrollClipDisabled()
                         .frame(width: channelColumn).frame(maxHeight: .infinity, alignment: .top).tvFocusSection()
                         Rectangle().fill(Color.white.opacity(0.18)).frame(width: 1).frame(maxHeight: .infinity)
+                        ScrollViewReader { proxy in
                         ScrollView {
                             LazyVStack(alignment: .leading, spacing: 0) {
                                 Button { pick(nil) } label: { RailLabel(text: L10n.text("All"), width: groupColumn - 68) }
                                     .font(.callout).buttonStyle(RailRowStyle())
-                                    .accessibilityIdentifier("live.rail.group").focused($focus, equals: "g:")
+                                    .accessibilityIdentifier("live.rail.group").focused($focus, equals: "g:").id("g:")
                                 ForEach(groups, id: \.self) { name in
                                     Button { pick(name) } label: { RailLabel(text: name.isEmpty ? L10n.text("Ungrouped") : name, width: groupColumn - 68) }
                                         .font(.callout).buttonStyle(RailRowStyle())
-                                        .accessibilityIdentifier("live.rail.group").focused($focus, equals: "g:" + name)
+                                        .accessibilityIdentifier("live.rail.group").focused($focus, equals: "g:" + name).id("g:" + name)
                                         .contextMenu {
                                             Button(role: .destructive) { touch(); deleting = .group(name) } label: { Label(L10n.text("Delete Group"), systemImage: "trash") }
                                         }
                                 }
                             }
                         }.contentMargins(.horizontal, 12, for: .scrollContent).scrollClipDisabled()
+                        .onAppear { groupProxy = proxy }
+                        }
                         .frame(width: groupColumn).frame(maxHeight: .infinity, alignment: .top).tvFocusSection()
                     }
                 }
@@ -631,7 +662,7 @@ struct LiveRail: View {
                 if deleting == nil, Date().timeIntervalSince(lastTouch) >= Self.idleSeconds { close(); break }
                 // A redraw (a channel change, a refresh) can leave nothing focused, and the remote then does nothing
                 // (T427): put the focus back on a name, the one it was on when its row is still shown.
-                if focus == nil, pendingChannelFocus == nil, deleting == nil {
+                if focus == nil, pendingChannelFocus == nil, pendingGroupFocus == nil, deleting == nil {
                     if let last = lastFocus, focusExists(last) { focus = last }
                     else if let target = channelTarget { focusChannel(target) }
                 }
@@ -654,8 +685,8 @@ struct LiveRail: View {
                 // Focus read nothing (a list that was replaced under it): put it back on a name, so Menu stays with the lists.
                 Task { @MainActor in
                     try? await Task.sleep(for: .milliseconds(200))
-                    guard focus == nil, pendingChannelFocus == nil else { return }
-                    if let last = lastFocus, last.hasPrefix("g:") { focus = last } else if let target = channelTarget { focusChannel(target) }
+                    guard focus == nil, pendingChannelFocus == nil, pendingGroupFocus == nil else { return }
+                    if let last = lastFocus, last.hasPrefix("g:") { focusGroup(last) } else if let target = channelTarget { focusChannel(target) }
                 }
             }
             #if DEBUG
@@ -666,13 +697,13 @@ struct LiveRail: View {
         .onMoveCommand { direction in
             touch()
             lastPress = Date()
-            if pinned != nil, direction != .left, direction != .right { pinned = nil }
+            if pinned != nil { pinned = nil }
             #if DEBUG
             qaPlayerPost("rail move \(direction) focus=\(focus ?? "nil")")
             #endif
             switch direction {
             // Right drops focus off the buttons (focus reads nil): set it by name whatever it was, unless already on a category.
-            case .right: if focus?.hasPrefix("g:") != true { focus = "g:" + (store.liveGroup ?? "") }
+            case .right: if focus?.hasPrefix("g:") != true { focusGroup("g:" + (store.liveGroup ?? "")) }
             case .left:
                 // On a category (or nowhere): back to the channels. Only a press with the focus already settled on a
                 // channel for over a second leaves for the sections (a swipe that just crossed over must not).
