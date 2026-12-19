@@ -22,6 +22,28 @@ extension ImportedFiles {
         return texts
     }
 
+    /// Every imported file on this device for a backup export: not only the ones the
+    /// subscription list names, so an imported Python/JavaScript spider travels even
+    /// when its subscription entry was removed or renamed. Scripts go first when the
+    /// budget cannot hold everything.
+    @MainActor public static func backupTexts(budget: Int) -> [String: String] {
+        let files = ((try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? [])
+            .filter { !$0.lastPathComponent.hasPrefix(".") }
+            .sorted { a, b in
+                let script = { (url: URL) in ["py", "js"].contains(url.pathExtension.lowercased()) }
+                if script(a) != script(b) { return script(a) }
+                return a.lastPathComponent < b.lastPathComponent
+            }
+        var texts: [String: String] = [:], used = 0
+        for file in files {
+            guard texts[file.lastPathComponent] == nil, let entry = syncEntry(file, budget: budget) else { continue }
+            guard used + entry.compressed <= budget else { continue }
+            used += entry.compressed
+            texts[file.lastPathComponent] = entry.text
+        }
+        return texts
+    }
+
     /// Writes the files another device added that are missing or older here. Returns whether any was written.
     @discardableResult
     public static func adopt(_ texts: [String: String]) -> Bool {

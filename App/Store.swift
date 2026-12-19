@@ -1154,7 +1154,7 @@ import TVCore
             SubscriptionBackup.Entry(address: $0.element.address, name: $0.element.name, enabled: $0.element.enabled, rank: $0.offset)
         }
         // The restore side's POST caps at MusicExtensionReceiver.sizeLimit (5 MB); keep the file texts under it.
-        backup.importedFiles = ImportedFiles.syncedTexts(for: subscriptions.map(\.address), budget: 4 * 1024 * 1024)
+        backup.importedFiles = ImportedFiles.backupTexts(budget: 4 * 1024 * 1024)
         let accounts = (try? CloudDriveAccounts.load()) ?? CloudDriveAccounts()
         if !accounts.isEmpty { backup.cloudDriveAccounts = accounts }
         let servers = AListServers.load()
