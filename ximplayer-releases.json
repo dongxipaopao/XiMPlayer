@@ -2,6 +2,28 @@
   "releases": [
     {
       "version": "1.8.34",
+      "build": 129,
+      "date": "2026-12-19",
+      "links": {
+        "ios": "https://github.com/dongxipaopao/xiplayer_ipa_back/releases/download/ximplayer-v1.8.34-r9/XiMPlayer-iOS-1.0.34R9.ipa",
+        "tvos": "https://github.com/dongxipaopao/xiplayer_ipa_back/releases/download/ximplayer-v1.8.34-r9/XiMPlayer-tvOS-1.0.34R9.ipa"
+      },
+      "features": [
+        {
+          "symbol": "list.bullet.rectangle",
+          "title": {
+            "en": "Drive lines list their videos",
+            "zh-Hans": "网盘线路列出视频"
+          },
+          "detail": {
+            "en": "Quark/UC/Baidu share lines on a detail page now list their videos (drive-marked videos, deeper folders, Quark drive-h listing), a single-episode line still shows its episode, and UC guest playback retries with fresh share tokens before any membership message.",
+            "zh-Hans": "详情页夸克/UC/百度网盘线路现在能列出视频（网盘标记的视频、更深文件夹、夸克 drive-h 列表），单集线路也显示选集，UC 免登播放会换新分享令牌重试后再提示会员。"
+          }
+        }
+      ]
+    },
+    {
+      "version": "1.8.34",
       "build": 128,
       "date": "2026-12-19",
       "links": {

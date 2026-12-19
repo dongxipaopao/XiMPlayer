@@ -42,7 +42,7 @@ actor QuarkFiles {
     }
 
     var name: String { service == .quark ? L10n.text("Quark") : "UC" }
-    private var api: String { service == .quark ? "https://drive-pc.quark.cn/1/clouddrive" : "https://pc-api.uc.cn/1/clouddrive" }
+    private var api: String { service == .quark ? (guest ? "https://drive-h.quark.cn/1/clouddrive" : "https://drive-pc.quark.cn/1/clouddrive") : "https://pc-api.uc.cn/1/clouddrive" }
     var query: String { service == .quark ? "pr=ucpro&fr=pc&uc_param_str=" : "pr=UCBrowser&fr=pc" }
     private var referer: String { service == .quark ? "https://pan.quark.cn/" : "https://drive.uc.cn" }
 

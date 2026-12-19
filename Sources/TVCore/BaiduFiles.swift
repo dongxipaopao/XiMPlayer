@@ -442,7 +442,7 @@ extension BaiduFiles {
         // (550-odd files): the old 200 cap cut it mid-way and, sorted by file name
         // alone, every title's 第1集 clustered at the top. Keep them all, grouped
         // by their folder (the title), episodes in natural order inside it.
-        while !folders.isEmpty, depth < 3, found.count < 5000 {
+        while !folders.isEmpty, depth < 6, found.count < 5000 {
             var next: [String] = []
             for folder in folders {
                 let items = try await listShareItems(folder: folder, shareID: shareID, shareUK: shareUK, sekey: sekey)

@@ -49,6 +49,9 @@ public enum QuarkShare {
         /// The folder the file was listed under, when the listing walked into one:
         /// a multi-title collection keeps one folder per title.
         var folder = ""
+        /// The drive itself marks it video (`obj_category`/`category`/`file_type`), as tg.js
+        /// reads it: shares whose files carry no video extension still list.
+        var markedVideo = false
     }
 
     /// Whether the viewer is signed in to the share's drive, so its saved cookie is used automatically.
@@ -87,12 +90,12 @@ public enum QuarkShare {
         // A short-drama collection holds ten titles of 40–88 episodes in one share:
         // keep them all (the old 200 cap cut it mid-way), grouped by their folder
         // (the title), episodes in natural order inside it.
-        while !folders.isEmpty, depth < 3, found.count < limit {
+        while !folders.isEmpty, depth < 6, found.count < limit {
             var next: [(fid: String, token: String, name: String)] = []
             for folder in folders {
                 for file in try await drive.shareList(share, stoken: stoken, folder: folder.fid, folderToken: folder.token) {
                     if file.isFolder { next.append((file.fid, file.token, file.name)) }
-                    else if CloudFile.kind(of: file.name) == .video {
+                    else if file.markedVideo || CloudFile.kind(of: file.name) == .video {
                         var video = file; video.folder = folder.name; found.append(video)
                     }
                 }
@@ -124,13 +127,13 @@ public enum QuarkShare {
         var targetParent = "0"
         var folders: [(fid: String, token: String)] = [("0", "")]
         var depth = 0
-        while target == nil, !folders.isEmpty, depth < 3 {
+        while target == nil, !folders.isEmpty, depth < 6 {
             var next: [(fid: String, token: String)] = []
             for folder in folders {
                 for file in try await drive.shareList(share, stoken: stoken, folder: folder.fid, folderToken: folder.token) {
                     if file.isFolder { next.append((file.fid, file.token)) }
                     else if let wanted = share.fid { if file.fid == wanted { target = file; targetParent = folder.fid } }
-                    else if target == nil, CloudFile.kind(of: file.name) == .video { target = file; targetParent = folder.fid }
+                    else if target == nil, file.markedVideo || CloudFile.kind(of: file.name) == .video { target = file; targetParent = folder.fid }
                 }
             }
             folders = next; depth += 1
@@ -139,7 +142,7 @@ public enum QuarkShare {
         // A UC share plays straight from the share, with nothing saved to the viewer's drive: the original
         // when it plays as stored, else the drive's transcoded preview (`/file/v2/play`), marked as a copy.
         if share.uc {
-            if CloudFile.playsOriginal(file.name) {
+            if CloudFile.playsOriginal(file.name) || file.markedVideo {
                 // Guest first, as the reference TG script plays UC: no cookie, the desktop
                 // client's UA and speedup_session — UC answers the original at full speed.
                 // The account cookie route is what drew the membership wall and the
@@ -153,16 +156,37 @@ public enum QuarkShare {
                     // As tg.js does (cpRefreshShareFile): a stale stoken/share_fid_token pair
                     // is answered with the membership wall; ask for a fresh token, re-list
                     // the file's folder under it, and download again — still no account.
-                    do {
-                        let fresh = try await QuarkFiles.ucGuest.shareToken(share)
-                        let relisted = try await QuarkFiles.ucGuest.shareList(share, stoken: fresh, folder: targetParent)
-                        if let again = relisted.first(where: { $0.fid == file.fid }) {
-                            let url = try await QuarkFiles.ucGuest.playShared(again, share: share, stoken: fresh)
-                            Diagnostics.shared.record(.info, "files", "uc share: guest original ok after refresh")
-                            return url
+                    // Two fresh-token cycles, searching the whole share for the file (its
+                    // folder may hold over a page, or the parent id may have moved).
+                    for cycle in 1...2 {
+                        do {
+                            let fresh = try await QuarkFiles.ucGuest.shareToken(share)
+                            var again = try await QuarkFiles.ucGuest.shareList(share, stoken: fresh, folder: targetParent)
+                                .first(where: { $0.fid == file.fid })
+                            if again == nil {
+                                again = try await videos(of: share, drive: QuarkFiles.ucGuest)
+                                    .first(where: { $0.fid == file.fid })
+                                // videos() listed under its own token; re-ask so token and
+                                // file token are the pair tg.js downloads with.
+                                if again != nil {
+                                    let pair = try await QuarkFiles.ucGuest.shareToken(share)
+                                    if let relisted = try? await QuarkFiles.ucGuest.shareList(share, stoken: pair, folder: targetParent),
+                                       let found = relisted.first(where: { $0.fid == file.fid }) {
+                                        let url = try await QuarkFiles.ucGuest.playShared(found, share: share, stoken: pair)
+                                        Diagnostics.shared.record(.info, "files", "uc share: guest original ok after refresh cycle \(cycle)")
+                                        return url
+                                    }
+                                }
+                            }
+                            if let again {
+                                let url = try await QuarkFiles.ucGuest.playShared(again, share: share, stoken: fresh)
+                                Diagnostics.shared.record(.info, "files", "uc share: guest original ok after refresh cycle \(cycle)")
+                                return url
+                            }
+                        } catch {
+                            Diagnostics.shared.record(.info, "files", "uc share: guest refresh cycle \(cycle) failed (\(error.localizedDescription))")
                         }
-                    } catch {
-                        Diagnostics.shared.record(.info, "files", "uc share: guest refresh retry failed (\(error.localizedDescription)), trying the TV token")
+                        try? await Task.sleep(for: .milliseconds(600))
                     }
                 }
                 // Both UC steps done (account + TV token): save into the viewer's drive and
@@ -301,15 +325,22 @@ extension QuarkFiles {
         let token = stoken.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? stoken
         var files: [QuarkShare.ShareFile] = []
         for page in 1...20 {
+            // Quark lists through drive-h with ver=2, as tg.js does; drive-pc answers some
+            // guest shares with an empty list, leaving the detail page with no episodes.
             let path = service == .uc
                 ? "/share/sharepage/detail?\(query)&pwd_id=\(share.id)&stoken=\(token)&pdir_fid=\(folder)&force=0&_page=\(page)&_size=100&_fetch_total=1&_sort=file_type:asc,file_name:asc"
-                : "/share/sharepage/detail?\(query)&pwd_id=\(share.id)&stoken=\(token)&pdir_fid=\(folder)&force=0&share_fid_token=\(folderToken.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? folderToken)&_page=\(page)&_size=100&_fetch_banner=0&_fetch_share=0&_fetch_total=1&_sort=file_type:asc,file_name:asc"
+                : "/share/sharepage/detail?\(query)&ver=2&pwd_id=\(share.id)&stoken=\(token)&pdir_fid=\(folder)&force=0&_page=\(page)&_size=200&_fetch_total=1&_sort=file_type:asc,file_name:asc"
             let answer = try await call(path)
             let items = ((answer["data"] as? [String: Any])?["list"] as? [[String: Any]]) ?? []
             files += items.compactMap { item in
                 guard let fid = item["fid"] as? String, let name = item["file_name"] as? String else { return nil }
-                return QuarkShare.ShareFile(fid: fid, token: item["share_fid_token"] as? String ?? "", name: name,
-                                            isFolder: item["dir"] as? Bool ?? false, size: (item["size"] as? NSNumber)?.int64Value ?? 0)
+                var file = QuarkShare.ShareFile(fid: fid, token: item["share_fid_token"] as? String ?? "", name: name,
+                                            isFolder: item["dir"] as? Bool ?? (item["dir"] as? NSNumber)?.intValue == 1,
+                                            size: (item["size"] as? NSNumber)?.int64Value ?? 0)
+                file.markedVideo = (item["obj_category"] as? String) == "video"
+                    || (item["category"] as? NSNumber)?.intValue == 1 || (item["category"] as? String) == "1"
+                    || ((item["file_type"] as? String)?.contains("video") ?? false)
+                return file
             }
             let total = ((answer["metadata"] as? [String: Any])?["_total"] as? Int) ?? files.count
             if items.isEmpty || files.count >= total { break }

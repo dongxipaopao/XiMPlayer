@@ -405,7 +405,12 @@ public enum TelegramSource {
                         })
                     } else { placeholder(label, (name.isEmpty ? titled(label) : name, address)) }
                 case .baidu(let link):
-                    if let videos = try? await BaiduFiles.shared.shareVideos(from: link), !videos.isEmpty {
+                    var listed = try? await BaiduFiles.shared.shareVideos(from: link)
+                    if listed?.isEmpty != false {
+                        try? await Task.sleep(for: .milliseconds(400))
+                        listed = try? await BaiduFiles.shared.shareVideos(from: link)
+                    }
+                    if let videos = listed, !videos.isEmpty {
                         let titles = title == nil
                             ? collectionTitles(videos.map { (folder: $0.folder, name: $0.name) }) : [:]
                         add(label, videos.map { video in

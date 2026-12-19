@@ -4469,7 +4469,7 @@ extension VideoDetailView {
                     }
                     watchLines
                     titlePicker
-                    if items.count > 1 || embed != nil { episodeRow(items, tile: tile, stills: stills) }
+                    if items.count > 1 || embed != nil || flags.count > 1 { episodeRow(items, tile: tile, stills: stills) }
                 }
             }
         }
