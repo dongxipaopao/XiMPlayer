@@ -114,7 +114,9 @@ struct DiscoverLibraryView: View {
     @Environment(\.tvDiscoverSwitched) private var discoverSwitched
     /// Bumped to scroll the page back to its top (Back from below, to reach the first row again).
     @State private var tvScrollTop = 0
-    /// The first row scrolls away with the page: once the page is down it is hidden and cannot take focus.
+    /// The page is scrolled down: Back first brings the top back. The source/search row itself
+    /// stays visible and focusable while scrolling — hiding it left no way to switch source
+    /// from below without scrolling all the way back up.
     private var tvRowHidden: Bool { heroState.scrollY > 60 }
     #endif
     @AppStorage("discover.hiddenSections") private var hiddenSections = ""
@@ -300,7 +302,6 @@ struct DiscoverLibraryView: View {
             // 38, not 50: the 76-point circle sets the row's height, and at 50 the row's center measured ~12 points
             // below the back pill's center on the R33 device photo (user 23:33).
             .padding(.top, 38)
-            .opacity(tvRowHidden ? 0 : 1).disabled(tvRowHidden)
         }
         // Back from anywhere below goes to the source button first; Back on it opens the source list. After the list was
         // dismissed with Back, the next Back keeps going to the sidebar (a nil handler): every tab's Back chain ends at the
