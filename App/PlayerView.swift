@@ -172,9 +172,22 @@ struct PlaybackView: View {
             }
             // Until the picture starts, AVKit's player keeps the Back press to itself, so a stream that never
             // loads (a dead live channel) left no way out but quitting the app. This takes focus and closes instead.
-            if (session.error == nil || keepsPlayer) && !session.showsPicture {
+            // While a live channel loads this layer holds the focus, so it must answer the remote itself:
+            // Up/Down change channel and Right/Select open the channel list, exactly as once playing.
+            // With the list open the layer steps aside entirely, or it would steal the list's focus.
+            if (session.error == nil || keepsPlayer) && !session.showsPicture && !liveRail {
                 Color.clear.loadingFocus(takeFocus: true) { dismiss() }
                     .accessibilityIdentifier("player.waiting")
+                    .onMoveCommand { direction in
+                        guard liveListed else { return }
+                        switch direction {
+                        case .up: store.stepLive(-1)
+                        case .down: store.stepLive(1)
+                        case .right: liveRail = true
+                        default: break
+                        }
+                    }
+                    .onTapGesture { if liveListed { liveRail = true } }
             }
             // In the title-safe corner, over the picture and clear of the transport bar; with the transport bar, so
             // the picture is the viewer's again when it goes (#1446).
