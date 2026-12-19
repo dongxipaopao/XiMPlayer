@@ -120,7 +120,7 @@ public struct SubscriptionBackup: Codable, Sendable {
 extension CloudDriveAccounts {
     /// Any sign-in field with a value, for SubscriptionBackup.containsSignIns.
     public var isEmpty: Bool {
-        quarkCookie.isEmpty && quarkServiceTicket?.isEmpty != false && ucCookie.isEmpty && ucToken.isEmpty && token.isEmpty
+        quarkCookie.isEmpty && quarkServiceTicket?.isEmpty != false && ucCookie.isEmpty && ucToken.isEmpty && ucTv == nil && token.isEmpty
             && baiduCookie?.isEmpty != false && pan115Cookie?.isEmpty != false && tianyiToken?.isEmpty != false
             && pan123Token?.isEmpty != false && guangya == nil && xunlei == nil && wexPreferences?.isEmpty != false
     }
@@ -136,6 +136,7 @@ extension CloudDriveAccounts {
         take(backup.quarkServiceTicket, into: &quarkServiceTicket)
         take(backup.ucCookie, into: &ucCookie)
         take(backup.ucToken, into: &ucToken)
+        if let value = backup.ucTv, value != ucTv { ucTv = value; changed = true }
         take(backup.token, into: &token)
         take(backup.baiduCookie, into: &baiduCookie)
         take(backup.pan115Cookie, into: &pan115Cookie)
