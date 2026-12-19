@@ -252,8 +252,22 @@ public enum QuarkShare {
                                     try? await UcTvToken.download(cached, name: file.name, expectedSize: file.size)
                                 }
                             }
-                            let accountStoken = (try? await QuarkFiles.uc.shareToken(share)) ?? stoken
-                            saved = try await QuarkFiles.uc.save(file, share: share, stoken: accountStoken)
+                            // The file token is only valid with the stoken it was listed
+                            // under (guest listing here): re-list its folder under the
+                            // account stoken so save gets a matched pair, else UC refuses
+                            // the save and the episode ends at the membership message.
+                            var saveFile = file; var saveToken = stoken
+                            if let accountStoken = try? await QuarkFiles.uc.shareToken(share),
+                               let relisted = try? await QuarkFiles.uc.shareList(share, stoken: accountStoken, folder: targetParent)
+                                   .first(where: { $0.fid == file.fid }) {
+                                saveFile = relisted; saveToken = accountStoken
+                            }
+                            do {
+                                saved = try await QuarkFiles.uc.save(saveFile, share: share, stoken: saveToken)
+                            } catch {
+                                Diagnostics.shared.record(.info, "files", "uc share: save with account pair failed (\(error.localizedDescription)), retrying guest pair")
+                                saved = try await QuarkFiles.uc.save(file, share: share, stoken: stoken)
+                            }
                             Self.rememberSavedCopy(key, fid: saved!)
                             if let tv = try await UcTvToken.download(saved!, name: file.name, expectedSize: file.size) {
                                 Diagnostics.shared.record(.info, "files", "uc share: tv original after save, same tap")
@@ -329,7 +343,10 @@ public enum QuarkShare {
                 // already refuses it, and nothing below hands it to the player.
                 let transcoder = signedIn(uc: true) ? QuarkFiles.uc : drive
                 do { return try await transcoder.transcodedStream(file.fid, name: file.name, share: share, fileToken: file.token, stoken: stoken) }
-                catch { throw TVError.unsupported(QuarkFiles.membershipMessage()) }
+                catch {
+                    Diagnostics.shared.record(.warning, "files", "uc share: every route failed, transcoded preview: \(error.localizedDescription)")
+                    throw TVError.unsupported(QuarkFiles.membershipMessage())
+                }
             }
             Diagnostics.shared.record(.info, "files", "uc share: container can't play as stored, using the transcoded preview")
             let transcoder = signedIn(uc: true) ? QuarkFiles.uc : drive
@@ -682,7 +699,7 @@ extension QuarkFiles {
         if !UcTvToken.isSaved {
             return L10n.text("You're signed in to UC, but the TV token (step 2) is missing, so this share asks for a membership. Get the TV token under Settings, Cloud Drive Accounts, UC, then play again, or choose another source.")
         }
-        return L10n.text("This UC share needs a membership to play as it is, even with the TV token. Play another source.")
+        return L10n.text("This UC share still asks for a membership with the TV sign-in saved. The saved TV sign-in may be stale (older versions bound it to the wrong device): get the UC TV token again under Settings, Cloud Drive Accounts, UC, then play again, or choose another source.")
     }
 
     /// A share file's own download link, asked of the share rather than of a saved copy, so nothing lands in the

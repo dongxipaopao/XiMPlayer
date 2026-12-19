@@ -2642,3 +2642,5 @@
 "Step 2 of %@ sign-in: scan this code with the %@ app, signed in to the same account, and approve it. With the TV sign-in, %@ plays the original without a membership." = "%1$@ 登入第 2 步：用 %2$@（同一帳號）掃這個碼並批准。TV 登入後，%3$@ 無會員也能原畫播放。";
 
 "Waiting for %@ to approve…" = "等 %1$@ 批准…";
+
+"This UC share still asks for a membership with the TV sign-in saved. The saved TV sign-in may be stale (older versions bound it to the wrong device): get the UC TV token again under Settings, Cloud Drive Accounts, UC, then play again, or choose another source." = "這個 UC 分享在已儲存 TV 登入時仍提示會員。舊版儲存的 TV 登入可能綁錯裝置已失效：到「設定 › 網盤帳號 › UC」重新取得 UC TV 登入，再播放，或換其他源。";

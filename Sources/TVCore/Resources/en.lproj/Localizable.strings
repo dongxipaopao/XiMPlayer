@@ -2646,3 +2646,5 @@
 "Step 2 of %@ sign-in: scan this code with the %@ app, signed in to the same account, and approve it. With the TV sign-in, %@ plays the original without a membership." = "Step 2 of %1$@ sign-in: scan this code with the %2$@ app, signed in to the same account, and approve it. With the TV sign-in, %3$@ plays the original without a membership.";
 
 "Waiting for %@ to approve…" = "Waiting for %1$@ to approve…";
+
+"This UC share still asks for a membership with the TV sign-in saved. The saved TV sign-in may be stale (older versions bound it to the wrong device): get the UC TV token again under Settings, Cloud Drive Accounts, UC, then play again, or choose another source." = "This UC share still asks for a membership with the TV sign-in saved. The saved TV sign-in may be stale (older versions bound it to the wrong device): get the UC TV token again under Settings, Cloud Drive Accounts, UC, then play again, or choose another source.";

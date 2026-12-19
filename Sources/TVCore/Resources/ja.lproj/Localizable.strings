@@ -2734,3 +2734,5 @@
 "Step 2 of %@ sign-in: scan this code with the %@ app, signed in to the same account, and approve it. With the TV sign-in, %@ plays the original without a membership." = "%1$@ ログインのステップ2: %2$@ アプリでこのコードをスキャンして承認してください。TV ログイン後は会員なしで %3$@ の原画を再生できます。";
 
 "Waiting for %@ to approve…" = "%1$@ の承認を待っています…";
+
+"This UC share still asks for a membership with the TV sign-in saved. The saved TV sign-in may be stale (older versions bound it to the wrong device): get the UC TV token again under Settings, Cloud Drive Accounts, UC, then play again, or choose another source." = "TV ログイン保存済みでもこの UC 共有は会員を求めています。古い TV ログインが失効している可能性があります。「設定 › クラウドドライブアカウント › UC」で UC TV トークンを再取得してから再生するか、別のソースを選んでください。";
