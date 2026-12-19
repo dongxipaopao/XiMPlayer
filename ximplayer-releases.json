@@ -2,6 +2,28 @@
   "releases": [
     {
       "version": "1.8.34",
+      "build": 134,
+      "date": "2026-12-20",
+      "links": {
+        "ios": "https://github.com/dongxipaopao/xiplayer_ipa_back/releases/download/ximplayer-v1.8.34-r14/XiMPlayer-iOS-1.0.34R14.ipa",
+        "tvos": "https://github.com/dongxipaopao/xiplayer_ipa_back/releases/download/ximplayer-v1.8.34-r14/XiMPlayer-tvOS-1.0.34R14.ipa"
+      },
+      "features": [
+        {
+          "symbol": "arrow.uturn.backward",
+          "title": {
+            "en": "UC playback back to the fast route",
+            "zh-Hans": "UC 播放回退快速路线"
+          },
+          "detail": {
+            "en": "R13 tried the TV original link first and it throttled to 63 KB/s. UC shares again play account direct link, then guest preview, as in R11; the TV original only stands in when those refuse.",
+            "zh-Hans": "R13 先走 TV 原画链被限速到 63KB/s 播不出。UC 分享恢复 R11 顺序：账号直链、游客预览优先，TV 原画只在前面被拒（会员墙）时兜底。"
+          }
+        }
+      ]
+    },
+    {
+      "version": "1.8.34",
       "build": 133,
       "date": "2026-12-20",
       "links": {

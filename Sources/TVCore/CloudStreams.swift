@@ -45,7 +45,7 @@ public enum DriveThreads: String, CaseIterable, Sendable {
     static func drive(for url: URL) -> DriveThreads? {
         let host = url.host()?.lowercased() ?? ""
         if host.contains("quark") { return QuarkShare.signedIn(uc: false) ? .quarkMember : .quark }
-        if host.contains("uc.cn") || host.contains("ucdrive") { return .uc }
+        if host.contains("uc.cn") || host.contains("ucdrive") || host.hasSuffix(".yun.cn") { return .uc } // UC file CDN is dl-*.pds.yun.cn
         if host.contains("baidu") || host.contains("bdstatic") || host.contains("pcs") { return .baidu }
         if host.contains("xunlei") || host.contains("sandai") { return .xunlei }
         if host.contains("aliyundrive") || host.contains("alipan") || host.contains("pds") { return .aliyun }

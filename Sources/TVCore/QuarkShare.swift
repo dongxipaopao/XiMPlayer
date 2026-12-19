@@ -228,61 +228,9 @@ public enum QuarkShare {
         // when it plays as stored, else the drive's transcoded preview (`/file/v2/play`), marked as a copy.
         if share.uc {
             if CloudFile.playsOriginal(file.name) || file.markedVideo {
-                // TV sign-in done: play the original directly on this tap. First ask the
-                // TV interface for the share file itself (same fid, no save); then a copy
-                // saved by an earlier tap; only then save now and play in the same tap —
-                // never "saved, tap again to play". The account share download is skipped
-                // here: for a free account it only answers the membership wall, slowly.
-                if UcTvToken.isSaved {
-                    if let tv = try? await UcTvToken.download(file.fid, name: file.name, expectedSize: file.size) {
-                        Diagnostics.shared.record(.info, "files", "uc share: tv original direct (no save)")
-                        let fid = file.fid
-                        return CloudStreams.register(tv, parallel: DriveThreads.uc.count) {
-                            try? await UcTvToken.download(fid, name: file.name, expectedSize: file.size)
-                        }
-                    }
-                    if signedIn(uc: true) {
-                        do {
-                            let key = "uc:\(share.id):\(file.fid)"
-                            var saved = Self.savedCopy(key)
-                            if let cached = saved,
-                               let tv = try? await UcTvToken.download(cached, name: file.name, expectedSize: file.size) {
-                                Diagnostics.shared.record(.info, "files", "uc share: tv original from saved copy")
-                                return CloudStreams.register(tv, parallel: DriveThreads.uc.count) {
-                                    try? await UcTvToken.download(cached, name: file.name, expectedSize: file.size)
-                                }
-                            }
-                            // The file token is only valid with the stoken it was listed
-                            // under (guest listing here): re-list its folder under the
-                            // account stoken so save gets a matched pair, else UC refuses
-                            // the save and the episode ends at the membership message.
-                            var saveFile = file; var saveToken = stoken
-                            if let accountStoken = try? await QuarkFiles.uc.shareToken(share),
-                               let relisted = try? await QuarkFiles.uc.shareList(share, stoken: accountStoken, folder: targetParent)
-                                   .first(where: { $0.fid == file.fid }) {
-                                saveFile = relisted; saveToken = accountStoken
-                            }
-                            do {
-                                saved = try await QuarkFiles.uc.save(saveFile, share: share, stoken: saveToken)
-                            } catch {
-                                Diagnostics.shared.record(.info, "files", "uc share: save with account pair failed (\(error.localizedDescription)), retrying guest pair")
-                                saved = try await QuarkFiles.uc.save(file, share: share, stoken: stoken)
-                            }
-                            Self.rememberSavedCopy(key, fid: saved!)
-                            if let tv = try await UcTvToken.download(saved!, name: file.name, expectedSize: file.size) {
-                                Diagnostics.shared.record(.info, "files", "uc share: tv original after save, same tap")
-                                let fid = saved!
-                                return CloudStreams.register(tv, parallel: DriveThreads.uc.count) {
-                                    try? await UcTvToken.download(fid, name: file.name, expectedSize: file.size)
-                                }
-                            }
-                        } catch {
-                            Diagnostics.shared.record(.info, "files", "uc share: tv route failed (\(error.localizedDescription)), trying account / guest routes")
-                        }
-                    }
-                }
-                // Logged in without the TV sign-in, the account's own share download is
-                // the full-speed route the known-good scripts use after a UC sign-in.
+                // The account's own share download first (R11 order, device-confirmed
+                // playable): the full-speed route the known-good scripts use after a
+                // UC sign-in. R13 put the TV link first and it throttled to 63 KB/s.
                 if signedIn(uc: true) {
                     do {
                         let url = try await QuarkFiles.uc.playShared(file, share: share, stoken: stoken)
@@ -337,6 +285,60 @@ public enum QuarkShare {
                             Diagnostics.shared.record(.info, "files", "uc share: guest refresh cycle \(cycle) failed (\(error.localizedDescription))")
                         }
                         try? await Task.sleep(for: .milliseconds(600))
+                    }
+                }
+                // TV sign-in last: its CDN link (dl-*.pds.yun.cn, the UC/Quark drive CDN —
+                // yun.cn carries no "uc" in the name) measured 63 KB/s on device in R13,
+                // unplayable, while the account/guest routes above played in R11. So TV
+                // only stands in when those refuse (membership wall): ask the TV interface
+                // for the share file itself (same fid, no save), then a copy saved by an
+                // earlier tap, only then save now and play in the same tap.
+                if UcTvToken.isSaved {
+                    if let tv = try? await UcTvToken.download(file.fid, name: file.name, expectedSize: file.size) {
+                        Diagnostics.shared.record(.info, "files", "uc share: tv original direct (no save)")
+                        let fid = file.fid
+                        return CloudStreams.register(tv, parallel: DriveThreads.uc.count) {
+                            try? await UcTvToken.download(fid, name: file.name, expectedSize: file.size)
+                        }
+                    }
+                    if signedIn(uc: true) {
+                        do {
+                            let key = "uc:\(share.id):\(file.fid)"
+                            var saved = Self.savedCopy(key)
+                            if let cached = saved,
+                               let tv = try? await UcTvToken.download(cached, name: file.name, expectedSize: file.size) {
+                                Diagnostics.shared.record(.info, "files", "uc share: tv original from saved copy")
+                                return CloudStreams.register(tv, parallel: DriveThreads.uc.count) {
+                                    try? await UcTvToken.download(cached, name: file.name, expectedSize: file.size)
+                                }
+                            }
+                            // The file token is only valid with the stoken it was listed
+                            // under (guest listing here): re-list its folder under the
+                            // account stoken so save gets a matched pair, else UC refuses
+                            // the save and the episode ends at the membership message.
+                            var saveFile = file; var saveToken = stoken
+                            if let accountStoken = try? await QuarkFiles.uc.shareToken(share),
+                               let relisted = try? await QuarkFiles.uc.shareList(share, stoken: accountStoken, folder: targetParent)
+                                   .first(where: { $0.fid == file.fid }) {
+                                saveFile = relisted; saveToken = accountStoken
+                            }
+                            do {
+                                saved = try await QuarkFiles.uc.save(saveFile, share: share, stoken: saveToken)
+                            } catch {
+                                Diagnostics.shared.record(.info, "files", "uc share: save with account pair failed (\(error.localizedDescription)), retrying guest pair")
+                                saved = try await QuarkFiles.uc.save(file, share: share, stoken: stoken)
+                            }
+                            Self.rememberSavedCopy(key, fid: saved!)
+                            if let tv = try await UcTvToken.download(saved!, name: file.name, expectedSize: file.size) {
+                                Diagnostics.shared.record(.info, "files", "uc share: tv original after save, same tap")
+                                let fid = saved!
+                                return CloudStreams.register(tv, parallel: DriveThreads.uc.count) {
+                                    try? await UcTvToken.download(fid, name: file.name, expectedSize: file.size)
+                                }
+                            }
+                        } catch {
+                            Diagnostics.shared.record(.info, "files", "uc share: tv route failed (\(error.localizedDescription)), trying account / guest routes")
+                        }
                     }
                 }
                 // Last resort is the transcoded preview — never the wall clip: playShared
