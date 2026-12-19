@@ -146,6 +146,61 @@ import Testing
         #expect(played.shares.isEmpty)
         #expect(channel.url.absoluteString == "https://pan.quark.cn/s/abc123")
     }
+
+    @Test func zipShareAddressNamesThePackedEntry() {
+        let share = QuarkShare.address("https://pan.quark.cn/s/942b8f2fbaf7?fid=zipfid&zip=179")
+        #expect(share?.fid == "zipfid")
+        #expect(share?.zip == 179)
+        let plain = QuarkShare.address("https://pan.quark.cn/s/942b8f2fbaf7")
+        #expect(plain?.zip == nil)
+        #expect(QuarkShare.fileAddress(plain!, fid: "zipfid", zip: 3)
+            == "https://pan.quark.cn/s/942b8f2fbaf7?fid=zipfid&zip=3")
+    }
+
+    @Test func zipCentralDirectoryListsPackedEpisodes() {
+        // A season pack's tail: two central-directory records and the end record,
+        // as 持械入宋第十二季's `12.zip` answers (folder entry, mp4s, __MACOSX).
+        func record(name: String, method: Int, compressed: Int, size: Int, local: Int) -> Data {
+            var data = Data([0x50, 0x4B, 0x01, 0x02])
+            data += Data(count: 6)
+            data += Data([UInt8(method & 0xFF), UInt8(method >> 8)])
+            data += Data(count: 8)
+            for value in [compressed, size] {
+                data += Data([UInt8(value & 0xFF), UInt8(value >> 8 & 0xFF),
+                              UInt8(value >> 16 & 0xFF), UInt8(value >> 24 & 0xFF)])
+            }
+            let nameBytes = Data(name.utf8)
+            data += Data([UInt8(nameBytes.count & 0xFF), UInt8(nameBytes.count >> 8)])
+            data += Data(count: 4)
+            data += Data(count: 8)
+            data += Data([UInt8(local & 0xFF), UInt8(local >> 8 & 0xFF),
+                          UInt8(local >> 16 & 0xFF), UInt8(local >> 24 & 0xFF)])
+            data += nameBytes
+            return data
+        }
+        let directory = record(name: "12/", method: 0, compressed: 0, size: 0, local: 0)
+            + record(name: "12/第1集.mp4", method: 8, compressed: 900, size: 1000, local: 65)
+            + record(name: "__MACOSX/12/._第1集.mp4", method: 8, compressed: 159, size: 261, local: 1000)
+        var end = Data([0x50, 0x4B, 0x05, 0x06])
+        end += Data(count: 6)
+        end += Data([3, 0])
+        for value in [directory.count, 5000] {
+            end += Data([UInt8(value & 0xFF), UInt8(value >> 8 & 0xFF),
+                         UInt8(value >> 16 & 0xFF), UInt8(value >> 24 & 0xFF)])
+        }
+        end += Data(count: 2)
+        let tail = directory + end
+        let base: Int64 = 5000
+        let found = ZipShare.centralDirectory(in: tail, base: base)
+        #expect(found?.offset == 5000)
+        #expect(found?.count == 3)
+        let entries = ZipShare.parse(tail, base: base, offset: 5000, count: 3)
+        #expect(entries.map(\.name) == ["第1集.mp4", "._第1集.mp4"])
+        #expect(entries.first?.index == 1)
+        #expect(entries.first?.method == 8)
+        #expect(entries.first?.size == 1000)
+        #expect(entries.first?.localOffset == 65)
+    }
 }
 
 /// What the share-player seam was asked to play.

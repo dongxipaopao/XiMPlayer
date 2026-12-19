@@ -1,3 +1,4 @@
+import Compression
 import Foundation
 
 /// A Quark share link played by saving the one video into the viewer's own Quark drive, then playing that copy.
@@ -16,6 +17,9 @@ public enum QuarkShare {
         let passcode: String
         /// The single file picked from the share, when the address names one.
         var fid: String?
+        /// The entry picked inside a `.zip` share file (`fid=` names the archive), when the
+        /// share holds its episodes packed in an archive instead of as loose videos.
+        var zip: Int?
         /// A UC Drive share (`drive.uc.cn/s/…`), played through the UC account when signed in, else as a guest.
         var uc = false
     }
@@ -27,14 +31,15 @@ public enum QuarkShare {
         let parts = components.path.split(separator: "/").map(String.init)
         guard parts.count >= 2, parts[0] == "s", !parts[1].isEmpty, parts[1].allSatisfy({ $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" }) else { return nil }
         let items = components.queryItems ?? []
-        return Address(id: parts[1], passcode: items.first { $0.name == "pwd" }?.value ?? "", fid: items.first { $0.name == "fid" }?.value, uc: linkHost != host)
+        return Address(id: parts[1], passcode: items.first { $0.name == "pwd" }?.value ?? "", fid: items.first { $0.name == "fid" }?.value, zip: items.first { $0.name == "zip" }?.value.flatMap(Int.init), uc: linkHost != host)
     }
 
     /// The address of one video inside a share: the share's own address plus the file.
-    static func fileAddress(_ share: Address, fid: String) -> String {
+    static func fileAddress(_ share: Address, fid: String, zip: Int? = nil) -> String {
         var components = URLComponents()
         components.scheme = "https"; components.host = share.uc ? ucHost : host; components.path = "/s/" + share.id
         var items = [URLQueryItem(name: "fid", value: fid)]
+        if let zip { items.append(URLQueryItem(name: "zip", value: String(zip))) }
         if !share.passcode.isEmpty { items.append(URLQueryItem(name: "pwd", value: share.passcode)) }
         components.queryItems = items
         return components.url?.absoluteString ?? ""
@@ -52,6 +57,11 @@ public enum QuarkShare {
         /// The drive itself marks it video (`obj_category`/`category`/`file_type`), as tg.js
         /// reads it: shares whose files carry no video extension still list.
         var markedVideo = false
+        /// The entry inside this file when it is a `.zip` archive holding the episodes:
+        /// `fid` names the archive, this names the video packed in it.
+        var zipEntry: Int?
+        /// The file itself is a `.zip` archive (its episodes are packed inside).
+        var archive: Bool { name.lowercased().hasSuffix(".zip") }
     }
 
     /// Whether the viewer is signed in to the share's drive, so its saved cookie is used automatically.
@@ -85,6 +95,7 @@ public enum QuarkShare {
         let drive = drive ?? listingDrive(for: share, signedIn: signedIn(uc: share.uc))
         let stoken = try await drive.shareToken(share)
         var found: [ShareFile] = []
+        var archives: [ShareFile] = []
         var folders: [(fid: String, token: String, name: String)] = [("0", "", "")]
         var depth = 0
         // A short-drama collection holds ten titles of 40–88 episodes in one share:
@@ -97,10 +108,31 @@ public enum QuarkShare {
                     if file.isFolder { next.append((file.fid, file.token, file.name)) }
                     else if file.markedVideo || CloudFile.kind(of: file.name) == .video {
                         var video = file; video.folder = folder.name; found.append(video)
+                    } else if file.archive, file.size > 0 {
+                        var archive = file; archive.folder = folder.name; archives.append(archive)
                     }
                 }
             }
             folders = next; depth += 1
+        }
+        // No loose videos, but the episodes may be packed in a `.zip` (持械入宋第十二季's
+        // share is one folder holding `12.zip` with 143 mp4s inside): read the archive's
+        // directory over a range request and list the videos packed in it, so the detail
+        // page shows a playlist instead of a bare 「夸克」 placeholder. When the directory
+        // can't be read, the archive itself stands as the episode (tapping it retries).
+        if found.isEmpty, !archives.isEmpty {
+            for archive in archives.prefix(2) {
+                if let entries = try? await drive.zipVideoEntries(archive, share: share, stoken: stoken),
+                   !entries.isEmpty {
+                    found = entries.map { entry in
+                        ShareFile(fid: archive.fid, token: archive.token, name: entry.name,
+                                  isFolder: false, size: entry.size, folder: archive.folder,
+                                  markedVideo: true, zipEntry: entry.index)
+                    }
+                    break
+                }
+            }
+            if found.isEmpty { found = archives }
         }
         return Array(found.sorted {
             let byFolder = $0.folder.localizedStandardCompare($1.folder)
@@ -133,12 +165,17 @@ public enum QuarkShare {
                 for file in try await drive.shareList(share, stoken: stoken, folder: folder.fid, folderToken: folder.token) {
                     if file.isFolder { next.append((file.fid, file.token)) }
                     else if let wanted = share.fid { if file.fid == wanted { target = file; targetParent = folder.fid } }
-                    else if target == nil, file.markedVideo || CloudFile.kind(of: file.name) == .video { target = file; targetParent = folder.fid }
+                    else if target == nil, file.markedVideo || CloudFile.kind(of: file.name) == .video || file.archive { target = file; targetParent = folder.fid }
                 }
             }
             folders = next; depth += 1
         }
         guard let file = target else { throw TVError.unsupported(L10n.text("This Quark share has no playable video.")) }
+        // The episodes are packed in a `.zip`: pull the picked entry's compressed bytes
+        // over a range request, inflate it into the cache and play that file.
+        if file.archive {
+            return try await drive.playZipEntry(file, share: share, stoken: stoken, entry: share.zip)
+        }
         // A UC share plays straight from the share, with nothing saved to the viewer's drive: the original
         // when it plays as stored, else the drive's transcoded preview (`/file/v2/play`), marked as a copy.
         if share.uc {
@@ -346,6 +383,51 @@ extension QuarkFiles {
             if items.isEmpty || files.count >= total { break }
         }
         return files
+    }
+
+    /// The archive file's own download address and the headers its CDN wants: Quark's
+    /// guest rich-preview link first (no account, range reads allowed), the share
+    /// download link as the fallback; UC the other way round, as it plays.
+    func archiveSource(_ file: QuarkShare.ShareFile, share: QuarkShare.Address, stoken: String) async throws -> (url: URL, headers: [String: String]) {
+        if service == .quark, let link = await previewLink(file, share: share, stoken: stoken), let url = URL(string: link) {
+            return (url, ["User-Agent": Self.userAgent])
+        }
+        var body: [String: Any] = ["fids": [file.fid], "fids_token": [file.token], "pwd_id": share.id, "stoken": stoken]
+        if service == .uc { body["speedup_session"] = "" }
+        let answer = try await call("/file/download?\(query)", body: body)
+        let items = (answer["data"] as? [[String: Any]]) ?? []
+        if let item = items.first(where: { ($0["fid"] as? String) == file.fid }) ?? (items.count == 1 ? items.first : nil),
+           let address = item["download_url"] as? String, let url = URL(string: address) {
+            return (url, shareHeaders(url))
+        }
+        if service == .uc, let link = await previewLink(file, share: share, stoken: stoken), let url = URL(string: link) {
+            return (url, ["User-Agent": Self.userAgent])
+        }
+        throw TVError.unsupported(L10n.text("This share's archive couldn't be opened. Try again, or play another line."))
+    }
+
+    /// The videos packed in a `.zip` share file, from its central directory alone:
+    /// one range read of the archive's tail, no episode bytes fetched.
+    func zipVideoEntries(_ file: QuarkShare.ShareFile, share: QuarkShare.Address, stoken: String) async throws -> [ZipShare.Entry] {
+        let source = try await archiveSource(file, share: share, stoken: stoken)
+        let entries = try await ZipShare.entries(url: source.url, headers: source.headers, size: file.size)
+        return entries.filter { CloudFile.kind(of: $0.name) == .video && !$0.name.hasPrefix("__MACOSX/")
+            && !($0.name as NSString).lastPathComponent.hasPrefix("._") }
+    }
+
+    /// One video packed in a `.zip` share file: its compressed bytes are range-read,
+    /// inflated into the cache (reused on the next play) and played as a local file.
+    func playZipEntry(_ file: QuarkShare.ShareFile, share: QuarkShare.Address, stoken: String, entry picked: Int?) async throws -> URL {
+        let source = try await archiveSource(file, share: share, stoken: stoken)
+        let entries = try await ZipShare.entries(url: source.url, headers: source.headers, size: file.size)
+        let videos = entries.filter { CloudFile.kind(of: $0.name) == .video && !$0.name.hasPrefix("__MACOSX/")
+            && !($0.name as NSString).lastPathComponent.hasPrefix("._") }
+        guard let entry = picked.flatMap({ index in entries.first { $0.index == index } }) ?? videos.first else {
+            throw TVError.unsupported(L10n.text("This share's archive holds no video to play."))
+        }
+        Diagnostics.shared.record(.info, "files", "zip share: playing \(entry.name) (\(entry.size) bytes) from \(file.name)")
+        return try await ZipShare.extract(entry, url: source.url, headers: source.headers,
+                                          cacheKey: "\(share.id)-\(file.fid)-\(entry.index)")
     }
 
     /// The share's own transcoded preview (about 810p HLS), which plays with no sign-in and nothing saved to a
@@ -696,5 +778,169 @@ public enum TransferCleanup {
             Diagnostics.shared.record(.info, "files", "transfer cleanup cleared \(result.cleared) items")
         }
         return result.cleared
+    }
+}
+
+/// A `.zip` archive sitting in a drive share, read over range requests: the central
+/// directory from the archive's tail lists the packed videos, and one entry's
+/// compressed bytes inflate into the cache to play. Shares that pack a whole season
+/// into one zip (持械入宋第十二季: `12.zip`, 143 mp4s) otherwise show no playlist.
+enum ZipShare {
+    struct Entry: Equatable {
+        let index: Int
+        let name: String
+        let method: Int
+        let compressedSize: Int64
+        let size: Int64
+        let localOffset: Int64
+    }
+
+    /// Every entry in the archive, from its central directory. The tail read covers
+    /// the directory of a season pack; a bigger directory is fetched on its own.
+    static func entries(url: URL, headers: [String: String], size: Int64) async throws -> [Entry] {
+        guard size > 22 else { throw TVError.unsupported(L10n.text("This share's archive couldn't be opened. Try again, or play another line.")) }
+        let tail = min(size, 1 << 18)
+        var data = try await range(url, headers: headers, from: size - tail, count: tail)
+        var base = size - Int64(data.count)
+        guard let directory = centralDirectory(in: data, base: base) else {
+            throw TVError.unsupported(L10n.text("This share's archive couldn't be opened. Try again, or play another line."))
+        }
+        if directory.offset < base {
+            data = try await range(url, headers: headers, from: directory.offset, count: directory.size)
+            base = directory.offset
+        }
+        return parse(data, base: base, offset: directory.offset, count: directory.count)
+    }
+
+    /// The central directory's place, from the end-of-central-directory record.
+    static func centralDirectory(in data: Data, base: Int64) -> (offset: Int64, size: Int64, count: Int)? {
+        let bytes = [UInt8](data)
+        func u16(_ at: Int) -> Int { at >= 0 && at + 1 < bytes.count ? Int(bytes[at]) | Int(bytes[at + 1]) << 8 : 0 }
+        func u32(_ at: Int) -> Int64 { Int64(u16(at)) | Int64(u16(at + 2)) << 16 }
+        var position = bytes.count - 22
+        while position >= max(0, bytes.count - 65_557) {
+            if u32(position) == 0x0605_4b50 {
+                let count = u16(position + 10), size = u32(position + 12), offset = u32(position + 16)
+                // Zip64 archives (over 4 GiB or 65535 entries) are not read here.
+                guard count > 0, count < 0xFFFF, size > 0, size < 0xFFFF_FFFF, offset < 0xFFFF_FFFF else { return nil }
+                return (offset, size, count)
+            }
+            position -= 1
+        }
+        return nil
+    }
+
+    static func parse(_ data: Data, base: Int64, offset: Int64, count: Int) -> [Entry] {
+        let bytes = [UInt8](data)
+        func u16(_ at: Int) -> Int { at >= 0 && at + 1 < bytes.count ? Int(bytes[at]) | Int(bytes[at + 1]) << 8 : 0 }
+        func u32(_ at: Int) -> Int64 { Int64(u16(at)) | Int64(u16(at + 2)) << 16 }
+        var cursor = Int(offset - base)
+        var found: [Entry] = []
+        for index in 0..<count {
+            guard cursor >= 0, cursor + 46 <= bytes.count, u32(cursor) == 0x0201_4b50 else { break }
+            let method = u16(cursor + 10), compressed = u32(cursor + 20), size = u32(cursor + 24)
+            let nameLength = u16(cursor + 28), extra = u16(cursor + 30), comment = u16(cursor + 32)
+            let local = u32(cursor + 42)
+            let nameBytes = Array(bytes[min(bytes.count, cursor + 46)..<min(bytes.count, cursor + 46 + nameLength)])
+            let name = String(bytes: nameBytes, encoding: .utf8)
+                ?? String(bytes: nameBytes, encoding: .init(rawValue: 0x8000_0421)) // GBK
+                ?? String(decoding: nameBytes, as: UTF8.self)
+            cursor += 46 + nameLength + extra + comment
+            guard !name.hasSuffix("/"), size > 0, compressed > 0,
+                  size < 0xFFFF_FFFF, compressed < 0xFFFF_FFFF, local < 0xFFFF_FFFF else { continue }
+            found.append(Entry(index: index, name: (name as NSString).lastPathComponent, method: method,
+                               compressedSize: compressed, size: size, localOffset: local))
+        }
+        return found
+    }
+
+    /// Inflate one entry into the cache and give its file. A copy already there at
+    /// the entry's size plays again without another download.
+    static func extract(_ entry: Entry, url: URL, headers: [String: String], cacheKey: String) async throws -> URL {
+        guard entry.method == 0 || entry.method == 8, entry.size <= 512 << 20 else {
+            throw TVError.unsupported(L10n.text("This episode is packed in a way that can't be opened here. Play another line."))
+        }
+        let folder = URL.cachesDirectory.appending(path: "ximplayer-zip")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let file = folder.appending(path: cacheKey + "-" + entry.name)
+        if let held = try? FileManager.default.attributesOfItem(atPath: file.path)[.size] as? NSNumber,
+           held.int64Value == entry.size {
+            return file
+        }
+        // The local header repeats the name and may carry a longer extra field than
+        // the central directory's, so the data's start is read from the archive.
+        let head = try await range(url, headers: headers, from: entry.localOffset, count: 30)
+        let headBytes = [UInt8](head)
+        func u16(_ at: Int) -> Int { at + 1 < headBytes.count ? Int(headBytes[at]) | Int(headBytes[at + 1]) << 8 : 0 }
+        guard headBytes.count >= 30, headBytes[0] == 0x50, headBytes[1] == 0x4B, headBytes[2] == 3, headBytes[3] == 4 else {
+            throw TVError.unsupported(L10n.text("This share's archive couldn't be opened. Try again, or play another line."))
+        }
+        let start = entry.localOffset + 30 + Int64(u16(26)) + Int64(u16(28))
+        let packed = try await range(url, headers: headers, from: start, count: entry.compressedSize, parallel: true)
+        guard Int64(packed.count) == entry.compressedSize else {
+            throw TVError.unsupported(L10n.text("This episode didn't finish downloading from the archive. Try again."))
+        }
+        let opened: Data
+        if entry.method == 0 {
+            opened = packed
+        } else {
+            var output = Data(count: Int(entry.size))
+            let written = output.withUnsafeMutableBytes { target in
+                packed.withUnsafeBytes { source in
+                    compression_decode_buffer(target.bindMemory(to: UInt8.self).baseAddress!, Int(entry.size),
+                                              source.bindMemory(to: UInt8.self).baseAddress!, packed.count,
+                                              nil, COMPRESSION_ZLIB)
+                }
+            }
+            guard written == Int(entry.size) else {
+                throw TVError.unsupported(L10n.text("This episode couldn't be unpacked from the archive. Try again, or play another line."))
+            }
+            opened = output
+        }
+        try opened.write(to: file, options: .atomic)
+        return file
+    }
+
+    /// Bytes at a place in the archive. A big entry is pulled in parallel pieces,
+    /// as a drive caps each connection; the directory and headers go in one read,
+    /// retried once — a guest CDN link sometimes stalls its first answer.
+    static func range(_ url: URL, headers: [String: String], from: Int64, count: Int64, parallel: Bool = false) async throws -> Data {
+        if parallel, count > 8 << 20 {
+            let pieces = 4
+            let piece = (count + Int64(pieces) - 1) / Int64(pieces)
+            return try await withThrowingTaskGroup(of: (Int, Data).self) { group in
+                for index in 0..<pieces {
+                    let start = from + Int64(index) * piece
+                    let length = min(piece, from + count - start)
+                    if length <= 0 { continue }
+                    group.addTask { (index, try await range(url, headers: headers, from: start, count: length)) }
+                }
+                var parts: [Int: Data] = [:]
+                for try await (index, data) in group { parts[index] = data }
+                var joined = Data()
+                for index in 0..<pieces { if let part = parts[index] { joined += part } }
+                return joined
+            }
+        }
+        var lastError: Error?
+        for attempt in 0..<2 {
+            do {
+                var request = URLRequest(url: url)
+                for (field, value) in headers { request.setValue(value, forHTTPHeaderField: field) }
+                request.setValue("bytes=\(from)-\(from + count - 1)", forHTTPHeaderField: "Range")
+                request.timeoutInterval = 60
+                let (data, response) = try await URLSession.shared.data(for: request)
+                let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+                if status == 206 { return data }
+                if status == 200, Int64(data.count) >= from + count {
+                    return data.subdata(in: Int(from)..<Int(from + count))
+                }
+                throw TVError.unsupported(L10n.text("This share's archive couldn't be opened. Try again, or play another line."))
+            } catch {
+                lastError = error
+                if attempt == 0 { try? await Task.sleep(for: .milliseconds(600)) }
+            }
+        }
+        throw lastError ?? TVError.unsupported(L10n.text("This share's archive couldn't be opened. Try again, or play another line."))
     }
 }

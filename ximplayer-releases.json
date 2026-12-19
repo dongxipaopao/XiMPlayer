@@ -2,6 +2,28 @@
   "releases": [
     {
       "version": "1.8.34",
+      "build": 130,
+      "date": "2026-12-19",
+      "links": {
+        "ios": "https://github.com/dongxipaopao/xiplayer_ipa_back/releases/download/ximplayer-v1.8.34-r10/XiMPlayer-iOS-1.0.34R10.ipa",
+        "tvos": "https://github.com/dongxipaopao/xiplayer_ipa_back/releases/download/ximplayer-v1.8.34-r10/XiMPlayer-tvOS-1.0.34R10.ipa"
+      },
+      "features": [
+        {
+          "symbol": "archivebox",
+          "title": {
+            "en": "Zip-packed shares list episodes",
+            "zh-Hans": "压缩包分享列出选集"
+          },
+          "detail": {
+            "en": "A Quark/UC/Baidu share holding its episodes in one .zip now lists the packed videos on the detail page; tapping an episode unpacks just that episode and plays it.",
+            "zh-Hans": "夸克/UC/百度分享把整季打包成一个 zip 时，详情页现在能列出包内选集；点集只解压这一集播放。"
+          }
+        }
+      ]
+    },
+    {
+      "version": "1.8.34",
       "build": 129,
       "date": "2026-12-19",
       "links": {

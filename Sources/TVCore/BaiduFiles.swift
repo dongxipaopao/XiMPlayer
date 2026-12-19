@@ -247,6 +247,9 @@ extension BaiduFiles {
             let parent = (path as NSString).deletingLastPathComponent
             return (parent as NSString).lastPathComponent
         }
+        /// The entry inside this file when it is a `.zip` archive holding the episodes.
+        var zipEntry: Int?
+        var archive: Bool { name.lowercased().hasSuffix(".zip") }
     }
 
     /// Opens a share link and plays its first video from the share itself, with nothing saved to the signed-in
@@ -256,7 +259,20 @@ extension BaiduFiles {
     /// viewer has no Baidu sign-in, so a Telegram post's Baidu line shows its episodes either way.
     func shareVideos(from link: BaiduShareLink) async throws -> [SharedVideo] {
         let opened = try await openShare(link)
-        return try await shareVideos(root: opened.html, shareID: opened.sid, shareUK: opened.uk, sekey: opened.sekey)
+        let listed = try await shareVideos(root: opened.html, shareID: opened.sid, shareUK: opened.uk, sekey: opened.sekey)
+        // Episodes packed in a `.zip` instead of loose videos: list the archive's
+        // directory through its signed download link, as a Quark share does.
+        guard listed.allSatisfy({ $0.archive }), let archive = listed.first,
+              let source = try? await shareDirectSource(archive, link: link, shareID: opened.sid,
+                                                        shareUK: opened.uk, sekey: opened.sekey),
+              let entries = try? await ZipShare.entries(url: source.url, headers: source.headers, size: archive.size)
+        else { return listed }
+        let videos = entries.filter { CloudFile.kind(of: $0.name) == .video && !$0.name.hasPrefix("__MACOSX/")
+            && !($0.name as NSString).lastPathComponent.hasPrefix("._") }
+        guard !videos.isEmpty else { return listed }
+        return videos.map { entry in
+            SharedVideo(fsID: archive.fsID, name: entry.name, path: archive.path, size: entry.size, zipEntry: entry.index)
+        }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
     }
 
     /// The share page verified and its ids read: the extraction code is posted when the first load
@@ -293,6 +309,17 @@ extension BaiduFiles {
         guard let video = wanted ?? videos.first(where: { !$0.path.isEmpty }) else {
             Diagnostics.shared.record(.warning, "files", "baidu share: no playable video found in the share (listed \(videos.count))")
             throw TVError.unsupported(L10n.text("This Baidu share has no video Yingxia can play."))
+        }
+        if video.archive {
+            let source = try await shareDirectSource(video, link: link, shareID: sid, shareUK: uk, sekey: sekey)
+            let entries = try await ZipShare.entries(url: source.url, headers: source.headers, size: video.size)
+            let packed = entries.filter { CloudFile.kind(of: $0.name) == .video && !$0.name.hasPrefix("__MACOSX/")
+                && !($0.name as NSString).lastPathComponent.hasPrefix("._") }
+            guard let entry = link.zip.flatMap({ index in entries.first { $0.index == index } }) ?? packed.first else {
+                throw TVError.unsupported(L10n.text("This share's archive holds no video to play."))
+            }
+            return try await ZipShare.extract(entry, url: source.url, headers: source.headers,
+                                              cacheKey: "\(link.code)-\(video.fsID)-\(entry.index)")
         }
         // The Android client's signed share listing answers the original file's own address with nothing saved to
         // the drive: how the pan sources (wogg/mogg) play a Baidu share. The page's sign/timestamp streaming stays
@@ -369,7 +396,7 @@ extension BaiduFiles {
 
         // Files embedded in the verified page are the share's root; a nested folder is read by /share/list.
         let videos = try await shareVideos(root: html, shareID: sid, shareUK: uk, sekey: sekey)
-        guard let video = videos.first else {
+        guard let video = videos.first(where: { !$0.archive }) else {
             throw TVError.unsupported(L10n.text("This Baidu share has no video Yingxia can play."))
         }
 
@@ -425,6 +452,7 @@ extension BaiduFiles {
     /// natural name order, because shares often wrap episodes in a "show / season" folder tree (T565).
     private func shareVideos(root html: String, shareID: String, shareUK: String, sekey: String) async throws -> [SharedVideo] {
         var found = Self.videos(in: html)
+        var archives = Self.archives(in: html)
         var folders = Self.folders(in: html)
         // The verified page sometimes carries no embedded list (a format change, or the code page
         // again): ask /share/list for the root itself instead of reporting an empty share.
@@ -433,6 +461,7 @@ extension BaiduFiles {
                 guard let items = try? await listShareItems(folder: root, shareID: shareID, shareUK: shareUK, sekey: sekey),
                       !items.isEmpty else { continue }
                 found = Self.videos(fromItems: items)
+                archives = Self.archives(fromItems: items)
                 folders = Self.folders(fromItems: items)
                 break
             }
@@ -447,15 +476,33 @@ extension BaiduFiles {
             for folder in folders {
                 let items = try await listShareItems(folder: folder, shareID: shareID, shareUK: shareUK, sekey: sekey)
                 found += Self.videos(fromItems: items)
+                archives += Self.archives(fromItems: items)
                 next += Self.folders(fromItems: items)
             }
             folders = next; depth += 1
         }
+        if found.isEmpty { found = archives }
         return Array(found.sorted {
             let byFolder = $0.folder.localizedStandardCompare($1.folder)
             return byFolder != .orderedSame ? byFolder == .orderedAscending
                 : $0.name.localizedStandardCompare($1.name) == .orderedAscending
         }.prefix(5000))
+    }
+
+    /// `.zip` archives in a folder listing: a season packed into one file.
+    private static func archives(fromItems items: [[String: Any]]) -> [SharedVideo] {
+        items.compactMap { item in
+            guard number(item["isdir"]) != 1,
+                  let name = item["server_filename"] as? String, name.lowercased().hasSuffix(".zip"),
+                  let fsID = number(item["fs_id"]) else { return nil }
+            return SharedVideo(fsID: String(fsID), name: name, path: item["path"] as? String ?? "",
+                               size: number(item["size"]) ?? 0)
+        }
+    }
+
+    private static func archives(in html: String) -> [SharedVideo] {
+        guard let array = jsonArray(after: "\"file_list\":", in: html) else { return [] }
+        return archives(fromItems: array)
     }
 
     /// The signed-in account's numeric id, which the Android client's request signature mixes in.
@@ -704,6 +751,8 @@ struct BaiduShareLink {
     let password: String
     /// The single file picked from the share, when the address names one (our own `fid=`).
     var fid: String?
+    /// The entry picked inside a `.zip` share file.
+    var zip: Int?
     var surl: String { code.count > 1 ? String(code.dropFirst()) : code }
 
     init?(url: URL) {
@@ -717,13 +766,15 @@ struct BaiduShareLink {
         code = parts[1]
         self.password = password
         fid = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "fid" }?.value
+        zip = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "zip" }?.value.flatMap(Int.init)
     }
 
     /// The address of one video inside the share: the share's own address plus the file.
-    func fileAddress(fsID: String) -> String {
+    func fileAddress(fsID: String, zip: Int? = nil) -> String {
         var components = URLComponents()
         components.scheme = "https"; components.host = "pan.baidu.com"; components.path = "/s/" + code
         var items = [URLQueryItem(name: "fid", value: fsID)]
+        if let zip { items.append(URLQueryItem(name: "zip", value: String(zip))) }
         if !password.isEmpty { items.append(URLQueryItem(name: "pwd", value: password)) }
         components.queryItems = items
         return components.url?.absoluteString ?? ""

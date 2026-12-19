@@ -2674,3 +2674,9 @@
 "Xunlei couldn't save this share to your drive (%@). Try again." = "迅雷转存失败（%@），请重试。";
 "Xunlei's save task didn't finish in time. Try playing again in a moment." = "迅雷转存任务还没完成，稍等一下再点播放。";
 "Xunlei didn't return a link for this file (%@). Try again." = "迅雷没返回这个文件的播放链接（%@），请重试。";
+" (archive)" = "（压缩包）";
+"This share's archive couldn't be opened. Try again, or play another line." = "这个分享的压缩包没打开，请重试或换其他源。";
+"This share's archive holds no video to play." = "这个分享的压缩包里没有可播放的视频。";
+"This episode is packed in a way that can't be opened here. Play another line." = "这一集的打包方式在这里打不开，请换其他源。";
+"This episode didn't finish downloading from the archive. Try again." = "这一集没从压缩包里下载完，请重试。";
+"This episode couldn't be unpacked from the archive. Try again, or play another line." = "这一集没能从压缩包里解出来，请重试或换其他源。";

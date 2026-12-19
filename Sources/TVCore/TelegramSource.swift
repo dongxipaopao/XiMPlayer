@@ -399,9 +399,14 @@ public enum TelegramSource {
                         let titles = title == nil
                             ? collectionTitles(videos.map { (folder: $0.folder, name: $0.name) }) : [:]
                         add(label, videos.map { video in
-                            let episode = lineName((video.name as NSString).deletingPathExtension)
+                            // An archive that couldn't be listed stands under its own name
+                            // (12.zip), never as a bare 「夸克」 button with no playlist.
+                            let episode = video.archive && video.zipEntry == nil
+                                ? lineName(video.name) + L10n.text(" (archive)")
+                                : lineName((video.name as NSString).deletingPathExtension)
                             let grouped = titles[video.folder].map { lineName($0) + titleSeparator + episode }
-                            return (grouped ?? titled(episode), QuarkShare.fileAddress(share, fid: video.fid))
+                            return (grouped ?? titled(episode),
+                                    QuarkShare.fileAddress(share, fid: video.fid, zip: video.zipEntry))
                         })
                     } else { placeholder(label, (name.isEmpty ? titled(label) : name, address)) }
                 case .baidu(let link):
@@ -414,9 +419,11 @@ public enum TelegramSource {
                         let titles = title == nil
                             ? collectionTitles(videos.map { (folder: $0.folder, name: $0.name) }) : [:]
                         add(label, videos.map { video in
-                            let episode = lineName((video.name as NSString).deletingPathExtension)
+                            let episode = video.archive && video.zipEntry == nil
+                                ? lineName(video.name) + L10n.text(" (archive)")
+                                : lineName((video.name as NSString).deletingPathExtension)
                             let grouped = titles[video.folder].map { lineName($0) + titleSeparator + episode }
-                            return (grouped ?? titled(episode), link.fileAddress(fsID: video.fsID))
+                            return (grouped ?? titled(episode), link.fileAddress(fsID: video.fsID, zip: video.zipEntry))
                         })
                     } else { placeholder(label, (name.isEmpty ? titled(label) : name, address)) }
                 case .yun139(let share):
