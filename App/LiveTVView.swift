@@ -21,14 +21,36 @@ struct LiveTVView: View {
         }
     }
 
+    /// Hides or shows one playlist (this device only: nothing is removed, and the eye button brings hidden ones back).
+    private func toggleHidden(_ source: LiveSource) {
+        var next = hiddenIDs
+        if next.contains(source.id) { next.remove(source.id) } else { next.insert(source.id) }
+        setHidden(next)
+    }
+
+    /// What a long press on a playlist offers, on every playlist: hide or show it, and for one added as a
+    /// subscription of its own also refresh and remove. A TVBox configuration's playlists used to get no menu at all.
+    @ViewBuilder private func playlistMenu(_ source: LiveSource) -> some View {
+        let hidden = hiddenIDs.contains(source.id)
+        Button { toggleHidden(source) } label: {
+            Label(L10n.text(hidden ? "Show" : "Hide"), systemImage: hidden ? "eye" : "eye.slash")
+        }
+        .accessibilityIdentifier("live.playlist.hide")
+        if let entry = ownSubscription(source) {
+            // T443: fetch this list again; a failure keeps its last good copy.
+            Button { Task { await store.refreshSubscription(entry) } } label: {
+                Label(L10n.text("Refresh"), systemImage: "arrow.clockwise")
+            }
+            Button(role: .destructive) { removing = entry } label: {
+                Label(L10n.text("Remove Playlist"), systemImage: "trash")
+            }
+        }
+    }
+
     @ViewBuilder private func playlistTile(_ source: LiveSource) -> some View {
         let hidden = hiddenIDs.contains(source.id)
         if editing {
-            Button {
-                var next = hiddenIDs
-                if hidden { next.remove(source.id) } else { next.insert(source.id) }
-                setHidden(next)
-            } label: {
+            Button { toggleHidden(source) } label: {
                 LivePlaylistTile(source: source, title: title(source), switchState: !hidden)
             }
             .tileButton()
@@ -36,36 +58,18 @@ struct LiveTVView: View {
         } else {
             #if os(tvOS)
             // A playlist plays at once: the channel it played last, or its first when there is no record (T425).
-            Button { Task { await store.playLive(source: source) } } label: { LivePlaylistTile(source: source, title: title(source)) }
+            Button { Task { await store.playLive(source: source) } } label: { LivePlaylistTile(source: source, title: title(source), hidden: hidden) }
                 .tileButton()
                 .disabled(store.liveOpening)
                 .accessibilityIdentifier("live.playlist")
-                .contextMenu {
-                    if let entry = ownSubscription(source) {
-                        // T443: fetch this list again; a failure keeps its last good copy.
-                        Button { Task { await store.refreshSubscription(entry) } } label: {
-                            Label(L10n.text("Refresh"), systemImage: "arrow.clockwise")
-                        }
-                        Button(role: .destructive) { removing = entry } label: {
-                            Label(L10n.text("Remove Playlist"), systemImage: "trash")
-                        }
-                    }
-                }
+                .accessibilityValue(L10n.text(hidden ? "Hidden" : "Shown"))
+                .contextMenu { playlistMenu(source) }
             #else
-            RouteLink { LiveChannelsView(source: source) } label: { LivePlaylistTile(source: source, title: title(source)) }
+            RouteLink { LiveChannelsView(source: source) } label: { LivePlaylistTile(source: source, title: title(source), hidden: hidden) }
                 .tileButton()
                 .accessibilityIdentifier("live.playlist")
-                .contextMenu {
-                    if let entry = ownSubscription(source) {
-                        // T443: fetch this list again; a failure keeps its last good copy.
-                        Button { Task { await store.refreshSubscription(entry) } } label: {
-                            Label(L10n.text("Refresh"), systemImage: "arrow.clockwise")
-                        }
-                        Button(role: .destructive) { removing = entry } label: {
-                            Label(L10n.text("Remove Playlist"), systemImage: "trash")
-                        }
-                    }
-                }
+                .accessibilityValue(L10n.text(hidden ? "Hidden" : "Shown"))
+                .contextMenu { playlistMenu(source) }
             #endif
         }
     }
@@ -189,6 +193,8 @@ struct LivePlaylistTile: View {
     var title: String? = nil
     /// While editing: whether the playlist is shown (green) or hidden (grey, the tile dimmed).
     var switchState: Bool? = nil
+    /// Hidden by a long press and shown again with the eye button: dimmed, with an eye.slash mark, so it can be found and unhidden.
+    var hidden = false
     var body: some View {
         HStack(spacing: 20) {
             Image(systemName: "tv").font(.system(size: 40)).frame(width: 72, height: 72)
@@ -202,10 +208,12 @@ struct LivePlaylistTile: View {
                 Capsule().fill(switchState ? Color.green : Color.gray.opacity(0.5)).frame(width: 84, height: 48)
                     .overlay(alignment: switchState ? .trailing : .leading) { Circle().fill(.white).frame(width: 40, height: 40).padding(4) }
                     .accessibilityHidden(true)
+            } else if hidden {
+                Image(systemName: "eye.slash").font(.title3).accessibilityHidden(true)
             }
         }
         .foregroundStyle(isFocused ? Color.black : Color.primary)
-        .opacity(switchState == false ? 0.55 : 1)
+        .opacity(switchState == false || hidden ? 0.55 : 1)
         .padding(20).frame(maxWidth: .infinity, alignment: .leading)
         .background { TileSurface(focused: isFocused, radius: 28) }
         .accessibilityElement(children: .combine)

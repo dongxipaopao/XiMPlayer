@@ -2,6 +2,28 @@
   "releases": [
     {
       "version": "1.8.34",
+      "build": 132,
+      "date": "2026-12-19",
+      "links": {
+        "ios": "https://github.com/dongxipaopao/xiplayer_ipa_back/releases/download/ximplayer-v1.8.34-r12/XiMPlayer-iOS-1.0.34R12.ipa",
+        "tvos": "https://github.com/dongxipaopao/xiplayer_ipa_back/releases/download/ximplayer-v1.8.34-r12/XiMPlayer-tvOS-1.0.34R12.ipa"
+      },
+      "features": [
+        {
+          "symbol": "eye.slash",
+          "title": {
+            "en": "Long-press a live playlist to hide it",
+            "zh-Hans": "直播列表长按隐藏"
+          },
+          "detail": {
+            "en": "Long-press any live playlist and choose Hide; it disappears from the list on this device only. Tap the eye button to show hidden playlists again (dimmed, with an eye.slash mark) and long-press to unhide. Edit mode hide/show is unchanged.",
+            "zh-Hans": "长按任意直播列表选「隐藏」，只在本机从列表消失；点眼睛按钮可显示已隐藏的列表（变灰带标记），再长按选「显示」恢复。编辑模式的隐藏/显示不变。"
+          }
+        }
+      ]
+    },
+    {
+      "version": "1.8.34",
       "build": 130,
       "date": "2026-12-19",
       "links": {
