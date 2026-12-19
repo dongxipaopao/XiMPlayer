@@ -61,6 +61,18 @@ import TVCore
         outputs.add(output)
     }
 
+    /// A fresh output on the playing item. A track the system selected by itself (the default
+    /// Chinese track) can leave the first output silent, or stuck on its first line, until the
+    /// viewer switches away and back; replacing the output restarts the cue flow.
+    func refreshOutput() {
+        guard let item else { return }
+        for output in item.outputs.compactMap({ $0 as? AVPlayerItemLegibleOutput }) {
+            item.remove(output)
+            outputs.remove(output)
+        }
+        attach(item)
+    }
+
     /// The item now playing: its lines show, the last item's go.
     func follow(_ item: AVPlayerItem?) {
         guard item !== self.item else { return }

@@ -129,7 +129,7 @@ struct PlaybackView: View {
                                  live: session.isLive, previous: episodeAction(store.step(back: true, from: channel, session: session)),
                                  next: episodeAction(store.step(back: false, from: channel, session: session)), waiting: waitContent,
                                  enhancer: session.enhancer, hdr: $convertsToHDR, info: $showsControlInfo,
-                                 speed: playbackSpeed, setSpeed: { playbackSpeed = $0; session.setSpeed($0) }, fills: $fillsScreen,
+                                 speed: playbackSpeed, setSpeed: { playbackSpeed = $0; session.setSpeed($0) }, fills: $fillsScreen, fillsValue: fillsScreen,
                                  external: session.externalSubtitles, ownSubtitles: session.hasOwnSubtitles, chooseSubtitle: { session.chooseNativeSubtitle($0, in: $1) }, skip: session.skipOffer, skipSource: { session.skipSourceSegment() },
                                  skipping: session.canSkip ? session.skipSettings : nil, setSkipping: { session.applySkipSettings($0) },
                                  markSkip: { session.markSkip(intro: $0) },
@@ -1060,6 +1060,9 @@ private struct NativePlayerView: UIViewControllerRepresentable {
     var setSpeed: @MainActor (Float) -> Void = { _ in }
     /// Fill Screen: the picture is cropped to the whole screen rather than fitted inside it, as on iPhone.
     var fills: Binding<Bool> = .constant(false)
+    /// The same, as a value: the parent must read it for a toggle from the transport bar to
+    /// re-render this view and reach `updateUIViewController` (binding alone never invalidates).
+    var fillsValue = false
     /// Subtitle files beside the video (#576); the item's own are in AVKit's Subtitles menu.
     var external: ExternalSubtitles? = nil
     /// The item has subtitle tracks of its own: Subtitle Files says where they are (#1524).
@@ -1347,7 +1350,7 @@ private struct NativePlayerView: UIViewControllerRepresentable {
         if controller.player !== player { controller.player = player }
         // Live has no timeline worth scrubbing: keep it at the live edge.
         if controller.requiresLinearPlayback != live { controller.requiresLinearPlayback = live }
-        let gravity: AVLayerVideoGravity = fills.wrappedValue ? .resizeAspectFill : .resizeAspect
+        let gravity: AVLayerVideoGravity = fillsValue ? .resizeAspectFill : .resizeAspect
         if controller.videoGravity != gravity { controller.videoGravity = gravity }
         context.coordinator.host?.rootView = overlay
         context.coordinator.exit = exitWhileWaiting
@@ -1632,8 +1635,8 @@ private struct NativePlayerView: UIViewControllerRepresentable {
 
     private var overlay: AnyView {
         AnyView(ZStack {
-            if let enhancer { EnhancedVideoSurface(enhancer: enhancer, fills: fills.wrappedValue) }
-            if let subtitles { SubtitleOverlay(cues: subtitles, fills: fills.wrappedValue) }
+            if let enhancer { EnhancedVideoSurface(enhancer: enhancer, fills: fillsValue) }
+            if let subtitles { SubtitleOverlay(cues: subtitles, fills: fillsValue) }
             if let titleRow { titleRow }
             if let waiting { waiting.view.transition(PlaybackWaitContent.transition) }
         }

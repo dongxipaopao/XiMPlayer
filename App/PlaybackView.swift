@@ -1595,9 +1595,26 @@ import IOKit.pwr_mgt
                     }
                     Task { [weak self] in
                         // The track picked in the last episode, in place of a subtitle file that came on by itself.
-                        guard let self, await self.restoreSubtitleChoice(item, channel: channel),
-                              self.generation == activeGeneration, self.item === item else { return }
-                        self.externalSubtitles.nativePickedAutomatically()
+                        guard let self else { return }
+                        if await self.restoreSubtitleChoice(item, channel: channel) {
+                            guard self.generation == activeGeneration, self.item === item else { return }
+                            self.subtitles.refreshOutput()
+                            self.externalSubtitles.nativePickedAutomatically()
+                            return
+                        }
+                        // No remembered pick: a track the system selected by itself (the default
+                        // Chinese track) shows in the menu but its cues may never arrive, or stick
+                        // on the first line, until switched away and back. Do that switch here.
+                        guard self.generation == activeGeneration, self.item === item,
+                              let group = try? await item.asset.loadMediaSelectionGroup(for: .legible),
+                              let option = item.currentMediaSelection.selectedMediaOption(in: group),
+                              !option.hasMediaCharacteristic(.containsOnlyForcedSubtitles),
+                              group.allowsEmptySelection else { return }
+                        self.subtitles.refreshOutput()
+                        item.select(nil, in: group)
+                        try? await Task.sleep(for: .milliseconds(350))
+                        guard self.generation == activeGeneration, self.item === item else { return }
+                        item.select(option, in: group)
                     }
                     self.checkingPicture = Self.repackagable(url)
                     self.restorePositionIfNeeded(item)
