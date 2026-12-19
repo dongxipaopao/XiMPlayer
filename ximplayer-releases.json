@@ -2,6 +2,28 @@
   "releases": [
     {
       "version": "1.8.34",
+      "build": 133,
+      "date": "2026-12-20",
+      "links": {
+        "ios": "https://github.com/dongxipaopao/xiplayer_ipa_back/releases/download/ximplayer-v1.8.34-r13/XiMPlayer-iOS-1.0.34R13.ipa",
+        "tvos": "https://github.com/dongxipaopao/xiplayer_ipa_back/releases/download/ximplayer-v1.8.34-r13/XiMPlayer-tvOS-1.0.34R13.ipa"
+      },
+      "features": [
+        {
+          "symbol": "4k.tv.fill",
+          "title": {
+            "en": "Quark and UC original quality via TV sign-in",
+            "zh-Hans": "夸克和 UC 网盘原画播放（TV 登录）"
+          },
+          "detail": {
+            "en": "Like Yingxia: sign in as the drive's TV app too (Cloud Drive Accounts, scan with the Quark / UC Browser app), and large videos play the original file for free accounts instead of a compressed copy or the membership wall. UC shares try the TV original before the guest routes.",
+            "zh-Hans": "借鉴影匣：夸克和 UC 也可以像它们的电视版那样登录（网盘账号里扫码，用夸克/UC 浏览器 App 批准），登录后大视频原画播放，不再只有压缩版或会员墙。UC 分享优先走 TV 原画，再走游客路线。"
+          }
+        }
+      ]
+    },
+    {
+      "version": "1.8.34",
       "build": 132,
       "date": "2026-12-19",
       "links": {

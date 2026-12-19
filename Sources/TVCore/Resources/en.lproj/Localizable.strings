@@ -2622,3 +2622,27 @@
 "Xunlei couldn't save this share to your drive (%@). Try again." = "Xunlei couldn't save this share to your drive (%@). Try again.";
 "Xunlei's save task didn't finish in time. Try playing again in a moment." = "Xunlei's save task didn't finish in time. Try playing again in a moment.";
 "Xunlei didn't return a link for this file (%@). Try again." = "Xunlei didn't return a link for this file (%@). Try again.";
+
+"Get Quark TV Token" = "Get Quark TV Token";
+
+"Get Quark TV Token Again" = "Get Quark TV Token Again";
+
+"Quark TV Token" = "Quark TV Token";
+
+"TV sign-in saved. Original-quality playback is on." = "TV sign-in saved. Original-quality playback is on.";
+
+"TV sign-in saved · Original-quality playback" = "TV sign-in saved · Original-quality playback";
+
+"TV sign-in missing · Original quality needs it" = "TV sign-in missing · Original quality needs it";
+
+"%@ TV didn't return this file's original link." = "%1$@ TV didn't return this file's original link.";
+
+"%@ TV returned a short clip instead of this file." = "%1$@ TV returned a short clip instead of this file.";
+
+"%@ TV didn't return this file's size." = "%1$@ TV didn't return this file's size.";
+
+"Step 2 of %@ sign-in: approve it in the %@ app, signed in to the same account — open it here, save the code to Photos and scan it there, or scan with %@ on another phone. With the TV sign-in, %@ plays the original without a membership." = "Step 2 of %1$@ sign-in: approve it in the %2$@ app, signed in to the same account — open it here, save the code to Photos and scan it there, or scan with %3$@ on another phone. With the TV sign-in, %4$@ plays the original without a membership.";
+
+"Step 2 of %@ sign-in: scan this code with the %@ app, signed in to the same account, and approve it. With the TV sign-in, %@ plays the original without a membership." = "Step 2 of %1$@ sign-in: scan this code with the %2$@ app, signed in to the same account, and approve it. With the TV sign-in, %3$@ plays the original without a membership.";
+
+"Waiting for %@ to approve…" = "Waiting for %1$@ to approve…";

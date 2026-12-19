@@ -14,6 +14,8 @@ public struct CloudDriveAccounts: Codable, Sendable {
     public var ucToken = ""
     /// UC's TV token (`UcTvToken`), the second UC sign-in; older saves omit it.
     public var ucTv: UcTvAccount?
+    /// Quark's TV sign-in (`DriveTV`), for originals the web API refuses free accounts; older saves omit it.
+    public var quarkTv: UcTvAccount?
     /// Aliyun Drive refresh token (32 characters); plugins read it as `token`.
     public var token = ""
     /// Baidu Netdisk sign-in cookies, "BDUSS=…; PTOKEN=…; STOKEN=…"; older saves omit it.

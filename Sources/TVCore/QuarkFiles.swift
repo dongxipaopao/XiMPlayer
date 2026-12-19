@@ -90,10 +90,13 @@ actor QuarkFiles {
                 }
             } catch TVError.unsupported(let reason) where CloudFile.kind(of: name) == .video {
                 Diagnostics.shared.record(.info, "files", "\(service) original refused: \(reason)")
-                // UC's TV token plays the original without membership; only then the transcoded copy.
-                if service == .uc, let tv = try? await UcTvToken.download(id, name: name) {
-                    Diagnostics.shared.record(.info, "files", "uc tv token original ok")
-                    return CloudStreams.register(tv, parallel: DriveThreads.uc.count) { try? await UcTvToken.download(id, name: name) }
+                // The drive's TV sign-in plays the original without membership (Yingxia's
+                // QuarkTV route, both drives); only then the transcoded copy.
+                let tvService: DriveTVService = service == .uc ? .uc : .quark
+                if let tv = try? await DriveTV.shared(tvService).original(id, name: name) {
+                    return CloudStreams.register(tv, parallel: service == .uc ? DriveThreads.uc.count : nil) {
+                        try? await DriveTV.shared(tvService).original(id, name: name)
+                    }
                 }
                 Diagnostics.shared.record(.info, "files", "\(service) using the transcoded copy")
             }

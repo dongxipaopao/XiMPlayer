@@ -2618,3 +2618,27 @@
 "Xunlei couldn't save this share to your drive (%@). Try again." = "迅雷轉存失敗（%@），請重試。";
 "Xunlei's save task didn't finish in time. Try playing again in a moment." = "迅雷轉存任務還沒完成，稍等一下再點播放。";
 "Xunlei didn't return a link for this file (%@). Try again." = "迅雷沒返回這個檔案的播放連結（%@），請重試。";
+
+"Get Quark TV Token" = "取得夸克 TV 登入";
+
+"Get Quark TV Token Again" = "重新取得夸克 TV 登入";
+
+"Quark TV Token" = "夸克 TV 登入（原畫）";
+
+"TV sign-in saved. Original-quality playback is on." = "TV 登入已儲存，原畫播放已開啟。";
+
+"TV sign-in saved · Original-quality playback" = "TV 登入已儲存 · 原畫播放";
+
+"TV sign-in missing · Original quality needs it" = "未 TV 登入 · 原畫需要它";
+
+"%@ TV didn't return this file's original link." = "%1$@ TV 沒返回這個檔案的原畫連結。";
+
+"%@ TV returned a short clip instead of this file." = "%1$@ TV 返回的是短片段，不是這個檔案。";
+
+"%@ TV didn't return this file's size." = "%1$@ TV 沒返回這個檔案的大小。";
+
+"Step 2 of %@ sign-in: approve it in the %@ app, signed in to the same account — open it here, save the code to Photos and scan it there, or scan with %@ on another phone. With the TV sign-in, %@ plays the original without a membership." = "%1$@ 登入第 2 步：在 %2$@ 裡用同一帳號批准——在這裡打開、存碼到相簿後在 %3$@ 裡掃，或用另一台手機的 %3$@ 掃。TV 登入後，%4$@ 無會員也能原畫播放。";
+
+"Step 2 of %@ sign-in: scan this code with the %@ app, signed in to the same account, and approve it. With the TV sign-in, %@ plays the original without a membership." = "%1$@ 登入第 2 步：用 %2$@（同一帳號）掃這個碼並批准。TV 登入後，%3$@ 無會員也能原畫播放。";
+
+"Waiting for %@ to approve…" = "等 %1$@ 批准…";

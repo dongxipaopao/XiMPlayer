@@ -2710,3 +2710,27 @@
 "Xunlei couldn't save this share to your drive (%@). Try again." = "Xunlei couldn't save this share to your drive (%@). Try again.";
 "Xunlei's save task didn't finish in time. Try playing again in a moment." = "Xunlei's save task didn't finish in time. Try playing again in a moment.";
 "Xunlei didn't return a link for this file (%@). Try again." = "Xunlei didn't return a link for this file (%@). Try again.";
+
+"Get Quark TV Token" = "Quark TV トークンを取得";
+
+"Get Quark TV Token Again" = "Quark TV トークンを再取得";
+
+"Quark TV Token" = "Quark TV トークン";
+
+"TV sign-in saved. Original-quality playback is on." = "TV ログインを保存しました。原画再生が有効です。";
+
+"TV sign-in saved · Original-quality playback" = "TV ログイン済み · 原画再生";
+
+"TV sign-in missing · Original quality needs it" = "TV ログイン未済 · 原画に必要";
+
+"%@ TV didn't return this file's original link." = "%1$@ TV がこのファイルの原画リンクを返しませんでした。";
+
+"%@ TV returned a short clip instead of this file." = "%1$@ TV がファイルではなく短いクリップを返しました。";
+
+"%@ TV didn't return this file's size." = "%1$@ TV がファイルサイズを返しませんでした。";
+
+"Step 2 of %@ sign-in: approve it in the %@ app, signed in to the same account — open it here, save the code to Photos and scan it there, or scan with %@ on another phone. With the TV sign-in, %@ plays the original without a membership." = "%1$@ ログインのステップ2: 同じアカウントで %2$@ アプリで承認してください。TV ログイン後は会員なしで %4$@ の原画を再生できます。";
+
+"Step 2 of %@ sign-in: scan this code with the %@ app, signed in to the same account, and approve it. With the TV sign-in, %@ plays the original without a membership." = "%1$@ ログインのステップ2: %2$@ アプリでこのコードをスキャンして承認してください。TV ログイン後は会員なしで %3$@ の原画を再生できます。";
+
+"Waiting for %@ to approve…" = "%1$@ の承認を待っています…";

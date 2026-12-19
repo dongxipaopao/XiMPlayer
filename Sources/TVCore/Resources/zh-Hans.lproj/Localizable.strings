@@ -2680,3 +2680,27 @@
 "This episode is packed in a way that can't be opened here. Play another line." = "这一集的打包方式在这里打不开，请换其他源。";
 "This episode didn't finish downloading from the archive. Try again." = "这一集没从压缩包里下载完，请重试。";
 "This episode couldn't be unpacked from the archive. Try again, or play another line." = "这一集没能从压缩包里解出来，请重试或换其他源。";
+
+"Get Quark TV Token" = "获取夸克 TV 登录";
+
+"Get Quark TV Token Again" = "重新获取夸克 TV 登录";
+
+"Quark TV Token" = "夸克 TV 登录（原画）";
+
+"TV sign-in saved. Original-quality playback is on." = "TV 登录已保存，原画播放已开启。";
+
+"TV sign-in saved · Original-quality playback" = "TV 登录已保存 · 原画播放";
+
+"TV sign-in missing · Original quality needs it" = "未 TV 登录 · 原画需要它";
+
+"%@ TV didn't return this file's original link." = "%1$@ TV 没返回这个文件的原画链接。";
+
+"%@ TV returned a short clip instead of this file." = "%1$@ TV 返回的是短片段，不是这个文件。";
+
+"%@ TV didn't return this file's size." = "%1$@ TV 没返回这个文件的大小。";
+
+"Step 2 of %@ sign-in: approve it in the %@ app, signed in to the same account — open it here, save the code to Photos and scan it there, or scan with %@ on another phone. With the TV sign-in, %@ plays the original without a membership." = "%1$@ 登录第 2 步：在 %2$@ 里用同一账号批准——在这里打开、存码到相册后在 %3$@ 里扫，或用另一台手机的 %3$@ 扫。TV 登录后，%4$@ 无会员也能原画播放。";
+
+"Step 2 of %@ sign-in: scan this code with the %@ app, signed in to the same account, and approve it. With the TV sign-in, %@ plays the original without a membership." = "%1$@ 登录第 2 步：用 %2$@（同一账号）扫这个码并批准。TV 登录后，%3$@ 无会员也能原画播放。";
+
+"Waiting for %@ to approve…" = "等 %1$@ 批准…";

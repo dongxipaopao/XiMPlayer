@@ -193,7 +193,24 @@ public enum QuarkShare {
                         Diagnostics.shared.record(.info, "files", "uc share: account original ok")
                         return url
                     } catch {
-                        Diagnostics.shared.record(.info, "files", "uc share: account original failed (\(error.localizedDescription)), trying guest preview")
+                        Diagnostics.shared.record(.info, "files", "uc share: account original failed (\(error.localizedDescription)), trying TV original / guest preview")
+                    }
+                }
+                // Both UC steps done (account + TV sign-in): save into the viewer's drive and
+                // play the original through UC's TV interface (Yingxia's route), ahead of
+                // the guest routes that draw the wall / throttled link.
+                if signedIn(uc: true), UcTvToken.isSaved {
+                    do {
+                        let accountStoken = (try? await QuarkFiles.uc.shareToken(share)) ?? stoken
+                        let saved = try await QuarkFiles.uc.save(file, share: share, stoken: accountStoken)
+                        if let tv = try await UcTvToken.download(saved, name: file.name, expectedSize: file.size) {
+                            Diagnostics.shared.record(.info, "files", "uc share: tv token original ok")
+                            return CloudStreams.register(tv, parallel: DriveThreads.uc.count) {
+                                try? await UcTvToken.download(saved, name: file.name, expectedSize: file.size)
+                            }
+                        }
+                    } catch {
+                        Diagnostics.shared.record(.info, "files", "uc share: tv token route failed (\(error.localizedDescription)), trying the guest routes")
                     }
                 }
                 // Guest rich preview: the original at full size with no sign-in (measured).
@@ -241,22 +258,6 @@ public enum QuarkShare {
                             Diagnostics.shared.record(.info, "files", "uc share: guest refresh cycle \(cycle) failed (\(error.localizedDescription))")
                         }
                         try? await Task.sleep(for: .milliseconds(600))
-                    }
-                }
-                // Both UC steps done (account + TV token): save into the viewer's drive and
-                // play the original through UC's TV API, on UC's thread count.
-                if signedIn(uc: true), UcTvToken.isSaved {
-                    do {
-                        let accountStoken = (try? await QuarkFiles.uc.shareToken(share)) ?? stoken
-                        let saved = try await QuarkFiles.uc.save(file, share: share, stoken: accountStoken)
-                        if let tv = try await UcTvToken.download(saved, name: file.name, expectedSize: file.size) {
-                            Diagnostics.shared.record(.info, "files", "uc share: tv token original ok")
-                            return CloudStreams.register(tv, parallel: DriveThreads.uc.count) {
-                                try? await UcTvToken.download(saved, name: file.name, expectedSize: file.size)
-                            }
-                        }
-                    } catch {
-                        Diagnostics.shared.record(.info, "files", "uc share: tv token route failed (\(error.localizedDescription)), trying the transcoded preview")
                     }
                 }
                 // Last resort is the transcoded preview — never the wall clip: playShared

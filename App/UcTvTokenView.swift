@@ -5,13 +5,18 @@ import TVCore
 import Photos
 #endif
 
-/// UC's second sign-in: the TV token (`UcTvToken`). The account cookie alone (step 1) plays a
-/// share's original only for members; the TV token, approved in UC Browser, plays it for any
-/// signed-in account. Shown from Cloud Drive Accounts once the account is signed in.
+/// A drive's TV sign-in (`DriveTV`, Yingxia's Quark/UC original-quality route): the account
+/// cookie alone plays a large video's original only for members; signed in as the drive's TV
+/// app, approved in its phone app, it plays for any signed-in account. Shown from Cloud
+/// Drive Accounts once the account is signed in.
 struct UcTvTokenView: View {
+    var service: DriveTVService = .uc
     let signedIn: () -> Void
+    private var driveName: String { service == .uc ? "UC" : L10n.text("Quark") }
+    private var appName: String { service == .uc ? L10n.text("UC Browser") : L10n.text("Quark") }
+    private var title: String { service == .uc ? L10n.text("UC TV Token") : L10n.text("Quark TV Token") }
     @Environment(\.dismiss) private var dismiss
-    @State private var session: UcTvToken.Session?
+    @State private var session: DriveTV.Session?
     @State private var expired = false
     @State private var error: String?
     @State private var attempt = 0
@@ -37,7 +42,7 @@ struct UcTvTokenView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             #if os(iOS)
             .screenBackdrop()
-            .navigationTitle(L10n.text("UC TV Token"))
+            .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
             #endif
             .toolbar {
@@ -55,7 +60,7 @@ struct UcTvTokenView: View {
         VStack(alignment: .leading, spacing: 28) {
             VStack(alignment: .leading, spacing: 10) {
                 #if !os(iOS)
-                Text(L10n.text("UC TV Token")).font(.title2.weight(.bold))
+                Text(title).font(.title2.weight(.bold))
                 #endif
                 Text(instructions)
                     .font(.body).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -67,7 +72,7 @@ struct UcTvTokenView: View {
                     // This phone can't scan its own screen: UC Browser opens the authorize page
                     // here and approval lands back in the poll below. No UC Browser, the button
                     // says so and the code can still be saved or scanned by another phone.
-                    if let target = OpenDriveAppButton.target(drive: "ucToken", page: session.link), target.opensPage {
+                    if let target = OpenDriveAppButton.target(drive: service == .uc ? "ucToken" : "quark", page: session.link), target.opensPage {
                         OpenDriveAppButton(target: target)
                     }
                     Button { Task { await saveCode() } } label: {
@@ -77,7 +82,7 @@ struct UcTvTokenView: View {
                     .settingsButton()
                     .disabled(saved)
                     if saved {
-                        Text(L10n.text("In the %@ app, tap Scan, then choose this photo.", "UC"))
+                        Text(L10n.text("In the %@ app, tap Scan, then choose this photo.", driveName))
                             .font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     }
                     if let saveError {
@@ -99,9 +104,9 @@ struct UcTvTokenView: View {
 
     private var instructions: String {
         #if os(iOS)
-        L10n.text("Step 2 of UC sign-in: approve it in the UC Browser app, signed in to the same UC account — open it here, save the code to Photos and scan it there, or scan with UC Browser on another phone. With the TV token, UC shares play the original without a membership.")
+        L10n.text("Step 2 of %@ sign-in: approve it in the %@ app, signed in to the same account — open it here, save the code to Photos and scan it there, or scan with %@ on another phone. With the TV sign-in, %@ plays the original without a membership.", driveName, appName, appName, driveName)
         #else
-        L10n.text("Step 2 of UC sign-in: scan this code with the UC Browser app, signed in to the same UC account, and approve it. With the TV token, UC shares play the original without a membership.")
+        L10n.text("Step 2 of %@ sign-in: scan this code with the %@ app, signed in to the same account, and approve it. With the TV sign-in, %@ plays the original without a membership.", driveName, appName, driveName)
         #endif
     }
 
@@ -139,7 +144,7 @@ struct UcTvTokenView: View {
         } else if session != nil {
             HStack(spacing: 12) {
                 ProgressView()
-                Text(L10n.text("Waiting for UC Browser to approve…")).foregroundStyle(.secondary)
+                Text(L10n.text("Waiting for %@ to approve…", appName)).foregroundStyle(.secondary)
             }
         }
     }
@@ -150,11 +155,11 @@ struct UcTvTokenView: View {
         saved = false; saveError = nil
         #endif
         do {
-            let started = try await UcTvToken.start()
+            let started = try await DriveTV.shared(service).start()
             session = started
             while true {
                 try await Task.sleep(for: .seconds(2))
-                switch try await UcTvToken.poll(started) {
+                switch try await DriveTV.shared(service).poll(started) {
                 case .waiting: continue
                 case .expired: expired = true; return
                 case .done:

@@ -11,7 +11,7 @@ struct CloudDriveView: View {
     @State private var scan: CloudProvider?
     /// Xunlei signs in with a code texted to the phone.
     @State private var texting = false
-    @State private var showsUcTv = false
+    @State private var tvService: DriveTVService?
     @State private var notice: String?
     @State private var error: String?
     @State private var saving = false
@@ -31,9 +31,12 @@ struct CloudDriveView: View {
                                         Text(L10n.text("Browse Files"))
                                     }.settingsButton()
                                 }
-                                if provider == .uc {
-                                    Button(L10n.text(UcTvToken.isSaved ? "Get UC TV Token Again" : "Get UC TV Token")) { showsUcTv = true }
-                                        .settingsButton(prominent: !UcTvToken.isSaved)
+                                if provider == .uc || provider == .quark {
+                                    let tv: DriveTVService = provider == .uc ? .uc : .quark
+                                    Button(L10n.text(DriveTV.isSignedIn(tv)
+                                        ? (tv == .uc ? "Get UC TV Token Again" : "Get Quark TV Token Again")
+                                        : (tv == .uc ? "Get UC TV Token" : "Get Quark TV Token"))) { tvService = tv }
+                                        .settingsButton(prominent: !DriveTV.isSignedIn(tv))
                                 }
                                 Button(L10n.text("Sign Out")) {
                                     provider.clear(&accounts)
@@ -93,10 +96,10 @@ struct CloudDriveView: View {
                 error = nil
             }
         }
-        .sheet(isPresented: $showsUcTv) {
-            UcTvTokenView {
+        .sheet(item: $tvService) { service in
+            UcTvTokenView(service: service) {
                 accounts = (try? CloudDriveAccounts.load()) ?? accounts
-                notice = L10n.text("UC TV token saved. UC shares now play the original.")
+                notice = L10n.text("TV sign-in saved. Original-quality playback is on.")
                 error = nil
             }
         }
@@ -366,7 +369,7 @@ struct CloudDriveView: View {
     @State private var accounts = CloudDriveAccounts()
     @State private var login: CloudProvider?
     @State private var error: String?
-    @State private var showsUcTv = false
+    @State private var tvService: DriveTVService?
     @State private var confirmsClear = false
     @State private var clearing = false
     @State private var clearResult: String?
@@ -378,7 +381,7 @@ struct CloudDriveView: View {
                     SettingsRow(symbol: provider.symbol, tint: provider.tint, title: provider.name,
                                 subtitle: provider == .uc ? ucSubtitle(signedIn)
                                     : signedIn && provider == .quark
-                                    ? L10n.text("Signed In") + " · " + L10n.text("Original-quality playback")
+                                    ? L10n.text("Signed In") + " · " + L10n.text(DriveTV.isSignedIn(.quark) ? "TV sign-in saved · Original-quality playback" : "TV sign-in missing · Original quality needs it")
                                     : L10n.text(signedIn ? "Signed In" : "Not Signed In")) {
                         if signedIn {
                             #if os(tvOS)
@@ -388,9 +391,12 @@ struct CloudDriveView: View {
                                         Text(L10n.text("Browse Files"))
                                     }.settingsButton()
                                 }
-                                if provider == .uc {
-                                    Button(L10n.text(UcTvToken.isSaved ? "Get UC TV Token Again" : "Get UC TV Token")) { showsUcTv = true }
-                                        .settingsButton(prominent: !UcTvToken.isSaved)
+                                if provider == .uc || provider == .quark {
+                                    let tv: DriveTVService = provider == .uc ? .uc : .quark
+                                    Button(L10n.text(DriveTV.isSignedIn(tv)
+                                        ? (tv == .uc ? "Get UC TV Token Again" : "Get Quark TV Token Again")
+                                        : (tv == .uc ? "Get UC TV Token" : "Get Quark TV Token"))) { tvService = tv }
+                                        .settingsButton(prominent: !DriveTV.isSignedIn(tv))
                                 }
                                 if provider == .quark {
                                     Button(L10n.text("Sign Out")) { signOut(provider) }.settingsButton()
@@ -407,9 +413,12 @@ struct CloudDriveView: View {
                                     }.settingsButton()
                                 }
                                 // T549: Quark's saved copies (the "XiMPlayer转存" folder) can be emptied right here, old ones from before the 24 hour cleanup included.
-                                if provider == .uc {
-                                    Button(L10n.text(UcTvToken.isSaved ? "Get UC TV Token Again" : "Get UC TV Token")) { showsUcTv = true }
-                                        .settingsButton(prominent: !UcTvToken.isSaved)
+                                if provider == .uc || provider == .quark {
+                                    let tv: DriveTVService = provider == .uc ? .uc : .quark
+                                    Button(L10n.text(DriveTV.isSignedIn(tv)
+                                        ? (tv == .uc ? "Get UC TV Token Again" : "Get Quark TV Token Again")
+                                        : (tv == .uc ? "Get UC TV Token" : "Get Quark TV Token"))) { tvService = tv }
+                                        .settingsButton(prominent: !DriveTV.isSignedIn(tv))
                                 }
                                 if provider == .quark {
                                     Button(L10n.text("Clear Transfers")) { confirmsClear = true }.settingsButton().disabled(clearing)
@@ -443,7 +452,7 @@ struct CloudDriveView: View {
         } message: { Text(clearResult ?? "") }
         .task { reload() }
         #if os(iOS)
-        .sheet(isPresented: $showsUcTv) { UcTvTokenView { reload() } }
+        .sheet(item: $tvService) { service in UcTvTokenView(service: service) { reload() } }
         .sheet(item: $login) { provider in
             if provider == .xunlei { XunleiSignInView(signedIn: reload) }
             else if [.pan115, .tianyi, .pan123, .guangya].contains(provider) {
@@ -461,7 +470,7 @@ struct CloudDriveView: View {
             }
         }
         #else
-        .fullScreenCover(isPresented: $showsUcTv) { UcTvTokenView { reload() } }
+        .fullScreenCover(item: $tvService) { service in UcTvTokenView(service: service) { reload() } }
         .fullScreenCover(item: $login) { provider in
             if provider == .xunlei { XunleiSignInView(signedIn: reload) }
             else { CloudQRLoginView(drive: provider.qrDrive) { reload() } }
@@ -618,6 +627,7 @@ enum CloudProvider: String, Identifiable, CaseIterable {
     func clear(_ accounts: inout CloudDriveAccounts) {
         set("", in: &accounts)
         if self == .uc { accounts.ucToken = ""; accounts.ucTv = nil }
+        if self == .quark { accounts.quarkTv = nil }
     }
     /// "Signed In · Quark" style summary for the Settings row.
     static func summary() -> String {
@@ -722,3 +732,5 @@ struct TransferCleanupGroup: View {
         }
     }
 }
+
+extension DriveTVService: Identifiable { public var id: String { rawValue } }
