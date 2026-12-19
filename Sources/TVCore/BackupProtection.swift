@@ -31,7 +31,7 @@ public enum BackupProtection {
     public static func isProtected(_ text: String) -> Bool {
         guard let data = text.data(using: .utf8),
               let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              object["app"] as? String == "XiMPlayer", object["kind"] as? String == "subscriptions-backup" else { return false }
+              (object["app"] as? String).map(SubscriptionBackup.acceptedApps.contains) == true, object["kind"] as? String == "subscriptions-backup" else { return false }
         return object["protection"] is [String: Any]
     }
 
@@ -68,7 +68,7 @@ public enum BackupProtection {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         guard let envelope = try? decoder.decode(Envelope.self, from: data),
-              envelope.app == "XiMPlayer", envelope.kind == "subscriptions-backup",
+              SubscriptionBackup.acceptedApps.contains(envelope.app), envelope.kind == "subscriptions-backup",
               envelope.protection.kdf == "pbkdf2-sha256", envelope.protection.cipher == "aes-256-gcm",
               let salt = Data(base64Encoded: envelope.protection.salt),
               let nonceData = Data(base64Encoded: envelope.protection.nonce),
@@ -77,7 +77,7 @@ public enum BackupProtection {
               let nonce = try? AES.GCM.Nonce(data: nonceData) else { return nil }
         let box = try? AES.GCM.SealedBox(nonce: nonce, ciphertext: Data(combined.dropLast(16)), tag: Data(combined.suffix(16)))
         guard let box, let plain = try? AES.GCM.open(box, using: key) else { return nil }
-        return try? SubscriptionBackup.decoder.decode(SubscriptionBackup.self, from: plain)
+        return SubscriptionBackup.decode(String(decoding: plain, as: UTF8.self))
     }
 
     /// PBKDF2-HMAC-SHA256 through CommonCrypto (CryptoKit has no password KDF). Nil only on a parameter error.

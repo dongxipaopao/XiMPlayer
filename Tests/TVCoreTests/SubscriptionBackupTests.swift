@@ -76,3 +76,17 @@ private func backupEntry(_ address: String, _ name: String = "", enabled: Bool =
     #expect(!changed)
     #expect(untouched.baiduCookie == "BDUSS=new")
 }
+
+@Test func oldXiPlayerBackupDecodes() {
+    // Pre-rename backup: app XiPlayer, and fields added since (importedFiles, ucToken) missing.
+    let text = """
+    {"app":"XiPlayer","kind":"subscriptions-backup","version":1,
+     "created":"2026-12-10T06:15:00Z","platform":"tvos",
+     "subscriptions":[{"address":"https://a/x.json","name":"A","enabled":true,"rank":0}],
+     "cloudDriveAccounts":{"quarkCookie":"__pus=q","ucCookie":"__pus=u","token":""}}
+    """
+    let decoded = SubscriptionBackup.decode(text)
+    #expect(decoded?.subscriptions.first?.address == "https://a/x.json")
+    #expect(decoded?.cloudDriveAccounts?.quarkCookie == "__pus=q")
+    #expect(decoded?.importedFiles.isEmpty == true)
+}

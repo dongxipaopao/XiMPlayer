@@ -2,6 +2,28 @@
   "releases": [
     {
       "version": "1.8.34",
+      "build": 128,
+      "date": "2026-12-19",
+      "links": {
+        "ios": "https://github.com/dongxipaopao/xiplayer_ipa_back/releases/download/ximplayer-v1.8.34-r8/XiMPlayer-iOS-1.0.34R8.ipa",
+        "tvos": "https://github.com/dongxipaopao/xiplayer_ipa_back/releases/download/ximplayer-v1.8.34-r8/XiMPlayer-tvOS-1.0.34R8.ipa"
+      },
+      "features": [
+        {
+          "symbol": "arrow.counterclockwise.circle.fill",
+          "title": {
+            "en": "XiPlayer backups restore",
+            "zh-Hans": "兼容 XiPlayer 备份恢复"
+          },
+          "detail": {
+            "en": "Backups exported by XiPlayer before the rename (plain or password-locked) now restore in XiMPlayer instead of being rejected as not a backup.",
+            "zh-Hans": "改名前 XiPlayer 导出的备份（明文或带密码）现在能在 XiMPlayer 里恢复，不再提示不是备份文件。"
+          }
+        }
+      ]
+    },
+    {
+      "version": "1.8.34",
       "build": 127,
       "date": "2026-12-19",
       "links": {

@@ -32,10 +32,32 @@ public struct SubscriptionBackup: Codable, Sendable {
 
     public init() {}
 
+    /// App names a backup may carry: XiMPlayer, and XiPlayer from before the rename — an old
+    /// XiPlayer backup restores here exactly like a new one.
+    static let acceptedApps: Set<String> = ["XiMPlayer", "XiPlayer"]
+
     /// Reads a backup file's text. Nil when it is not one (wrong kind, or not JSON at all).
+    /// Older backups (XiPlayer, or missing fields added since) decode too: missing keys take
+    /// their defaults instead of rejecting the whole file.
     public static func decode(_ text: String) -> SubscriptionBackup? {
-        guard let data = text.data(using: .utf8), let backup = try? decoder.decode(SubscriptionBackup.self, from: data),
-              backup.app == "XiMPlayer", backup.kind == "subscriptions-backup" else { return nil }
+        guard let data = text.data(using: .utf8),
+              var object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let app = object["app"] as? String, acceptedApps.contains(app),
+              object["kind"] as? String == "subscriptions-backup" else { return nil }
+        object["app"] = "XiMPlayer"
+        if object["version"] == nil { object["version"] = 1 }
+        if object["created"] == nil { object["created"] = ISO8601DateFormatter().string(from: Date()) }
+        if object["platform"] == nil { object["platform"] = "" }
+        if object["subscriptions"] == nil { object["subscriptions"] = [[String: Any]]() }
+        if object["importedFiles"] == nil { object["importedFiles"] = [String: String]() }
+        if var accounts = object["cloudDriveAccounts"] as? [String: Any] {
+            for key in ["quarkCookie", "ucCookie", "ucToken", "token"] where accounts[key] == nil {
+                accounts[key] = ""
+            }
+            object["cloudDriveAccounts"] = accounts
+        }
+        guard let filled = try? JSONSerialization.data(withJSONObject: object),
+              let backup = try? decoder.decode(SubscriptionBackup.self, from: filled) else { return nil }
         return backup
     }
 

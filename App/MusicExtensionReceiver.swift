@@ -420,7 +420,7 @@ struct SubscriptionReceiveScreen: View {
     <!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
     <title>XiMPlayer</title></head><body style="font-family:-apple-system,sans-serif;max-width:560px;margin:32px auto;padding:0 16px">
     <h2>Restore a backup</h2>
-    <p>Pick the XiMPlayer backup file. It is sent to your Apple TV, which asks you to confirm before merging it in.</p>
+    <p>Pick the XiMPlayer or XiPlayer backup file. It is sent to your Apple TV, which asks you to confirm before merging it in.</p>
     <input id="f" type="file" accept=".json,application/json"><p><button id="b" style="font-size:18px;padding:10px 20px">Send to Apple TV</button></p>
     <p id="m"></p>
     <script>
@@ -428,7 +428,7 @@ struct SubscriptionReceiveScreen: View {
       var m=document.getElementById('m'),f=document.getElementById('f').files[0];
       if(!f){m.textContent='Pick a file first.';return}
       try{var t=await f.text();var r=await fetch(location.pathname,{method:'POST',headers:{'Content-Type':'text/plain'},body:t});
-      var s=await r.text();m.textContent=r.ok?'Sent. Confirm on your Apple TV.':(r.status==409?'Not a XiMPlayer backup, or the TV is waiting for an answer.':'Failed: '+s)}
+      var s=await r.text();m.textContent=r.ok?'Sent. Confirm on your Apple TV.':(r.status==409?'Not a XiMPlayer/XiPlayer backup, or the TV is waiting for an answer.':'Failed: '+s)}
       catch(e){m.textContent='Failed: '+e}
     }
     </script></body></html>
