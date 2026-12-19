@@ -192,19 +192,19 @@ public enum QuarkShare {
         // A Quark share plays from the share's own preview link, with no sign-in and nothing saved to a drive.
         // Every level below must use THIS stoken: a file's share_fid_token is only valid with the stoken it was listed
         // under, so asking the share for a fresh stoken here made Quark answer 41020 (token check failed).
-        if let url = try await drive.playPreview(file, share: share, stoken: stoken) {
+        if let url = try await drive.playPreview(file, share: share, stoken: stoken, parent: targetParent) {
             Diagnostics.shared.record(.info, "files", "quark share: level 1 preview link ok")
             return url
         }
         Diagnostics.shared.record(.info, "files", "quark share: level 1 preview not offered, trying guest video preview / download")
         // Still no account: the share's video preview (direct link first) and the guest download link,
         // the routes the reference guest parser uses before any cookie is involved.
-        let guestPreview = await drive.playVideoPreview(file, share: share, stoken: stoken)
+        let guestPreview = await drive.playVideoPreview(file, share: share, stoken: stoken, parent: targetParent)
         if let url = guestPreview.direct {
             Diagnostics.shared.record(.info, "files", "quark share: guest video preview direct link ok")
             return url
         }
-        if let url = try? await drive.playShared(file, share: share, stoken: stoken) {
+        if let url = try? await drive.playShared(file, share: share, stoken: stoken, parent: targetParent) {
             Diagnostics.shared.record(.info, "files", "quark share: guest download link ok")
             return url
         }
@@ -232,7 +232,7 @@ public enum QuarkShare {
         }
         // No no-save preview at all: the signed-in account asks the share for its download link (still no save).
         let account = QuarkFiles.quark
-        do { return try await account.playShared(file, share: share, stoken: stoken) }
+        do { return try await account.playShared(file, share: share, stoken: stoken, parent: targetParent) }
         catch CloudFilesError.signInRequired(let name) { throw CloudFilesError.signInRequired(name) }
         catch {
             Diagnostics.shared.record(.info, "files", "quark share: level 2 direct link failed (\(error.localizedDescription)), falling back to saving a copy")
@@ -336,9 +336,20 @@ extension QuarkFiles {
         return CloudStreams.markCopy(CloudStreams.registerPlaylist(playlist, headers: ["User-Agent": Self.userAgent]))
     }
 
+
+    /// A fresh stoken and the file re-listed under it: the pair captured when playback
+    /// started expires with the CDN link, so a refresh that reuses them is refused
+    /// ("link expired") and playback stops until the episode is reopened.
+    func refreshedShareFile(_ file: QuarkShare.ShareFile, share: QuarkShare.Address, parent: String) async -> (QuarkShare.ShareFile, String)? {
+        guard let fresh = try? await shareToken(share),
+              let relisted = try? await shareList(share, stoken: fresh, folder: parent),
+              let again = relisted.first(where: { $0.fid == file.fid }) else { return nil }
+        return (again, fresh)
+    }
+
     /// The share's video preview as a guest, tried on each host/fr the reference parser uses: a direct
     /// (non-playlist) link when offered, else the playlist. No account, nothing saved.
-    func playVideoPreview(_ file: QuarkShare.ShareFile, share: QuarkShare.Address, stoken: String) async -> (direct: URL?, playlist: URL?) {
+    func playVideoPreview(_ file: QuarkShare.ShareFile, share: QuarkShare.Address, stoken: String, parent: String = "0") async -> (direct: URL?, playlist: URL?) {
         guard file.size > 0, CloudFile.playsOriginal(file.name) else { return (nil, nil) }
         var playlist: URL?
         for (base, fr, site) in [("https://drive.quark.cn/1/clouddrive", "h5", "https://vt.quark.cn"),
@@ -366,7 +377,11 @@ extension QuarkFiles {
                 } else {
                     let source = CloudStreams.Source(url: found, headers: ["User-Agent": Self.userAgent], length: Int(file.size), name: file.name)
                     return (CloudStreams.register(source) { [self] in
-                        guard let fresh = await videoPreviewDirect(file, share: share, stoken: stoken) else { return nil }
+                        if let fresh = await videoPreviewDirect(file, share: share, stoken: stoken) {
+                            return CloudStreams.Source(url: fresh, headers: ["User-Agent": Self.userAgent], length: Int(file.size), name: file.name)
+                        }
+                        guard let (again, token) = await refreshedShareFile(file, share: share, parent: parent),
+                              let fresh = await videoPreviewDirect(again, share: share, stoken: token) else { return nil }
                         return CloudStreams.Source(url: fresh, headers: ["User-Agent": Self.userAgent], length: Int(file.size), name: file.name)
                     }, playlist)
                 }
@@ -414,13 +429,17 @@ extension QuarkFiles {
 
     /// The share's preview link for the original file. It needs no account and nothing lands in any drive; the CDN
     /// only wants an ordinary browser user agent. nil when the share doesn't offer one.
-    func playPreview(_ file: QuarkShare.ShareFile, share: QuarkShare.Address, stoken: String) async throws -> URL? {
+    func playPreview(_ file: QuarkShare.ShareFile, share: QuarkShare.Address, stoken: String, parent: String = "0") async throws -> URL? {
         // Formats the device can't play as the file itself fall through to the later steps (the saved copy is transcoded).
         guard file.size > 0, CloudFile.playsOriginal(file.name) else { return nil }
         guard let first = await previewLink(file, share: share, stoken: stoken), let url = URL(string: first) else { return nil }
         let source = CloudStreams.Source(url: url, headers: ["User-Agent": Self.userAgent], length: Int(file.size), name: file.name)
         return CloudStreams.register(source) { [self] in
-            guard let fresh = await previewLink(file, share: share, stoken: stoken), let next = URL(string: fresh) else { return nil }
+            if let fresh = await previewLink(file, share: share, stoken: stoken), let next = URL(string: fresh) {
+                return CloudStreams.Source(url: next, headers: ["User-Agent": Self.userAgent], length: Int(file.size), name: file.name)
+            }
+            guard let (again, token) = await refreshedShareFile(file, share: share, parent: parent),
+                  let fresh = await previewLink(again, share: share, stoken: token), let next = URL(string: fresh) else { return nil }
             return CloudStreams.Source(url: next, headers: ["User-Agent": Self.userAgent], length: Int(file.size), name: file.name)
         }
     }
@@ -464,7 +483,7 @@ extension QuarkFiles {
             : cdnHeaders
     }
 
-    func playShared(_ file: QuarkShare.ShareFile, share: QuarkShare.Address, stoken: String) async throws -> URL {
+    func playShared(_ file: QuarkShare.ShareFile, share: QuarkShare.Address, stoken: String, parent: String = "0") async throws -> URL {
         var body: [String: Any] = ["fids": [file.fid], "fids_token": [file.token], "pwd_id": share.id, "stoken": stoken]
         if service == .uc { body["speedup_session"] = "" }
         let answer = try await call("/file/download?\(query)", body: body)
@@ -498,7 +517,7 @@ extension QuarkFiles {
         let length = size
         let source = CloudStreams.Source(url: url, headers: shareHeaders(url), length: length, name: file.name)
         return CloudStreams.register(source, parallel: service == .uc ? DriveThreads.uc.count : nil) {
-            [self] in await sharedSource(file, share: share, stoken: stoken, size: length)
+            [self] in await sharedSource(file, share: share, stoken: stoken, size: length, parent: parent)
         }
     }
 
@@ -518,7 +537,13 @@ extension QuarkFiles {
 
     /// The share file's link asked for again, for the stream's refreshes. The refresh closure is concurrent, so the
     /// JSON answer must stay inside the actor and only the Sendable source crosses it (T532).
-    private func sharedSource(_ file: QuarkShare.ShareFile, share: QuarkShare.Address, stoken: String, size: Int) async -> CloudStreams.Source? {
+    private func sharedSource(_ file: QuarkShare.ShareFile, share: QuarkShare.Address, stoken: String, size: Int, parent: String = "0") async -> CloudStreams.Source? {
+        if let source = await sharedSourceOnce(file, share: share, stoken: stoken, size: size) { return source }
+        guard let (again, token) = await refreshedShareFile(file, share: share, parent: parent) else { return nil }
+        return await sharedSourceOnce(again, share: share, stoken: token, size: size)
+    }
+
+    private func sharedSourceOnce(_ file: QuarkShare.ShareFile, share: QuarkShare.Address, stoken: String, size: Int) async -> CloudStreams.Source? {
         var body: [String: Any] = ["fids": [file.fid], "fids_token": [file.token], "pwd_id": share.id, "stoken": stoken]
         if service == .uc { body["speedup_session"] = "" }
         guard let answer = try? await call("/file/download?\(query)", body: body),
