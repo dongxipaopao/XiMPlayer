@@ -566,15 +566,16 @@ extension QuarkFiles {
         // Formats the device can't play as the file itself fall through to the later steps (the saved copy is transcoded).
         guard file.size > 0, CloudFile.playsOriginal(file.name) || file.markedVideo else { return nil }
         guard let first = await previewLink(file, share: share, stoken: stoken), let url = URL(string: first) else { return nil }
-        let headers = service == .uc ? shareHeaders(url) : ["User-Agent": Self.userAgent]
+        let uc = service == .uc
+        let headers = uc ? shareHeaders(url) : ["User-Agent": Self.userAgent]
         let source = CloudStreams.Source(url: url, headers: headers, length: Int(file.size), name: file.name)
-        return CloudStreams.register(source, parallel: service == .uc ? DriveThreads.uc.count : nil) { [self] in
+        return CloudStreams.register(source, parallel: uc ? DriveThreads.uc.count : nil) { [self] in
             if let fresh = await previewLink(file, share: share, stoken: stoken), let next = URL(string: fresh) {
-                return CloudStreams.Source(url: next, headers: service == .uc ? shareHeaders(next) : headers, length: Int(file.size), name: file.name)
+                return CloudStreams.Source(url: next, headers: uc ? ["User-Agent": Self.ucUserAgent, "Referer": next.absoluteString + "\\", "Accept-Encoding": "identity"] : headers, length: Int(file.size), name: file.name)
             }
             guard let (again, token) = await refreshedShareFile(file, share: share, parent: parent),
                   let fresh = await previewLink(again, share: share, stoken: token), let next = URL(string: fresh) else { return nil }
-            return CloudStreams.Source(url: next, headers: service == .uc ? shareHeaders(next) : headers, length: Int(file.size), name: file.name)
+            return CloudStreams.Source(url: next, headers: uc ? ["User-Agent": Self.ucUserAgent, "Referer": next.absoluteString + "\\", "Accept-Encoding": "identity"] : headers, length: Int(file.size), name: file.name)
         }
     }
 
