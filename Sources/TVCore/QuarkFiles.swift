@@ -25,6 +25,8 @@ actor QuarkFiles {
     /// The saved cookie the jar was built from; signing in again starts a new jar.
     private var signedIn = ""
     private var jar = CookieJar()
+    /// The transfer folder's id once found, so saving doesn't re-list the root every tap.
+    var cachedTransferFolder: String?
 
     init(_ service: Service, guest: Bool = false, session: URLSession? = nil, account: (@Sendable () -> String)? = nil) {
         self.service = service

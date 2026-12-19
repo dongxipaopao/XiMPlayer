@@ -54,6 +54,8 @@ public enum QuarkShare {
         /// The folder the file was listed under, when the listing walked into one:
         /// a multi-title collection keeps one folder per title.
         var folder = ""
+        /// Parent folder id the file was listed under ("0" = share root).
+        var parent = "0"
         /// The drive itself marks it video (`obj_category`/`category`/`file_type`), as tg.js
         /// reads it: shares whose files carry no video extension still list.
         var markedVideo = false
@@ -91,6 +93,38 @@ public enum QuarkShare {
     }
 
     /// Every video in a share (one level of folders deep), in natural name order, capped so a huge share stays a list.
+    /// The last listing of a share (stoken + files), so tapping an episode on the detail
+    /// page doesn't re-ask the token and re-walk every folder before playing.
+    private static let listingCache = ListingCache()
+    final class ListingCache: @unchecked Sendable {
+        private let lock = NSLock()
+        private var entries: [String: (stoken: String, files: [ShareFile], at: Date)] = [:]
+        func get(_ key: String) -> (String, [ShareFile])? {
+            lock.lock(); defer { lock.unlock() }
+            guard let entry = entries[key], Date().timeIntervalSince(entry.at) < 600 else { return nil }
+            return (entry.stoken, entry.files)
+        }
+        func put(_ key: String, stoken: String, files: [ShareFile]) {
+            lock.lock(); defer { lock.unlock() }
+            entries[key] = (stoken, files, Date())
+            if entries.count > 24 { entries.removeValue(forKey: entries.keys.first!) }
+        }
+    }
+    static func cacheKey(_ share: Address) -> String { (share.uc ? "uc:" : "quark:") + share.id }
+
+    /// Share episode -> the copy saved in the viewer's drive, so a replay (or the next
+    /// tap) plays the TV original at once instead of saving again.
+    private static let savedCopyKey = "quark.savedCopies"
+    static func savedCopy(_ key: String) -> String? {
+        (UserDefaults.standard.dictionary(forKey: savedCopyKey) as? [String: String])?[key]
+    }
+    static func rememberSavedCopy(_ key: String, fid: String) {
+        var map = UserDefaults.standard.dictionary(forKey: savedCopyKey) as? [String: String] ?? [:]
+        map[key] = fid
+        if map.count > 300 { map.removeValue(forKey: map.keys.first!) }
+        UserDefaults.standard.set(map, forKey: savedCopyKey)
+    }
+
     static func videos(of share: Address, drive: QuarkFiles? = nil, limit: Int = 5000) async throws -> [ShareFile] {
         let drive = drive ?? listingDrive(for: share, signedIn: signedIn(uc: share.uc))
         let stoken = try await drive.shareToken(share)
@@ -107,9 +141,9 @@ public enum QuarkShare {
                 for file in try await drive.shareList(share, stoken: stoken, folder: folder.fid, folderToken: folder.token) {
                     if file.isFolder { next.append((file.fid, file.token, file.name)) }
                     else if file.markedVideo || CloudFile.kind(of: file.name) == .video {
-                        var video = file; video.folder = folder.name; found.append(video)
+                        var video = file; video.folder = folder.name; video.parent = folder.fid; found.append(video)
                     } else if file.archive, file.size > 0 {
-                        var archive = file; archive.folder = folder.name; archives.append(archive)
+                        var archive = file; archive.folder = folder.name; archive.parent = folder.fid; archives.append(archive)
                     }
                 }
             }
@@ -134,17 +168,26 @@ public enum QuarkShare {
             }
             if found.isEmpty { found = archives }
         }
-        return Array(found.sorted {
+        let listed = Array(found.sorted {
             let byFolder = $0.folder.localizedStandardCompare($1.folder)
             return byFolder != .orderedSame ? byFolder == .orderedAscending
                 : $0.name.localizedStandardCompare($1.name) == .orderedAscending
         }.prefix(limit))
+        listingCache.put(cacheKey(share), stoken: stoken, files: listed)
+        return listed
     }
 
     /// Saves one video of a share into the transfer folder and gives the local address that plays it.
     static func play(_ text: String, drive: QuarkFiles? = nil) async throws -> URL {
         guard let share = address(text) else { throw TVError.invalidURL }
         var drive = drive ?? playDrive(for: share, signedIn: signedIn(uc: share.uc))
+        // The detail page just listed this share: play the tapped episode straight from
+        // that listing instead of asking a fresh token and walking the folders again.
+        if let wanted = share.fid,
+           let (cachedToken, files) = listingCache.get(cacheKey(share)),
+           let file = files.first(where: { $0.fid == wanted && $0.zipEntry == share.zip }) {
+            return try await play(file, share: share, stoken: cachedToken, parent: file.parent, drive: drive)
+        }
         let stoken: String
         do { stoken = try await drive.shareToken(share) }
         catch {
@@ -171,6 +214,11 @@ public enum QuarkShare {
             folders = next; depth += 1
         }
         guard let file = target else { throw TVError.unsupported(L10n.text("This Quark share has no playable video.")) }
+        return try await play(file, share: share, stoken: stoken, parent: targetParent, drive: drive)
+    }
+
+    private static func play(_ file: ShareFile, share: Address, stoken: String, parent targetParent: String,
+                             drive: QuarkFiles) async throws -> URL {
         // The episodes are packed in a `.zip`: pull the picked entry's compressed bytes
         // over a range request, inflate it into the cache and play that file.
         if file.archive {
@@ -180,37 +228,54 @@ public enum QuarkShare {
         // when it plays as stored, else the drive's transcoded preview (`/file/v2/play`), marked as a copy.
         if share.uc {
             if CloudFile.playsOriginal(file.name) || file.markedVideo {
-                // Guest first, as the reference TG script plays UC: no cookie, the desktop
-                // client's UA and speedup_session — UC answers the original at full speed.
-                // The account cookie route is what drew the membership wall and the
-                // throttled link, so it is no longer tried at all.
-                // Logged in, the account's own share download is the full-speed route the
-                // known-good scripts use after a UC sign-in; guest download is refused
-                // server-side now, so it is no longer first.
+                // TV sign-in done: play the original directly on this tap. First ask the
+                // TV interface for the share file itself (same fid, no save); then a copy
+                // saved by an earlier tap; only then save now and play in the same tap —
+                // never "saved, tap again to play". The account share download is skipped
+                // here: for a free account it only answers the membership wall, slowly.
+                if UcTvToken.isSaved {
+                    if let tv = try? await UcTvToken.download(file.fid, name: file.name, expectedSize: file.size) {
+                        Diagnostics.shared.record(.info, "files", "uc share: tv original direct (no save)")
+                        let fid = file.fid
+                        return CloudStreams.register(tv, parallel: DriveThreads.uc.count) {
+                            try? await UcTvToken.download(fid, name: file.name, expectedSize: file.size)
+                        }
+                    }
+                    if signedIn(uc: true) {
+                        do {
+                            let key = "uc:\(share.id):\(file.fid)"
+                            var saved = Self.savedCopy(key)
+                            if let cached = saved,
+                               let tv = try? await UcTvToken.download(cached, name: file.name, expectedSize: file.size) {
+                                Diagnostics.shared.record(.info, "files", "uc share: tv original from saved copy")
+                                return CloudStreams.register(tv, parallel: DriveThreads.uc.count) {
+                                    try? await UcTvToken.download(cached, name: file.name, expectedSize: file.size)
+                                }
+                            }
+                            let accountStoken = (try? await QuarkFiles.uc.shareToken(share)) ?? stoken
+                            saved = try await QuarkFiles.uc.save(file, share: share, stoken: accountStoken)
+                            Self.rememberSavedCopy(key, fid: saved!)
+                            if let tv = try await UcTvToken.download(saved!, name: file.name, expectedSize: file.size) {
+                                Diagnostics.shared.record(.info, "files", "uc share: tv original after save, same tap")
+                                let fid = saved!
+                                return CloudStreams.register(tv, parallel: DriveThreads.uc.count) {
+                                    try? await UcTvToken.download(fid, name: file.name, expectedSize: file.size)
+                                }
+                            }
+                        } catch {
+                            Diagnostics.shared.record(.info, "files", "uc share: tv route failed (\(error.localizedDescription)), trying account / guest routes")
+                        }
+                    }
+                }
+                // Logged in without the TV sign-in, the account's own share download is
+                // the full-speed route the known-good scripts use after a UC sign-in.
                 if signedIn(uc: true) {
                     do {
                         let url = try await QuarkFiles.uc.playShared(file, share: share, stoken: stoken)
                         Diagnostics.shared.record(.info, "files", "uc share: account original ok")
                         return url
                     } catch {
-                        Diagnostics.shared.record(.info, "files", "uc share: account original failed (\(error.localizedDescription)), trying TV original / guest preview")
-                    }
-                }
-                // Both UC steps done (account + TV sign-in): save into the viewer's drive and
-                // play the original through UC's TV interface (Yingxia's route), ahead of
-                // the guest routes that draw the wall / throttled link.
-                if signedIn(uc: true), UcTvToken.isSaved {
-                    do {
-                        let accountStoken = (try? await QuarkFiles.uc.shareToken(share)) ?? stoken
-                        let saved = try await QuarkFiles.uc.save(file, share: share, stoken: accountStoken)
-                        if let tv = try await UcTvToken.download(saved, name: file.name, expectedSize: file.size) {
-                            Diagnostics.shared.record(.info, "files", "uc share: tv token original ok")
-                            return CloudStreams.register(tv, parallel: DriveThreads.uc.count) {
-                                try? await UcTvToken.download(saved, name: file.name, expectedSize: file.size)
-                            }
-                        }
-                    } catch {
-                        Diagnostics.shared.record(.info, "files", "uc share: tv token route failed (\(error.localizedDescription)), trying the guest routes")
+                        Diagnostics.shared.record(.info, "files", "uc share: account original failed (\(error.localizedDescription)), trying guest preview")
                     }
                 }
                 // Guest rich preview: the original at full size with no sign-in (measured).
@@ -680,7 +745,7 @@ extension QuarkFiles {
         var request = URLRequest(url: url)
         for (field, value) in headers { request.setValue(value, forHTTPHeaderField: field) }
         request.setValue("bytes=0-1023", forHTTPHeaderField: "Range")
-        request.timeoutInterval = 10
+        request.timeoutInterval = 4
         let probeSession = URLSession(configuration: .ephemeral)
         guard let (_, response) = try? await probeSession.data(for: request),
               let http = response as? HTTPURLResponse else { return nil }
@@ -709,11 +774,15 @@ extension QuarkFiles {
 
     /// The transfer folder's id, made when the drive has none yet.
     func transferFolder() async throws -> String {
-        if let folder = try await list("0").first(where: { $0.isFolder && $0.name == QuarkShare.transferFolderName }) { return folder.id }
+        if let cachedTransferFolder { return cachedTransferFolder }
+        if let folder = try await list("0").first(where: { $0.isFolder && $0.name == QuarkShare.transferFolderName }) {
+            cachedTransferFolder = folder.id; return folder.id
+        }
         let answer = try await call("/file?\(query)", body: ["pdir_fid": "0", "file_name": QuarkShare.transferFolderName, "dir_path": "", "dir_init_lock": false])
         guard let fid = (answer["data"] as? [String: Any])?["fid"] as? String, !fid.isEmpty else {
             throw TVError.unsupported(L10n.text("%@ couldn't make the transfer folder.", name))
         }
+        cachedTransferFolder = fid
         return fid
     }
 
@@ -744,7 +813,12 @@ extension QuarkFiles {
 
     /// Saves one share file into the transfer folder (reusing a copy already there) and returns the copy's id.
     func save(_ file: QuarkShare.ShareFile, share: QuarkShare.Address, stoken: String) async throws -> String {
-        _ = try? await purgeExpiredTransfers()
+        // Expired-copy clean-up only when something is actually due: it cost two extra
+        // round trips on every tap before playback could start.
+        let ledger = UserDefaults.standard.dictionary(forKey: Self.ledgerKey) as? [String: Double] ?? [:]
+        if ledger.values.contains(where: { $0 <= Date().timeIntervalSince1970 - Self.transferLifetime }) {
+            _ = try? await purgeExpiredTransfers()
+        }
         let folder = try await transferFolder()
         if let existing = try await list(folder).first(where: { !$0.isFolder && $0.name == file.name && ($0.size == file.size || file.size == 0) }) { return existing.id }
         let answer = try await call("/share/sharepage/save?\(query)", body: [
@@ -753,7 +827,7 @@ extension QuarkFiles {
         guard let task = (answer["data"] as? [String: Any])?["task_id"] as? String, !task.isEmpty else {
             throw TVError.unsupported(L10n.text("%@ didn't start saving this video.", name))
         }
-        for attempt in 0..<40 {
+        for attempt in 0..<120 {
             let state = try await call("/task?\(query)&task_id=\(task)&retry_index=\(attempt)")
             let data = state["data"] as? [String: Any]
             switch (data?["status"] as? NSNumber)?.intValue ?? 0 {
@@ -764,7 +838,7 @@ extension QuarkFiles {
             case 3, 4, 5:
                 throw TVError.unsupported((data?["message"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? L10n.text("%@ couldn't save this video to your drive (is there space left?).", name))
             default:
-                try await Task.sleep(nanoseconds: 700_000_000)
+                try await Task.sleep(nanoseconds: 250_000_000)
             }
         }
         throw TVError.unsupported(L10n.text("%@ took too long to save this video.", name))
