@@ -3,6 +3,9 @@ import Observation
 import TVCore
 #if canImport(TDLibKit)
 import TDLibKit
+// TDLib's client is thread-safe by design (its own queues serialise sends
+// and updates); the wrapper just has not declared it.
+extension TDLibClient: @retroactive @unchecked Sendable {}
 #endif
 #if os(iOS) || os(tvOS)
 import UIKit
