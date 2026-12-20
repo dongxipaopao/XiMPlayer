@@ -34,9 +34,16 @@ public enum SourceGroups {
     public static let pythonGroupTitle = "Python Sources"
     public static let telegramGroupTitle = "Telegram"
     public static func make(entries: [SubscriptionEntry], documents: [String: Subscription], builtIns: [Site], builtInOrigin: URL, mergedSites: [Site], pinOrder: [Site], userHidden: (Site) -> Bool, includeHidden: Bool, jarURL: URL?) -> [SourceGroup] {
+        let pinKeys = Set(pinOrder.map { $0.origin(or: builtInOrigin).absoluteString + "|" + $0.sourceKey })
         func isPinned(_ site: Site, fallback: URL) -> Bool {
-            let origin = site.origin(or: fallback)
-            return pinOrder.contains { $0.sourceKey == site.sourceKey && $0.origin(or: fallback) == origin }
+            pinKeys.contains(site.origin(or: fallback).absoluteString + "|" + site.sourceKey)
+                || pinOrder.contains { $0.sourceKey == site.sourceKey && $0.origin(or: fallback) == site.origin(or: fallback) }
+        }
+        // Index merged sites by subscription once: filtering the whole merged list
+        // per subscription was O(subscriptions x sites) with many sources added.
+        var byOrigin: [URL: [Site]] = [:]
+        for site in mergedSites where !site.isBuiltIn {
+            if let origin = site.provenance?.origin { byOrigin[origin, default: []].append(site) }
         }
         func eligible(_ site: Site) -> Bool {
             !site.hidden && site.canBrowse(jarURL: jarURL) && (includeHidden || !userHidden(site))
@@ -56,7 +63,7 @@ public enum SourceGroups {
         for entry in entries where entry.enabled {
             guard let document = documents[entry.address] else { continue }
             let origin = document.origin
-            let own = mergedSites.filter { !$0.isBuiltIn && $0.provenance?.origin == origin && !isPinned($0, fallback: origin) && eligible($0) }
+            let own = (byOrigin[origin] ?? []).filter { !isPinned($0, fallback: origin) && eligible($0) }
             var arranged = SourceStrategy.arrange(own, where: { _ in true })
             telegramSites += arranged.filter(\.isTelegram)
             arranged = arranged.filter { !$0.isTelegram }

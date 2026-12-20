@@ -30,6 +30,17 @@
             "en": "Discover picks a source by subscription and key (same-key sources no longer open the wrong one, e.g. aiwex), an empty home falls back to the category list, and the two source dropdowns merge into one.",
             "zh-Hans": "发现页按订阅+源标识选源（同名源不再串到别的订阅，如 aiwex 源），首页为空时自动走分类列表，两个选源下拉合并为一个。"
           }
+        },
+        {
+          "symbol": "bolt",
+          "title": {
+            "en": "Faster with many sources",
+            "zh-Hans": "多源加载提速"
+          },
+          "detail": {
+            "en": "Cached subscriptions decode in parallel at launch, source grouping is indexed, saving a subscription no longer blocks the UI, and picker cards take taps over their whole area.",
+            "zh-Hans": "订阅缓存并行解码、源分组索引化、保存订阅不卡界面；选源卡片整块可点，修复有时点不生效。"
+          }
         }
       ]
     },

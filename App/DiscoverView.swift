@@ -2358,6 +2358,7 @@ private struct MarqueeText: View {
             .overlay(alignment: .leading) {
                 if container > 0 {
                     SourceMarqueeText(text: text, slotWidth: container, alignment: .leading)
+                        .allowsHitTesting(false) // the scrolling text ate taps on the picker card
                 }
             }
             .clipped()
@@ -2443,7 +2444,8 @@ private struct ContentSourceMenu: View {
                 MarqueeText(text: name).font(.subheadline)
             }
             .padding(.horizontal, 12).padding(.vertical, 11)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .contentShape(Rectangle())
             .clipped()
             .background(selected ? Color.blue : Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
             .overlay(alignment: .topTrailing) {

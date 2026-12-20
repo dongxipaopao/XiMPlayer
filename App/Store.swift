@@ -631,10 +631,19 @@ import TVCore
     private func loadSubscriptions(resetting: Bool) {
         let saved = defaults.data(forKey: "subscriptions").flatMap { try? JSONDecoder().decode([SubscriptionEntry].self, from: $0) }
         var entries = saved ?? [], copies: [String: Subscription] = [:]
-        for entry in entries {
-            if let data = try? Data(contentsOf: file(for: entry)),
-               let value = try? JSONDecoder().decode(Subscription.self, from: data) { copies[entry.address] = value.withTelegramDisplayNames() }
+        // Many subscriptions: decode their cached copies in parallel instead of one by
+        // one on the main thread at launch (the cache load the viewer waited on).
+        let files = entries.map { file(for: $0) }
+        let decoded = UnsafeMutableBufferPointer<Subscription?>.allocate(capacity: entries.count)
+        decoded.initialize(repeating: nil)
+        DispatchQueue.concurrentPerform(iterations: entries.count) { index in
+            if let data = try? Data(contentsOf: files[index]),
+               let value = try? JSONDecoder().decode(Subscription.self, from: data) {
+                decoded[index] = value.withTelegramDisplayNames()
+            }
         }
+        for (index, entry) in entries.enumerated() { if let value = decoded[index] { copies[entry.address] = value } }
+        decoded.deinitialize(); decoded.deallocate()
         // Builds before several subscriptions kept one, in subscription.json, and before that in defaults.
         let legacyAddress = saved == nil && profile.isMain ? defaults.string(forKey: "subscriptionAddress") : nil
         let legacy = legacyAddress == nil ? nil : (try? Data(contentsOf: Self.legacyFile)) ?? defaults.data(forKey: "subscription")
@@ -1132,7 +1141,12 @@ import TVCore
         let value = value.withTelegramDisplayNames()
         documents[entry.address] = value
         subscriptionErrors[entry.address] = nil
-        if persistsChanges, let data = try? JSONEncoder().encode(value) { try? Self.save(data, to: file(for: entry)) }
+        if persistsChanges {
+            let target = file(for: entry)
+            Task.detached(priority: .utility) {
+                if let data = try? JSONEncoder().encode(value) { try? Self.save(data, to: target) }
+            }
+        }
     }
     private func saveSubscriptionList() {
         guard persistsChanges else { return }
