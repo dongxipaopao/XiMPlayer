@@ -170,7 +170,7 @@ public protocol TelegramSignedInBrowsing: Sendable {
 /// Where the app registers its signed-in reader, once at launch.
 public enum TelegramSignedIn {
     private static let lock = NSLock()
-    private static var registered: (any TelegramSignedInBrowsing)?
+    private nonisolated(unsafe) static var registered: (any TelegramSignedInBrowsing)?
     public static var provider: (any TelegramSignedInBrowsing)? {
         get { lock.withLock { registered } }
         set { lock.withLock { registered = newValue } }
@@ -203,7 +203,7 @@ public struct TelegramStreamSource: Sendable {
 /// A registration lives for the launch; replaying a post registers afresh.
 public enum TelegramStreams {
     private static let lock = NSLock()
-    private static var sources: [String: TelegramStreamSource] = [:]
+    private nonisolated(unsafe) static var sources: [String: TelegramStreamSource] = [:]
     public static func register(_ source: TelegramStreamSource) -> String {
         let id = UUID().uuidString.lowercased()
         lock.withLock {
