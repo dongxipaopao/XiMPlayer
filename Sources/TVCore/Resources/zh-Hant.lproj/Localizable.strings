@@ -2662,3 +2662,19 @@
 "Added %lld of %lld file(s)." = "已添加 %lld / %lld 個檔案。";
 
 "Failed: %@" = "失敗：%@";
+
+"TV Sign-In" = "TV登入";
+
+"Log Out" = "退出";
+
+"TV signed in" = "TV已登入";
+
+"TV sign-in missing" = "未TV登入";
+
+"Clearing %lld/%lld…" = "清理中 %lld/%lld…";
+
+"Every file in the “%@” folder of your %@ drive will be deleted. The folder itself and everything outside it stay." = "將刪除%2$@網盤「%1$@」資料夾內的所有檔案，資料夾本身和其他檔案不動。";
+
+"Cleared %lld items from the “%@” folder of your %@ drive." = "已清理%3$@網盤「%2$@」資料夾裡的 %1$lld 項。";
+
+"Cleared %lld of %lld items. The rest stayed: %@" = "已清理 %lld/%lld 項，其餘未刪：%@";

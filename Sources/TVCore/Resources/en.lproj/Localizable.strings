@@ -2666,3 +2666,19 @@
 "Added %lld of %lld file(s)." = "Added %lld of %lld file(s).";
 
 "Failed: %@" = "Failed: %@";
+
+"TV Sign-In" = "TV Sign-In";
+
+"Log Out" = "Log Out";
+
+"TV signed in" = "TV signed in";
+
+"TV sign-in missing" = "TV sign-in missing";
+
+"Clearing %lld/%lld…" = "Clearing %lld/%lld…";
+
+"Every file in the “%@” folder of your %@ drive will be deleted. The folder itself and everything outside it stay." = "Every file in the “%@” folder of your %@ drive will be deleted. The folder itself and everything outside it stay.";
+
+"Cleared %lld items from the “%@” folder of your %@ drive." = "Cleared %lld items from the “%@” folder of your %@ drive.";
+
+"Cleared %lld of %lld items. The rest stayed: %@" = "Cleared %lld of %lld items. The rest stayed: %@";

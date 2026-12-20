@@ -365,3 +365,49 @@ private let telegramPreview = """
                                      links: [.init(name: "夸克", url: "https://pan.quark.cn/s/aaaa1111")])
     #expect(TelegramSource.linkTitles(single).isEmpty)
 }
+
+// A channel whose preview Telegram withholds from some egresses answers with the
+// join page there and the posts elsewhere (hanguo684, measured 2026-12-20): the
+// race must tell the page shapes apart so a fast join page never beats a slower
+// page with posts, and a search with no matches still answers at once.
+@Test func telegramPageShapesAreToldApart() {
+    let join = #"<div class="tgme_page"><div class="tgme_page_title">频道</div><a href="/s/RMDJ33">Preview channel</a></div>"#
+    #expect(TelegramSource.pageKind(join) == .join)
+    let preview = #"<div class="tgme_channel_info"><div class="tgme_channel_info_header_title">频道</div></div>"#
+    #expect(TelegramSource.pageKind(preview) == .preview)
+    let noMatches = preview + #"<div class="tme_no_messages_found">No messages found</div>"#
+    #expect(TelegramSource.pageKind(noMatches) == .preview)
+    #expect(TelegramSource.pageKind(telegramPreview) == .posts)
+    #expect(TelegramSource.pageKind("<html><body>Access denied</body></html>") == .other)
+    // The preview is read as a browser: a complete user agent with a browser token.
+    #expect(TelegramSource.userAgent.contains("Chrome/"))
+    #expect(TelegramSource.userAgent.contains("Safari/"))
+}
+
+// A mirror that rewrites the page may single-quote or unquote attributes, nest
+// divs inside the message text, and carry the drive links in inline keyboard
+// buttons instead of the text; all of it still parses.
+@Test func telegramMirrorSpellingsStillParse() throws {
+    let html = """
+    <div class='tgme_widget_message' data-post='RMDJ33/42'>
+    <a class="tgme_widget_message_photo_wrap" style="background-image:url(&quot;https://cdn.example.com/cover.jpg&quot;)"></a>
+    <div class="tgme_widget_message_text js-message_text" dir="auto">某剧<div class="quote">引用一段</div>夸克：<a href='https://pan.quark.cn/s/abc123'>https://pan.quark.cn/s/abc123</a></div>
+    <div class="tgme_widget_message_inline_keyboard"><a class="tgme_widget_message_inline_button" href="https://pan.baidu.com/s/1abcdEF"><span class="tgme_widget_message_inline_button_text">百度网盘</span></a><a class="tgme_widget_message_inline_button" href="https://t.me/somebot?start=x"><span>机器人</span></a></div>
+    <video data-src=https://cdn.example.com/movie.mp4 poster='https://cdn.example.com/p.jpg'></video>
+    <time datetime='2026-12-20T08:30:00+00:00' class="time">08:30</time>
+    </div>
+    <div class="tgme_widget_message" data-post=RMDJ33/43><div class="tgme_widget_message_text">第二条</div></div>
+    """
+    let posts = TelegramSource.posts(in: html, channel: "RMDJ33")
+    #expect(posts.map(\.id) == [42, 43])
+    let post = try #require(posts.first)
+    #expect(post.poster == "https://cdn.example.com/cover.jpg")
+    #expect(post.date == "2026-12-20")
+    #expect(post.video == "https://cdn.example.com/movie.mp4")
+    // The text link after the nested div, then the button's drive link; the bot
+    // button stays out.
+    #expect(post.links.map(\.url) == ["https://pan.quark.cn/s/abc123", "https://pan.baidu.com/s/1abcdEF"])
+    #expect(post.links.first?.name == "夸克")
+    #expect(post.links.last?.name == "百度网盘")
+    #expect(TelegramSource.video(in: #"<meta property='og:video:secure_url' content='https://cdn.example.com/og.mp4'>"#) == "https://cdn.example.com/og.mp4")
+}

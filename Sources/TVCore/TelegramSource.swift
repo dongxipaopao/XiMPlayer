@@ -12,6 +12,11 @@ public enum TelegramSource {
     static let keyPrefix = "builtin.telegram."
     static let api = "csp_YingxiaTelegram"
     static let officialHosts: Set<String> = ["t.me", "telegram.me", "telegram.dog", "www.t.me"]
+    /// A complete browser user agent for preview pages and their video. The shared
+    /// `HTTPClient.userAgent` is a truncated string with no browser token, which
+    /// bot checks in front of some mirrors (tg.gendago.cc sits behind one) refuse
+    /// while the same page opens in a browser.
+    static let userAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36"
     /// Where the channel's preview is read: Telegram's own site, or the web mirror the viewer gave (reachable without a VPN).
     static func origin(of url: URL) -> String {
         guard let host = url.host()?.lowercased(), !officialHosts.contains(host) else { return "t.me" }
@@ -88,14 +93,17 @@ public enum TelegramSource {
 
     /// Whether a public channel exists and what it is called, from its preview page.
     public static func lookup(_ channel: String, http: HTTPClient = HTTPClient()) async throws -> ChannelInfo {
-        let html = try await fetchPage("s/\(channel)", host: "t.me", http: http)
+        let html = try await previewHTML(channel: channel, host: "t.me", http: http)
         let found = posts(in: html, channel: channel)
         guard !found.isEmpty else {
             throw TVError.unsupported(L10n.text("This Telegram channel's public preview is empty. Only public channels can be added, and some public channels do not show their posts in the web preview."))
         }
         var title = first("<title>([^<]+)</title>", in: html) ?? channel
         title = HTMLText.plain(title).replacingOccurrences(of: " – Telegram", with: "")
-            .replacingOccurrences(of: " - Telegram", with: "").trimmingCharacters(in: .whitespaces)
+            .replacingOccurrences(of: " - Telegram", with: "")
+            .replacingOccurrences(of: "Telegram: View @\(channel)", with: channel)
+            .replacingOccurrences(of: "Telegram: Contact @\(channel)", with: channel)
+            .trimmingCharacters(in: .whitespaces)
         return ChannelInfo(channel: channel, title: title.isEmpty ? channel : title, posts: found.count)
     }
 
@@ -194,7 +202,12 @@ public enum TelegramSource {
     public static func feed(channel: String, host: String = "t.me", before: Int? = nil, http: HTTPClient = HTTPClient()) async throws -> (posts: [FeedPost], oldest: Int?) {
         var items: [URLQueryItem] = []
         if let before { items.append(URLQueryItem(name: "before", value: String(before))) }
-        let html = try await fetchPage("s/\(channel)", query: items, host: host, http: http)
+        let html: String
+        if before == nil {
+            html = try await previewHTML(channel: channel, host: host, http: http)
+        } else {
+            html = try await fetchPage("s/\(channel)", query: items, host: host, http: http)
+        }
         let page = Array(posts(in: html, channel: channel).reversed())
         let shown = page.filter { $0.video != nil && (!hidesPromo || !isPromo($0)) }
         return (shown.map { FeedPost(id: $0.id, title: $0.title, date: $0.date, video: $0.video!) }, page.last?.id)
@@ -212,7 +225,7 @@ public enum TelegramSource {
     public static func feedChannel(_ post: FeedPost, channel: String, host: String = "t.me") -> Channel? {
         guard let url = URL(string: post.video) else { return nil }
         var result = Channel(name: post.title, group: "@\(channel)", url: url,
-                             headers: ["Referer": "https://\(host)/", "User-Agent": HTTPClient.userAgent])
+                             headers: ["Referer": "https://\(host)/", "User-Agent": userAgent])
         result.telegramPost = TelegramPost(channel: channel, id: post.id)
         return result
     }
@@ -235,7 +248,7 @@ public enum TelegramSource {
         if QuarkShare.address(address) != nil { return try await playQuark(address) }
         if let link = Yun139Share.address(address) { return try await playYun139(link) }
         if let url = URL(string: address), let link = BaiduShareLink(url: url) { return try await playBaidu(link) }
-        let header: JSONValue = .object(["Referer": .string("https://\(host)/"), "User-Agent": .string(HTTPClient.userAgent)])
+        let header: JSONValue = .object(["Referer": .string("https://\(host)/"), "User-Agent": .string(userAgent)])
         if CatalogClient.isDirectMedia(address) { return ["parse": .number(0), "url": .string(address), "header": header] }
         if let url = try? WebAddress.resolve(address), let html = try? await fetchAddress(url, host: host, http: http), let video = video(in: html) {
             return ["parse": .number(0), "url": .string(video), "header": header]
@@ -486,14 +499,15 @@ public enum TelegramSource {
             var items: [URLQueryItem] = []
             if let query, !query.isEmpty { items.append(URLQueryItem(name: "q", value: query)) }
             if let before { items.append(URLQueryItem(name: "before", value: String(before))) }
-            var html = try await fetchPage("s/\(channel)", query: items, host: host, http: http)
+            let html = try await fetchPage("s/\(channel)", query: items, host: host, http: http)
             shown = Array(posts(in: html, channel: channel).reversed())
-            if shown.isEmpty, query == nil, before == nil {
+            if shown.isEmpty, query == nil, before == nil, pageKind(html) != .preview {
                 // Some channels answer the plain preview with a join page but serve posts
-                // to the search form of the same page; try that before giving up.
+                // to the search form of the same page; try that before giving up. A real
+                // preview page with no posts (an empty channel) needs no second read.
                 if let retry = try? await fetchPage("s/\(channel)", query: [URLQueryItem(name: "q", value: "")], host: host, http: http) {
-                    html = retry
-                    shown = Array(posts(in: html, channel: channel).reversed())
+                    let retried = Array(posts(in: retry, channel: channel).reversed())
+                    if !retried.isEmpty { shown = retried }
                 }
             }
             guard let oldest = shown.last?.id else { return [] }
@@ -511,9 +525,20 @@ public enum TelegramSource {
         return source.substring(with: match.range).hasPrefix("全") ? L10n.text("%@ episodes", count) : L10n.text("Up to episode %@", count)
     }
 
+    /// The channel's preview page: the plain form, and when that answers with a join
+    /// page (or anything that is not a preview) and no posts, the search form of the
+    /// same page, which some such channels do serve posts to.
+    private static func previewHTML(channel: String, host: String, http: HTTPClient) async throws -> String {
+        let html = try await fetchPage("s/\(channel)", host: host, http: http)
+        guard posts(in: html, channel: channel).isEmpty, pageKind(html) != .preview,
+              let retry = try? await fetchPage("s/\(channel)", query: [URLQueryItem(name: "q", value: "")], host: host, http: http),
+              !posts(in: retry, channel: channel).isEmpty else { return html }
+        return retry
+    }
+
     /// The preview page's posts, newest first.
     private static func latest(channel: String, host: String = "t.me", http: HTTPClient) async throws -> [Post] {
-        let html = try await fetchPage("s/\(channel)", host: host, http: http)
+        let html = try await previewHTML(channel: channel, host: host, http: http)
         return Array(posts(in: html, channel: channel).reversed())
     }
 
@@ -620,38 +645,95 @@ public enum TelegramSource {
         return found + [direct]
     }
 
+    /// What a fetched page is. Measured 2026-12-20 on a channel whose preview
+    /// Telegram withholds from some egresses (hanguo684): t.me answers
+    /// `s/<channel>` with a 302 to the join page (`tgme_page_title`, a "Preview
+    /// channel" button pointing back at the same address, no posts), and the
+    /// beipao mirrors serve that same join page at the preview address with a
+    /// 200. A real preview page, even a search with no matches or an empty
+    /// channel, carries `tgme_channel_info` (and `tme_no_messages` when it
+    /// definitively holds nothing); a page with posts carries `data-post=`.
+    enum PageKind: Equatable {
+        case posts, preview, join, other
+    }
+
+    static func pageKind(_ html: String) -> PageKind {
+        if html.contains("data-post=") || video(in: html) != nil { return .posts }
+        if html.contains("tgme_channel_info") { return .preview }
+        if html.contains("tgme_page_title") || html.contains("Preview channel") { return .join }
+        return .other
+    }
+
+    /// A real preview page that definitively holds nothing: a search with no
+    /// matches, a page past the channel's beginning, an empty channel.
+    private static func isDefinitiveEmpty(_ html: String) -> Bool {
+        pageKind(html) == .preview && html.contains("tme_no_messages")
+    }
+
     /// The first candidate that answers with a page carrying channel posts or a video; the last error otherwise.
     /// Candidates race: tried one by one, a hanging prefix form or a direct t.me read burned its whole
     /// timeout before the working mirror was reached, which read as "the proxy doesn't work" in
     /// LiveContainer while the same page opened on tvOS.
+    ///
+    /// A join page never wins the race. Whether a channel's preview is served
+    /// depends on the egress asking: one proxy (or t.me itself, when it is
+    /// reachable at all) can answer with the join page at once while another
+    /// proxy is still bringing the posts. Accepting the first empty page —
+    /// t.me's used to be accepted unconditionally — showed such a channel as
+    /// empty even though a slower candidate had its posts. Join and other
+    /// unusable pages are kept only as a fallback, returned once every
+    /// candidate has settled, so the caller still reports an empty preview
+    /// rather than a proxy error; a definitive-empty preview page (a search
+    /// with no matches) still answers at once, from any candidate.
     private static func fetchPage(_ path: String, query: [URLQueryItem] = [], host: String, http: HTTPClient) async throws -> String {
         let urls = candidates(path, query: query, host: host)
         guard urls.count > 1 else {
             guard let url = urls.first else { throw TVError.invalidURL }
-            return try await fetch(url, host: host, http: http)
+            let html = try await fetch(url, host: host, http: http)
+            // A mirror the source names is read alone, but when it answers with a
+            // join page its egress is one Telegram withholds the preview from;
+            // the full race may reach an egress that is served the posts. Only a
+            // page with posts, or a real preview page, replaces the mirror's.
+            if host != "t.me", pageKind(html) == .join || pageKind(html) == .other,
+               let raced = try? await race(candidates(path, query: query, host: "t.me"), host: "t.me", http: http),
+               pageKind(raced) == .posts || pageKind(raced) == .preview {
+                return raced
+            }
+            return html
         }
-        return try await withThrowingTaskGroup(of: Result<String, Error>.self) { group in
+        return try await race(urls, host: host, http: http)
+    }
+
+    private static func race(_ urls: [URL], host: String, http: HTTPClient) async throws -> String {
+        try await withThrowingTaskGroup(of: Result<String, Error>.self) { group in
             for url in urls {
                 group.addTask {
-                    do {
-                        let html = try await fetch(url, host: host, http: http)
-                        if html.contains("data-post=") || video(in: html) != nil || url.host()?.lowercased() == "t.me" {
-                            return .success(html)
-                        }
-                        return .failure(TVError.unsupported(L10n.text("The Telegram proxy returned a page without channel posts.")))
-                    } catch { return .failure(error) }
+                    do { return .success(try await fetch(url, host: host, http: http)) }
+                    catch { return .failure(error) }
                 }
             }
+            var fallback: String?
+            var fallbackKind = PageKind.other
             var failure: Error = TVError.invalidURL
             for try await result in group {
                 switch result {
                 case .success(let html):
-                    group.cancelAll()
-                    return html
+                    let kind = pageKind(html)
+                    if kind == .posts || isDefinitiveEmpty(html) {
+                        group.cancelAll()
+                        return html
+                    }
+                    // A preview shell outranks a join page as the fallback; the
+                    // first page of the best kind seen is the one kept.
+                    if fallback == nil || (kind == .preview && fallbackKind != .preview) {
+                        fallback = html
+                        fallbackKind = kind
+                    }
                 case .failure(let error):
                     failure = error
                 }
             }
+            if let fallback { return fallback }
             throw failure
         }
     }
@@ -665,7 +747,11 @@ public enum TelegramSource {
     }
 
     private static func fetch(_ url: URL, host: String = "t.me", http: HTTPClient) async throws -> String {
-        let (data, _) = try await http.get(url, headers: ["User-Agent": HTTPClient.userAgent, "Referer": "https://\(host)/"])
+        // Read as a browser navigating the site being asked: a complete user
+        // agent (see `userAgent`) and that site's own referer, not t.me's sent
+        // to a mirror.
+        let referer = url.host().map { "https://\($0)/" } ?? "https://\(host)/"
+        let (data, _) = try await http.get(url, headers: ["User-Agent": userAgent, "Referer": referer])
         guard let text = String(data: data, encoding: .utf8) else {
             throw TVError.unsupported(L10n.text("Telegram returned a page Yingxia can't read."))
         }
@@ -849,14 +935,17 @@ public enum TelegramSource {
         return (title, description)
     }
 
-    /// Every post a preview or embed page carries, in page order.
+    /// Every post a preview or embed page carries, in page order. A mirror that
+    /// rewrites the page may quote attributes with single quotes or none, so
+    /// every attribute pattern here accepts all three spellings.
     static func posts(in html: String, channel: String) -> [Post] {
-        guard let regex = try? NSRegularExpression(pattern: "data-post=\"([^\"]+)\"") else { return [] }
+        guard let regex = try? NSRegularExpression(pattern: "data-post\\s*=\\s*(?:[\"']([^\"']+)[\"']|([^\\s>]+))") else { return [] }
         let source = html as NSString
         let matches = regex.matches(in: html, range: NSRange(location: 0, length: source.length))
         var posts: [Post] = []
         for (index, match) in matches.enumerated() {
-            let parts = source.substring(with: match.range(at: 1)).split(separator: "/")
+            let named = match.range(at: 1).location != NSNotFound ? match.range(at: 1) : match.range(at: 2)
+            let parts = source.substring(with: named).split(separator: "/")
             guard parts.count == 2, let id = Int(parts[1]) else { continue }
             let start = match.range.location
             let end = index + 1 < matches.count ? matches[index + 1].range.location : source.length
@@ -866,25 +955,65 @@ public enum TelegramSource {
     }
 
     private static func parse(_ chunk: String, id: Int, channel: String) -> Post {
-        let poster = first("background-image:url\\('([^']+)'\\)", in: chunk)
-            ?? first("<video[^>]*\\bposter=\"([^\"]+)\"", in: chunk)
-            ?? first("<img[^>]+src=\"([^\"]+)\"", in: chunk)
-        let textHTML = first("tgme_widget_message_text[^>]*>(.*?)</div>", in: chunk) ?? ""
+        let poster = (first("background-image\\s*:\\s*url\\(\\s*[\"']?([^\"')]+)[\"']?\\s*\\)", in: chunk)
+            ?? first("<video[^>]*\\bposter\\s*=\\s*(?:[\"']([^\"']+)[\"']|([^\\s>]+))", in: chunk)
+            ?? first("<img[^>]+\\bsrc\\s*=\\s*(?:[\"']([^\"']+)[\"']|([^\\s>]+))", in: chunk))
+            .map { HTMLText.name($0).trimmingCharacters(in: CharacterSet(charactersIn: "\"'")) }
+        let textHTML = messageTextHTML(in: chunk)
         let text = HTMLText.plain(textHTML)
         let layout = structured(text)
         let title = layout.title ?? text.split(separator: "\n").first.map(String.init)?.trimmingCharacters(in: .whitespaces) ?? ""
-        let date = first("<time[^>]+datetime=\"([^\"]+)\"", in: chunk).map { String($0.prefix(10)) } ?? ""
+        let date = first("<time[^>]+datetime\\s*=\\s*(?:[\"']([^\"']+)[\"']|([^\\s>]+))", in: chunk).map { String($0.prefix(10)) } ?? ""
+        // A post's drive and episode links often sit in its inline keyboard
+        // buttons rather than its text; those anchors carry the same links
+        // through the same filtering (mentions, other channels and bot starts
+        // stay out), after the text's own links.
+        let textLinks = links(in: textHTML, channel: channel, postID: id)
+        let buttonHTML = groups("<a[^>]*>.*?</a>", in: chunk).map { $0[0] }
+            .filter { $0.contains("tgme_widget_message_inline_button") }.joined()
+        let buttonLinks = links(in: buttonHTML, channel: channel, postID: id)
+            .filter { button in !textLinks.contains(where: { $0.url == button.url }) }
         return Post(id: id, title: title.isEmpty ? L10n.text("Telegram post") : title, text: text, poster: poster,
-                    date: date, video: video(in: chunk), links: withTypedCodes(links(in: textHTML, channel: channel, postID: id), text: text),
+                    date: date, video: video(in: chunk), links: withTypedCodes(textLinks + buttonLinks, text: text),
                     description: layout.description)
+    }
+
+    /// A post's message text markup, up to its own closing `</div>`: the text can
+    /// hold nested divs (a quote, a code block), and stopping at the first
+    /// `</div>` cut the text — and every link after the nested block — short.
+    private static func messageTextHTML(in chunk: String) -> String {
+        let source = chunk as NSString
+        guard let regex = try? NSRegularExpression(pattern: "tgme_widget_message_text[^>]*>", options: [.caseInsensitive]),
+              let match = regex.firstMatch(in: chunk, range: NSRange(location: 0, length: source.length)) else { return "" }
+        let start = match.range.location + match.range.length
+        var depth = 1
+        var location = start
+        while location < source.length {
+            let rest = NSRange(location: location, length: source.length - location)
+            let open = source.range(of: "<div", options: [.caseInsensitive], range: rest)
+            let close = source.range(of: "</div>", options: [.caseInsensitive], range: rest)
+            guard close.location != NSNotFound else { break }
+            if open.location != NSNotFound, open.location < close.location {
+                depth += 1
+                location = open.location + 4
+            } else {
+                depth -= 1
+                if depth == 0 {
+                    return source.substring(with: NSRange(location: start, length: close.location - start))
+                }
+                location = close.location + 6
+            }
+        }
+        return source.substring(from: start)
     }
 
     /// The direct video address a page carries, if any.
     static func video(in html: String) -> String? {
-        first("<video[^>]*\\bsrc=\"([^\"]+)\"", in: html)
-            ?? first("<source[^>]*\\bsrc=\"([^\"]+)\"", in: html)
-            ?? first("property=\"og:video\"[^>]*content=\"([^\"]+)\"", in: html)
-            ?? first("content=\"([^\"]+)\"[^>]*property=\"og:video\"", in: html)
+        (first("<video[^>]*\\bsrc\\s*=\\s*(?:[\"']([^\"']+)[\"']|([^\\s>]+))", in: html)
+            ?? first("<source[^>]*\\bsrc\\s*=\\s*(?:[\"']([^\"']+)[\"']|([^\\s>]+))", in: html)
+            ?? first("property\\s*=\\s*[\"']og:video(?::secure_url)?[\"'][^>]*content\\s*=\\s*(?:[\"']([^\"']+)[\"']|([^\\s>]+))", in: html)
+            ?? first("content\\s*=\\s*(?:[\"']([^\"']+)[\"']|([^\\s>]+))[^>]*property\\s*=\\s*[\"']og:video(?::secure_url)?[\"']", in: html))
+            .map { HTMLText.name($0) }
     }
 
     /// The episode links in a post's text: its comment-thread ranges, links to other posts
@@ -892,14 +1021,15 @@ public enum TelegramSource {
     /// address stay out.
     private static func links(in html: String, channel: String, postID: Int) -> [Link] {
         let labels = lineLabels(in: html)
-        return groups("<a[^>]+href=\"([^\"]+)\"[^>]*>(.*?)</a>", in: html).compactMap { match in
+        return groups("<a[^>]+href\\s*=\\s*(?:[\"']([^\"']+)[\"']|([^\\s>]+))[^>]*>(.*?)</a>", in: html).compactMap { match in
             // A web mirror writes Telegram's own addresses behind its host (`https://mirror/https://t.me/user`): unwrapped, a
             // mention is a mention again and a post link is a post link, instead of both turning into "external lines"
             // (T542: `@djya5` listed as an episode that could only be sniffed).
-            let href = unwrapMirror(HTMLText.name(match[1]))
-            var name = HTMLText.name(match[2].replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression))
+            let rawHref = match[1].isEmpty ? match[2] : match[1]
+            let href = unwrapMirror(HTMLText.name(rawHref))
+            var name = HTMLText.name(match[3].replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression))
             // "夸克：<link>" lines (T554): when the link's own text is only an address, the line's label names the episode.
-            if name.isEmpty || name.lowercased().hasPrefix("http"), let label = labels[match[1]] { name = label }
+            if name.isEmpty || name.lowercased().hasPrefix("http"), let label = labels[rawHref] { name = label }
             guard let url = URL(string: href), let host = url.host()?.lowercased() else { return nil }
             if officialHosts.contains(host) || url.pathComponents.filter({ $0 != "/" }).first?.lowercased() == channel.lowercased() {
                 let parts = url.pathComponents.filter { $0 != "/" }
@@ -921,10 +1051,11 @@ public enum TelegramSource {
     /// ("夸克：…" gives "夸克"). Leading emoji and symbols are dropped; labels longer than 12 characters are not labels.
     static func lineLabels(in html: String) -> [String: String] {
         var result: [String: String] = [:]
-        for match in groups("(?:^|<br\\s*/?>|\\n)([^<>：:\\n]{1,16})[：:]\\s*<a[^>]+href=\"([^\"]+)\"", in: html) {
+        for match in groups("(?:^|<br\\s*/?>|</div>|\\n)([^<>：:\\n]{1,16})[：:]\\s*<a[^>]+href\\s*=\\s*(?:[\"']([^\"']+)[\"']|([^\\s>]+))", in: html) {
             let raw = HTMLText.name(match[1])
+            let href = match[2].isEmpty ? match[3] : match[2]
             let label = String(raw.drop { !$0.isLetter && !$0.isNumber }).trimmingCharacters(in: .whitespaces)
-            if !label.isEmpty, label.count <= 12, result[match[2]] == nil { result[match[2]] = label }
+            if !label.isEmpty, label.count <= 12, result[href] == nil { result[href] = label }
         }
         return result
     }
@@ -965,8 +1096,10 @@ public enum TelegramSource {
         return String(href[range.upperBound...])
     }
 
+    /// The first match's first non-empty capture: attribute patterns offer the
+    /// quoted and unquoted spellings as alternative captures.
     private static func first(_ pattern: String, in text: String) -> String? {
-        groups(pattern, in: text).first.flatMap { $0.count > 1 ? $0[1] : nil }
+        groups(pattern, in: text).first.flatMap { $0.dropFirst().first(where: { !$0.isEmpty }) }
     }
 
     private static func groups(_ pattern: String, in text: String) -> [[String]] {

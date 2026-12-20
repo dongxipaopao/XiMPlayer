@@ -110,11 +110,16 @@ public enum CloudFilesError: LocalizedError, Equatable, Sendable {
     /// The AList folder is protected by a password, or the one given was wrong.
     case passwordRequired
     case unsupportedFormat(String)
+    /// Clearing a transfer folder deleted some of its items and the rest stayed; `reason` is the
+    /// first failure the drive gave, so the viewer sees both how far it got and why it stopped short.
+    case clearFailed(cleared: Int, total: Int, reason: String)
     public var errorDescription: String? {
         switch self {
         case .signInRequired(let drive): L10n.text("Sign in to %@ to browse its files.", drive)
         case .passwordRequired: L10n.text("This folder is protected by a password.")
         case .unsupportedFormat(let type): L10n.text("Apple devices can't play %@ files.", type.uppercased())
+        case .clearFailed(let cleared, let total, let reason):
+            L10n.text("Cleared %lld of %lld items. The rest stayed: %@", Int64(cleared), Int64(total), reason)
         }
     }
 }
@@ -322,6 +327,56 @@ public enum CloudFiles {
         case .tianyi, .guangya, .alist:
             throw TVError.unsupported(L10n.text("Deleting from %@ isn't supported here yet.", drive.name))
         }
+    }
+
+    /// The transfer folder in a drive's top-level listing: the folder named `XiMPlayer转存`
+    /// (`QuarkShare.transferFolderName`) and nothing else. A file with that name is not it.
+    static func transferFolder(in files: [CloudFile]) -> CloudFile? {
+        files.first { $0.isFolder && $0.name == QuarkShare.transferFolderName }
+    }
+
+    /// The items of `folder` a clear may delete: its direct contents only, never the folder
+    /// itself. Baidu names items by path, so there an item must also sit under the folder's path.
+    static func clearableItems(_ items: [CloudFile], in folder: CloudFile, drive: CloudFilesDrive) -> [CloudFile] {
+        items.filter { item in
+            guard !item.id.isEmpty, item.id != folder.id else { return false }
+            if drive == .baidu { return item.id.hasPrefix(folder.id + "/") }
+            return true
+        }
+    }
+
+    /// Empties the drive's `XiMPlayer转存` folder: every item directly inside it is deleted (to
+    /// the drive's recycle bin where it has one), the folder itself and everything outside it
+    /// stay. No such folder, or an empty one, clears nothing and is not an error — only Quark
+    /// and UC save copies there, the other drives simply may not have the folder yet. Baidu's
+    /// own saved copies land in its “我的资源” folder, which is the viewer's, so it is never
+    /// touched here. `progress` is called with (done, total) as items are dealt with. Items
+    /// that fail do not stop the rest; the throw at the end says how many went and why the
+    /// first failure happened (`CloudFilesError.clearFailed`).
+    public static func clearTransfers(_ drive: CloudFilesDrive,
+                                      progress: @escaping @MainActor @Sendable (Int, Int) -> Void = { _, _ in }) async throws -> Int {
+        guard drive.canDelete else {
+            throw TVError.unsupported(L10n.text("Deleting from %@ isn't supported here yet.", drive.name))
+        }
+        switch drive {
+        case .quark: return try await QuarkFiles.quark.clearTransfers(progress: progress)
+        case .uc: return try await QuarkFiles.uc.clearTransfers(progress: progress)
+        default: break
+        }
+        guard let folder = transferFolder(in: try await list(drive, folder: drive.root)) else { return 0 }
+        let items = clearableItems(try await list(drive, folder: folder.id), in: folder, drive: drive)
+        guard !items.isEmpty else { return 0 }
+        await progress(0, items.count)
+        var cleared = 0, failure: String?
+        for (index, item) in items.enumerated() {
+            do { try await delete(drive, item, parent: folder.id); cleared += 1 }
+            catch { if failure == nil { failure = error.localizedDescription } }
+            await progress(index + 1, items.count)
+        }
+        if let failure, cleared < items.count {
+            throw CloudFilesError.clearFailed(cleared: cleared, total: items.count, reason: failure)
+        }
+        return cleared
     }
 }
 

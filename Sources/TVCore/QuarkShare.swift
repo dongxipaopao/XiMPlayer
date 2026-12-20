@@ -883,14 +883,31 @@ extension QuarkFiles {
         throw TVError.unsupported(L10n.text("%@ took too long to save this video.", name))
     }
 
-    /// Clears the transfer folder's contents (the folder stays). Returns how many items were removed.
-    func clearTransfers() async throws -> Int {
-        guard let folder = try await list("0").first(where: { $0.isFolder && $0.name == QuarkShare.transferFolderName }) else { return 0 }
-        let items = try await list(folder.id)
+    /// Clears the transfer folder's contents (the folder stays, nothing outside it is touched).
+    /// Returns how many items were removed. Deleted in batches so `progress` can report
+    /// (done, total); a failed batch does not stop the rest, and the throw at the end says how
+    /// many went and why the first batch failed (`CloudFilesError.clearFailed`).
+    func clearTransfers(progress: @escaping @MainActor @Sendable (Int, Int) -> Void = { _, _ in }) async throws -> Int {
+        guard let folder = CloudFiles.transferFolder(in: try await list("0")) else { return 0 }
+        let items = CloudFiles.clearableItems(try await list(folder.id), in: folder,
+                                              drive: service == .uc ? .uc : .quark)
         guard !items.isEmpty else { return 0 }
-        _ = try await call("/file/delete?\(query)", body: ["action_type": 2, "filelist": items.map(\.id), "exclude_fids": [String]()])
+        await progress(0, items.count)
+        var cleared = 0, failure: String?
+        for start in stride(from: 0, to: items.count, by: 50) {
+            let batch = Array(items[start..<min(start + 50, items.count)])
+            do {
+                _ = try await call("/file/delete?\(query)",
+                                   body: ["action_type": 2, "filelist": batch.map(\.id), "exclude_fids": [String]()])
+                cleared += batch.count
+            } catch { if failure == nil { failure = error.localizedDescription } }
+            await progress(min(start + batch.count, items.count), items.count)
+        }
+        if let failure, cleared < items.count {
+            throw CloudFilesError.clearFailed(cleared: cleared, total: items.count, reason: failure)
+        }
         UserDefaults.standard.removeObject(forKey: Self.ledgerKey)
-        return items.count
+        return cleared
     }
 }
 

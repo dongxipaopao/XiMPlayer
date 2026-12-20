@@ -10,6 +10,31 @@ import Testing
         #expect(CloudFile.arranged(files).map(\.name) == ["Specials", "第1集.mp4", "第2集.mp4", "第10集.mp4"])
     }
 
+    /// Clearing transfers only ever targets the `XiMPlayer转存` folder's direct contents: a file
+    /// with that name is not the folder, the folder itself is never in the delete list, and on
+    /// Baidu (path ids) an item outside the folder's path is refused.
+    @Test func clearingTransfersOnlyTouchesTheTransferFolder() {
+        let root = [CloudFile(id: "f", name: QuarkShare.transferFolderName, isFolder: false),
+                    CloudFile(id: "d", name: QuarkShare.transferFolderName, isFolder: true),
+                    CloudFile(id: "x", name: "我的资源", isFolder: true)]
+        #expect(CloudFiles.transferFolder(in: root)?.id == "d")
+        #expect(CloudFiles.transferFolder(in: Array(root.dropFirst(2))) == nil)
+        let folder = CloudFile(id: "d", name: QuarkShare.transferFolderName, isFolder: true)
+        let items = [folder, CloudFile(id: "", name: "无名", isFolder: false),
+                     CloudFile(id: "a", name: "第1集.mp4", isFolder: false),
+                     CloudFile(id: "b", name: "第一季", isFolder: true)]
+        #expect(CloudFiles.clearableItems(items, in: folder, drive: .pan115).map(\.id) == ["a", "b"])
+        let baiduFolder = CloudFile(id: "/" + QuarkShare.transferFolderName, name: QuarkShare.transferFolderName, isFolder: true)
+        let baiduItems = [baiduFolder,
+                          CloudFile(id: "/我的资源/第1集.mp4", name: "第1集.mp4", isFolder: false),
+                          CloudFile(id: baiduFolder.id + "/第2集.mp4", name: "第2集.mp4", isFolder: false)]
+        #expect(CloudFiles.clearableItems(baiduItems, in: baiduFolder, drive: .baidu).map(\.name) == ["第2集.mp4"])
+        // The drives the accounts page offers Clear Transfers on, and the two without a delete API.
+        for drive in [CloudFilesDrive.quark, .uc, .pan115, .baidu, .pan123, .aliyun] { #expect(drive.canDelete) }
+        for drive in [CloudFilesDrive.tianyi, .guangya] { #expect(!drive.canDelete) }
+        #expect(CloudFilesError.clearFailed(cleared: 2, total: 5, reason: "boom").errorDescription?.contains("boom") == true)
+    }
+
     @Test func filesAreKnownByTheirExtension() {
         #expect(CloudFile(id: "a", name: "Movie.MKV", isFolder: false).kind == .video)
         #expect(CloudFile(id: "a", name: "song.flac", isFolder: false).isPlayable)

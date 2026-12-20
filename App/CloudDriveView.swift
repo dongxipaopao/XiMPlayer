@@ -21,35 +21,16 @@ struct CloudDriveView: View {
             SettingsGroup(footer: store.extrasUnlocked ? L10n.text("Sign in to Quark and UC on their official page, and to Baidu and Aliyun by scanning a code with their phone app. Yingxia stores the login on this Mac and supplies it to the plugins you run.")
                             : L10n.text("Sign in to Quark and UC on their official page. Yingxia stores the login on this Mac.")) {
                 ForEach(CloudProvider.shown(store)) { provider in
-                    let signedIn = provider.isSignedIn(accounts)
-                    SettingsRow(symbol: provider.symbol, tint: provider.tint, title: provider.name,
-                                subtitle: provider == .uc ? ucSubtitle(signedIn) : L10n.text(signedIn ? "Signed In" : "Not Signed In")) {
-                        if signedIn {
-                            HStack(spacing: 10) {
-                                if let drive = provider.filesDrive {
-                                    RouteLink { CloudFolderView(drive: drive, folder: drive.root, name: drive.name) } label: {
-                                        Text(L10n.text("Browse Files"))
-                                    }.settingsButton()
-                                }
-                                if provider == .uc || provider == .quark {
-                                    let tv: DriveTVService = provider == .uc ? .uc : .quark
-                                    Button(L10n.text(DriveTV.isSignedIn(tv)
-                                        ? (tv == .uc ? "Get UC TV Token Again" : "Get Quark TV Token Again")
-                                        : (tv == .uc ? "Get UC TV Token" : "Get Quark TV Token"))) { tvService = tv }
-                                        .settingsButton(prominent: !DriveTV.isSignedIn(tv))
-                                }
-                                Button(L10n.text("Sign Out")) {
-                                    provider.clear(&accounts)
-                                    EmbeddedJarHost.forgetPluginSignIns(provider.pluginFiles)
-                                    save()
-                                }.settingsButton()
-                            }
-                        } else {
-                            Button(L10n.text("Sign In")) {
-                                if provider == .xunlei { texting = true } else if provider.signsInOnWeb { login = provider } else { scan = provider }
-                            }.settingsButton(prominent: true)
-                        }
-                    }
+                    CloudProviderRow(provider: provider, signedIn: provider.isSignedIn(accounts),
+                                     signIn: {
+                                         if provider == .xunlei { texting = true } else if provider.signsInOnWeb { login = provider } else { scan = provider }
+                                     },
+                                     signOut: {
+                                         provider.clear(&accounts)
+                                         EmbeddedJarHost.forgetPluginSignIns(provider.pluginFiles)
+                                         save()
+                                     },
+                                     tvSignIn: { tvService = provider == .uc ? .uc : .quark })
                 }
             }
             DriveThreadsGroup()
@@ -103,13 +84,6 @@ struct CloudDriveView: View {
                 error = nil
             }
         }
-    }
-    /// UC takes two sign-ins: the account, then its TV token for original-quality playback.
-    private func ucSubtitle(_ signedIn: Bool) -> String {
-        if !signedIn { return L10n.text("Not signed in · Step 1: sign in to the account") }
-        return UcTvToken.isSaved
-            ? L10n.text("Account signed in · TV token saved · Original-quality playback")
-            : L10n.text("Account signed in (step 1) · TV token missing (step 2)")
     }
     private func save() {
         saving = true; notice = nil; error = nil
@@ -370,86 +344,20 @@ struct CloudDriveView: View {
     @State private var login: CloudProvider?
     @State private var error: String?
     @State private var tvService: DriveTVService?
-    @State private var confirmsClear = false
-    @State private var clearing = false
-    @State private var clearResult: String?
     var body: some View {
         SettingsPage(title: L10n.text("Cloud Drive Accounts"), symbol: "externaldrive") {
             SettingsGroup(footer: footer) {
                 ForEach(CloudProvider.shown(store)) { provider in
-                    let signedIn = provider.isSignedIn(accounts)
-                    SettingsRow(symbol: provider.symbol, tint: provider.tint, title: provider.name,
-                                subtitle: provider == .uc ? ucSubtitle(signedIn)
-                                    : signedIn && provider == .quark
-                                    ? L10n.text("Signed In") + " · " + L10n.text(DriveTV.isSignedIn(.quark) ? "TV sign-in saved · Original-quality playback" : "TV sign-in missing · Original quality needs it")
-                                    : L10n.text(signedIn ? "Signed In" : "Not Signed In")) {
-                        if signedIn {
-                            #if os(tvOS)
-                            VStack(alignment: .trailing, spacing: 10) {
-                                if let drive = provider.filesDrive {
-                                    RouteLink { CloudFolderView(drive: drive, folder: drive.root, name: drive.name) } label: {
-                                        Text(L10n.text("Browse Files"))
-                                    }.settingsButton()
-                                }
-                                if provider == .uc || provider == .quark {
-                                    let tv: DriveTVService = provider == .uc ? .uc : .quark
-                                    Button(L10n.text(DriveTV.isSignedIn(tv)
-                                        ? (tv == .uc ? "Get UC TV Token Again" : "Get Quark TV Token Again")
-                                        : (tv == .uc ? "Get UC TV Token" : "Get Quark TV Token"))) { tvService = tv }
-                                        .settingsButton(prominent: !DriveTV.isSignedIn(tv))
-                                }
-                                if provider == .quark {
-                                    Button(L10n.text("Sign Out")) { signOut(provider) }.settingsButton()
-                                    Button(L10n.text("Clear Transfers")) { confirmsClear = true }.settingsButton().disabled(clearing)
-                                } else {
-                                    Button(L10n.text("Sign Out")) { signOut(provider) }.settingsButton()
-                                }
-                            }
-                            #else
-                            HStack(spacing: 10) {
-                                if let drive = provider.filesDrive {
-                                    RouteLink { CloudFolderView(drive: drive, folder: drive.root, name: drive.name) } label: {
-                                        Text(L10n.text("Browse Files"))
-                                    }.settingsButton()
-                                }
-                                // T549: Quark's saved copies (the "XiMPlayer转存" folder) can be emptied right here, old ones from before the 24 hour cleanup included.
-                                if provider == .uc || provider == .quark {
-                                    let tv: DriveTVService = provider == .uc ? .uc : .quark
-                                    Button(L10n.text(DriveTV.isSignedIn(tv)
-                                        ? (tv == .uc ? "Get UC TV Token Again" : "Get Quark TV Token Again")
-                                        : (tv == .uc ? "Get UC TV Token" : "Get Quark TV Token"))) { tvService = tv }
-                                        .settingsButton(prominent: !DriveTV.isSignedIn(tv))
-                                }
-                                if provider == .quark {
-                                    Button(L10n.text("Clear Transfers")) { confirmsClear = true }.settingsButton().disabled(clearing)
-                                }
-                                Button(L10n.text("Sign Out")) { signOut(provider) }.settingsButton()
-                            }
-                            #endif
-                        } else {
-                            // On Apple TV Quark and UC sign in by scanning the code with the phone app.
-                            #if os(tvOS)
-                            Button(L10n.text(provider == .quark || provider == .uc ? "TV sign-in (scan the code)" : "Sign In")) { login = provider }.settingsButton(prominent: true)
-                            #else
-                            Button(L10n.text("Sign In")) { login = provider }.settingsButton(prominent: true)
-                            #endif
-                        }
-                    }
+                    CloudProviderRow(provider: provider, signedIn: provider.isSignedIn(accounts),
+                                     signIn: { login = provider },
+                                     signOut: { signOut(provider) },
+                                     tvSignIn: { tvService = provider == .uc ? .uc : .quark })
                 }
             }
             DriveThreadsGroup()
             TransferCleanupGroup()
             if let error { Label(error, systemImage: "exclamationmark.triangle.fill").font(.callout).foregroundStyle(Brand.rose) }
         }
-        .confirmationDialog(L10n.text("Clear “%@” Folder", QuarkShare.transferFolderName), isPresented: $confirmsClear, titleVisibility: .visible) {
-            Button(L10n.text("Delete All Files"), role: .destructive) { clearTransfers() }
-            Button(L10n.text("Cancel"), role: .cancel) {}
-        } message: {
-            Text(L10n.text("Every file in the “%@” folder of your Quark drive will be deleted. Other folders are not touched.", QuarkShare.transferFolderName))
-        }
-        .alert(L10n.text("Quark Transfer Folder"), isPresented: Binding(get: { clearResult != nil }, set: { if !$0 { clearResult = nil } })) {
-            Button(L10n.text("OK")) { clearResult = nil }
-        } message: { Text(clearResult ?? "") }
         .task { reload() }
         #if os(iOS)
         .sheet(item: $tvService) { service in UcTvTokenView(service: service) { reload() } }
@@ -477,13 +385,6 @@ struct CloudDriveView: View {
         }
         #endif
     }
-    /// UC takes two sign-ins: the account, then its TV token for original-quality playback.
-    private func ucSubtitle(_ signedIn: Bool) -> String {
-        if !signedIn { return L10n.text("Not signed in · Step 1: sign in to the account") }
-        return UcTvToken.isSaved
-            ? L10n.text("Account signed in · TV token saved · Original-quality playback")
-            : L10n.text("Account signed in (step 1) · TV token missing (step 2)")
-    }
     private var footer: String {
         #if os(iOS)
         store.extrasUnlocked ? L10n.text("Sign in on the drive's own page, or scan a code with the drive's app on another phone. Yingxia keeps the sign-in on this device and supplies it to the plugins you run.")
@@ -492,19 +393,6 @@ struct CloudDriveView: View {
         store.extrasUnlocked ? L10n.text("Sign in by scanning a code with the drive's phone app. Yingxia keeps the sign-in on this device and supplies it to the plugins you run.")
             : L10n.text("Sign in by scanning a code with the drive's phone app. Yingxia keeps the sign-in on this device.")
         #endif
-    }
-    private func clearTransfers() {
-        clearing = true
-        Task {
-            defer { clearing = false }
-            do {
-                let count = try await QuarkShare.clearTransfers()
-                clearResult = count == 0 ? L10n.text("Nothing to clear: no saved videos in the “%@” folder.", QuarkShare.transferFolderName)
-                                         : L10n.text("Cleared %lld items from the “%@” folder of your Quark drive.", count, QuarkShare.transferFolderName)
-            } catch {
-                clearResult = error.localizedDescription
-            }
-        }
     }
     private func reload() {
         do { accounts = try CloudDriveAccounts.load(); error = nil } catch { self.error = error.localizedDescription }
@@ -518,6 +406,215 @@ struct CloudDriveView: View {
     }
 }
 #endif
+
+/// One drive on the accounts page, the same on iPhone, iPad, Apple TV and Mac: the drive's name,
+/// Browse right after it, then Clear Transfers, TV Sign-In (Quark and UC) and Log Out, with short
+/// labels so they stay on one line. A phone too narrow for the whole line folds the actions onto
+/// a second line instead of cutting any label short; on Apple TV the line always fits and every
+/// button takes focus in order. Clear Transfers empties only the drive's `XiMPlayer转存` folder
+/// (`CloudFiles.clearTransfers`); Tianyi Cloud and Guangya have no delete API here yet, so their
+/// button is dimmed and says so instead of deleting anything.
+private struct CloudProviderRow: View {
+    let provider: CloudProvider
+    let signedIn: Bool
+    let signIn: () -> Void
+    let signOut: () -> Void
+    let tvSignIn: () -> Void
+    @State private var confirmsClear = false
+    @State private var clearing = false
+    @State private var clearProgress: (done: Int, total: Int)?
+    @State private var clearResult: String?
+
+    var body: some View {
+        Group {
+            #if os(tvOS)
+            HStack(spacing: 14) {
+                nameBlock
+                if signedIn {
+                    browseButton
+                    Spacer(minLength: 12)
+                    clearButton
+                    tvButton
+                    logOutButton
+                } else {
+                    Spacer(minLength: 12)
+                    signInButton
+                }
+            }
+            .padding(.horizontal, 28).padding(.vertical, 12)
+            .frame(maxWidth: .infinity, minHeight: 76, alignment: .leading)
+            #else
+            if signedIn {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) {
+                        nameBlock
+                        browseButton
+                        Spacer(minLength: 4)
+                        clearButton
+                        tvButton
+                        logOutButton
+                    }
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(spacing: 8) {
+                            nameBlock
+                            browseButton
+                            Spacer(minLength: 4)
+                        }
+                        HStack(spacing: 8) {
+                            clearButton
+                            tvButton
+                            logOutButton
+                            Spacer(minLength: 4)
+                        }
+                    }
+                }
+            } else {
+                HStack(spacing: 8) {
+                    nameBlock
+                    Spacer(minLength: 4)
+                    signInButton
+                }
+            }
+            #endif
+        }
+        .confirmationDialog(L10n.text("Clear “%@” Folder", QuarkShare.transferFolderName),
+                            isPresented: $confirmsClear, titleVisibility: .visible) {
+            Button(L10n.text("Delete All Files"), role: .destructive) { clearTransfers() }
+            Button(L10n.text("Cancel"), role: .cancel) {}
+        } message: {
+            Text(L10n.text("Every file in the “%@” folder of your %@ drive will be deleted. The folder itself and everything outside it stay.",
+                           QuarkShare.transferFolderName, provider.name))
+        }
+        .alert(L10n.text("Clear Transfers"),
+               isPresented: Binding(get: { clearResult != nil }, set: { if !$0 { clearResult = nil } })) {
+            Button(L10n.text("OK")) { clearResult = nil }
+        } message: { Text(clearResult ?? "") }
+    }
+
+    /// Icon (not on Apple TV, as its Settings rows go without), name and the short sign-in state.
+    private var nameBlock: some View {
+        HStack(spacing: 10) {
+            #if !os(tvOS)
+            SettingsIcon(symbol: provider.symbol, tint: provider.tint)
+            #endif
+            VStack(alignment: .leading, spacing: 2) {
+                #if os(tvOS)
+                Text(provider.name).font(.system(size: 29, weight: .medium)).lineLimit(1).fixedSize(horizontal: true, vertical: false)
+                Text(subtitle).font(.system(size: 23)).foregroundStyle(.secondary).lineLimit(1)
+                #else
+                Text(provider.name).lineLimit(1).fixedSize(horizontal: true, vertical: false)
+                Text(subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                #endif
+            }
+        }
+        .layoutPriority(1)
+    }
+
+    /// Short enough to leave the buttons their line: Quark and UC also say whether the TV
+    /// sign-in original-quality playback needs is saved.
+    private var subtitle: String {
+        guard signedIn else {
+            return provider == .uc ? L10n.text("Not signed in · Step 1: sign in to the account")
+                                   : L10n.text("Not Signed In")
+        }
+        guard provider == .quark || provider == .uc else { return L10n.text("Signed In") }
+        let tvSaved = DriveTV.isSignedIn(provider == .uc ? .uc : .quark)
+        return L10n.text("Signed In") + " · " + L10n.text(tvSaved ? "TV signed in" : "TV sign-in missing")
+    }
+
+    @ViewBuilder private var browseButton: some View {
+        if let drive = provider.filesDrive {
+            RouteLink { CloudFolderView(drive: drive, folder: drive.root, name: drive.name) } label: {
+                label(L10n.text("Browse"))
+            }
+            .compactSettingsButton()
+            .accessibilityLabel(L10n.text("Browse Files"))
+        }
+    }
+
+    private var canClear: Bool { provider.filesDrive?.canDelete == true }
+
+    private var clearButton: some View {
+        Button {
+            if canClear { confirmsClear = true }
+            else { clearResult = L10n.text("Deleting from %@ isn't supported here yet.", provider.name) }
+        } label: {
+            label(clearing ? clearProgress.map { L10n.text("Clearing %lld/%lld…", Int64($0.done), Int64($0.total)) }
+                                 ?? L10n.text("Clearing…")
+                           : L10n.text("Clear Transfers"))
+        }
+        .compactSettingsButton()
+        .opacity(canClear ? 1 : 0.45)
+        .disabled(clearing)
+    }
+
+    @ViewBuilder private var tvButton: some View {
+        if provider == .uc || provider == .quark {
+            let tv: DriveTVService = provider == .uc ? .uc : .quark
+            Button { tvSignIn() } label: { label(L10n.text("TV Sign-In")) }
+                .compactSettingsButton(prominent: !DriveTV.isSignedIn(tv))
+                .accessibilityLabel(L10n.text(DriveTV.isSignedIn(tv)
+                    ? (tv == .uc ? "Get UC TV Token Again" : "Get Quark TV Token Again")
+                    : (tv == .uc ? "Get UC TV Token" : "Get Quark TV Token")))
+        }
+    }
+
+    private var logOutButton: some View {
+        Button { signOut() } label: { label(L10n.text("Log Out")) }
+            .compactSettingsButton()
+            .disabled(clearing)
+            .accessibilityLabel(L10n.text("Sign Out"))
+    }
+
+    private var signInButton: some View {
+        Button {
+            signIn()
+        } label: {
+            #if os(tvOS)
+            label(L10n.text(provider == .quark || provider == .uc ? "TV sign-in (scan the code)" : "Sign In"))
+            #else
+            label(L10n.text("Sign In"))
+            #endif
+        }
+        .compactSettingsButton(prominent: true)
+    }
+
+    private func label(_ text: String) -> some View {
+        Text(text).lineLimit(1).fixedSize(horizontal: true, vertical: false)
+    }
+
+    private func clearTransfers() {
+        guard let drive = provider.filesDrive, canClear, !clearing else { return }
+        clearing = true
+        clearProgress = nil
+        Task { @MainActor in
+            defer { clearing = false; clearProgress = nil }
+            do {
+                let count = try await CloudFiles.clearTransfers(drive) { done, total in
+                    clearProgress = (done, total)
+                }
+                clearResult = count == 0
+                    ? L10n.text("Nothing to clear: no saved videos in the “%@” folder.", QuarkShare.transferFolderName)
+                    : L10n.text("Cleared %lld items from the “%@” folder of your %@ drive.",
+                                Int64(count), QuarkShare.transferFolderName, provider.name)
+            } catch {
+                clearResult = error.localizedDescription
+            }
+        }
+    }
+}
+
+private extension View {
+    /// The accounts row's buttons: the TV's control style there, small bordered capsules
+    /// elsewhere, so name, Browse, Clear Transfers, TV Sign-In and Log Out share one line.
+    @ViewBuilder func compactSettingsButton(prominent: Bool = false) -> some View {
+        #if os(tvOS)
+        settingsButton(prominent: prominent)
+        #else
+        settingsButton(prominent: prominent).controlSize(.small).font(.subheadline)
+        #endif
+    }
+}
 
 enum CloudProvider: String, Identifiable, CaseIterable {
     case quark, uc, pan115, tianyi, pan123, guangya, baidu, aliyun, xunlei

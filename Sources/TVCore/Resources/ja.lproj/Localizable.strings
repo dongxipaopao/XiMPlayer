@@ -2754,3 +2754,19 @@
 "Added %lld of %lld file(s)." = "%lld / %lld件のファイルを追加しました。";
 
 "Failed: %@" = "失敗：%@";
+
+"TV Sign-In" = "TVログイン";
+
+"Log Out" = "ログアウト";
+
+"TV signed in" = "TVログイン済み";
+
+"TV sign-in missing" = "TV未ログイン";
+
+"Clearing %lld/%lld…" = "削除中 %lld/%lld…";
+
+"Every file in the “%@” folder of your %@ drive will be deleted. The folder itself and everything outside it stay." = "%2$@ドライブの「%1$@」フォルダ内のすべてのファイルが削除されます。フォルダ自体と外のファイルは残ります。";
+
+"Cleared %lld items from the “%@” folder of your %@ drive." = "%3$@ドライブの「%2$@」フォルダから%1$lld件を削除しました。";
+
+"Cleared %lld of %lld items. The rest stayed: %@" = "%lld/%lld件を削除しました。残りは削除できませんでした：%@";

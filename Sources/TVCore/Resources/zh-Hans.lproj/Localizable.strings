@@ -2724,3 +2724,19 @@
 "Added %lld of %lld file(s)." = "已添加 %lld / %lld 个文件。";
 
 "Failed: %@" = "失败：%@";
+
+"TV Sign-In" = "TV登录";
+
+"Log Out" = "退出";
+
+"TV signed in" = "TV已登录";
+
+"TV sign-in missing" = "未TV登录";
+
+"Clearing %lld/%lld…" = "清理中 %lld/%lld…";
+
+"Every file in the “%@” folder of your %@ drive will be deleted. The folder itself and everything outside it stay." = "将删除%2$@网盘“%1$@”文件夹内的所有文件，文件夹本身和其他文件不动。";
+
+"Cleared %lld items from the “%@” folder of your %@ drive." = "已清理%3$@网盘“%2$@”文件夹里的 %1$lld 项。";
+
+"Cleared %lld of %lld items. The rest stayed: %@" = "已清理 %lld/%lld 项，其余未删：%@";
