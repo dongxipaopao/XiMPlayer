@@ -19,6 +19,17 @@
             "en": "R13 tried the TV original link first and it throttled to 63 KB/s. UC shares again play account direct link, then guest preview, as in R11; the TV original only stands in when those refuse.",
             "zh-Hans": "R13 先走 TV 原画链被限速到 63KB/s 播不出。UC 分享恢复 R11 顺序：账号直链、游客预览优先，TV 原画只在前面被拒（会员墙）时兜底。"
           }
+        },
+        {
+          "symbol": "safari",
+          "title": {
+            "en": "Discover source fixes",
+            "zh-Hans": "发现页选源修复"
+          },
+          "detail": {
+            "en": "Discover picks a source by subscription and key (same-key sources no longer open the wrong one, e.g. aiwex), an empty home falls back to the category list, and the two source dropdowns merge into one.",
+            "zh-Hans": "发现页按订阅+源标识选源（同名源不再串到别的订阅，如 aiwex 源），首页为空时自动走分类列表，两个选源下拉合并为一个。"
+          }
         }
       ]
     },

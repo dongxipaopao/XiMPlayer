@@ -2145,8 +2145,23 @@ extension Store {
 /// What the Discover tab shows: the TMDB library page, an on-demand source's page, or a live playlist's channels.
 enum DiscoverContent: Equatable {
     case library
+    /// "<subscription origin>|<site key>", or a bare key from older saves. Keys alone
+    /// collide across subscriptions (every TVBox config has a Douban), and picking by
+    /// key alone opened another subscription's same-key source on Discover — empty,
+    /// while global search (per-site provenance) worked.
     case site(String)
     case live(String)
+    static func site(_ site: Site, fallbackOrigin: URL?) -> DiscoverContent {
+        .site(site.origin(or: fallbackOrigin ?? URL(string: "about:blank")!).absoluteString + "|" + site.key)
+    }
+    func matches(_ site: Site, fallbackOrigin: URL?) -> Bool {
+        guard case .site(let value) = self else { return false }
+        if let bar = value.lastIndex(of: "|") {
+            return String(value[value.index(after: bar)...]) == site.key
+                && String(value[..<bar]) == site.origin(or: fallbackOrigin ?? URL(string: "about:blank")!).absoluteString
+        }
+        return value == site.key
+    }
     init(saved: String) {
         if saved.hasPrefix("site:") { self = .site(String(saved.dropFirst(5))) }
         else if saved.hasPrefix("live:") { self = .live(String(saved.dropFirst(5))) }
@@ -2191,14 +2206,14 @@ struct DiscoverView: View {
         let value = DiscoverContent(saved: saved)
         switch value {
         case .library: return value
-        case .site(let key): return sites.contains { $0.key == key } ? value : .library
+        case .site: return sites.contains { value.matches($0, fallbackOrigin: store.subscription?.origin) } ? value : .library
         case .live(let url): return lives.contains { $0.url.absoluteString == url } ? value : .library
         }
     }
     private var title: String {
         switch content {
         case .library: return "TMDB"
-        case .site(let key): return sites.first { $0.key == key }?.name ?? "TMDB"
+        case .site: return sites.first { content.matches($0, fallbackOrigin: store.subscription?.origin) }?.name ?? "TMDB"
         case .live(let url): return lives.first { $0.url.absoluteString == url }.map { store.liveName($0) } ?? "TMDB"
         }
     }
@@ -2208,7 +2223,7 @@ struct DiscoverView: View {
         case .library:
             DiscoverLibraryView(sourceTitle: title, onSwitchSource: { choosing = true }, menuBackedOut: $menuBackedOut)
         case .site(let key):
-            if let config = store.subscription, let site = sites.first(where: { $0.key == key }) {
+            if let config = store.subscription, let site = sites.first(where: { content.matches($0, fallbackOrigin: config.origin) }) {
                 SiteView(site: site, origin: config.origin, jarURL: config.spiderURL).id(key)
                     .environment(\.inDiscover, true)
             }
@@ -2393,7 +2408,7 @@ private struct ContentSourceMenu: View {
 
     private func selectedChip(_ groups: [SourceGroup]) -> String {
         if let chip, chip == Self.liveChip || groups.contains(where: { $0.id == chip }) { return chip }
-        if case .site(let key) = current, let holder = groups.first(where: { $0.sites.contains { $0.key == key } }) { return holder.id }
+        if case .site = current, let holder = groups.first(where: { $0.sites.contains { current.matches($0, fallbackOrigin: store.subscription?.origin) } }) { return holder.id }
         #if os(iOS)
         if case .live = current { return Self.liveChip }
         #endif
@@ -2491,7 +2506,7 @@ private struct ContentSourceMenu: View {
     }
     private func items(of group: SourceGroup) -> [TVItem] {
         var seen = Set<URL>()
-        let siteItems = group.sites.filter { matches($0.name) }.map { TVItem(id: "s:" + $0.key, name: $0.name, symbol: "play.rectangle", pick: .site($0.key)) }
+        let siteItems = group.sites.filter { matches($0.name) }.map { TVItem(id: "s:" + DiscoverContent.site($0, fallbackOrigin: store.subscription?.origin).saved, name: $0.name, symbol: "play.rectangle", pick: DiscoverContent.site($0, fallbackOrigin: store.subscription?.origin)) }
         let liveItems = lives(of: group).filter { matches(store.liveName($0)) && !hiddenSet.contains($0.url.absoluteString) && seen.insert($0.url).inserted }
             .map { TVItem(id: "l:" + $0.url.absoluteString, name: store.liveName($0), symbol: "dot.radiowaves.left.and.right", pick: .live($0.url.absoluteString), entry: store.ownLiveEntry($0)) }
         return siteItems + liveItems
@@ -2681,12 +2696,12 @@ private struct ContentSourceMenu: View {
                         #if os(iOS)
                         LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
                             ForEach(sites) { site in
-                                card(site.name, symbol: "play.rectangle", selected: current == .site(site.key), pick: .site(site.key))
+                                card(site.name, symbol: "play.rectangle", selected: current.matches(site, fallbackOrigin: store.subscription?.origin), pick: DiscoverContent.site(site, fallbackOrigin: store.subscription?.origin))
                             }
                         }
                         #else
                         ForEach(sites) { site in
-                            row(site.name, symbol: "play.rectangle", selected: current == .site(site.key), pick: .site(site.key))
+                            row(site.name, symbol: "play.rectangle", selected: current.matches(site, fallbackOrigin: store.subscription?.origin), pick: DiscoverContent.site(site, fallbackOrigin: store.subscription?.origin))
                         }
                         #endif
                     }

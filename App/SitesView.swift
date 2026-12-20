@@ -2035,7 +2035,7 @@ struct SiteBrowseView: View {
             // Handed the store: UIKit can size a bar item before SwiftUI gives it the page's environment, and these
             // buttons read Store first thing (a TestFlight crash on iPhone).
             #if !os(tvOS)
-            if switcher != nil, folder == nil, !isBilibiliSpace, !showsBilibiliTVSpace {
+            if switcher != nil, !inDiscover, folder == nil, !isBilibiliSpace, !showsBilibiliTVSpace { // Discover has its own source menu: one dropdown, not two
                 ToolbarItem(placement: .principal) {
                     Button { switching = true } label: {
                         HStack(spacing: 4) {

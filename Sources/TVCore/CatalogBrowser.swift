@@ -125,6 +125,11 @@ import Observation
             guard generation == current, !Task.isCancelled else { return }
             if request == .home {
                 if !refreshing || !result.categories.isEmpty { categories = result.categories }
+                if result.videos.isEmpty, categories.isEmpty {
+                    // Guard spiders (aiwex) can answer home with nothing while category/search work.
+                    self.request = .list(category: "", query: "", page: 1, filters: [:])
+                    if let listed = try? await perform(self.request), !listed.videos.isEmpty { result = listed }
+                }
                 if result.videos.isEmpty, let first = categories.first {
                     category = first.id
                     filters = CategoryFilter.initialChoices(first.filters)
