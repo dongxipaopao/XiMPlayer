@@ -9,7 +9,7 @@ import TVCore
 /// local network (address with a random token); a phone or computer browser on the same network picks the script
 /// file and sends it. The script is held, never run, until the person presses Add on the TV.
 @MainActor @Observable final class MusicExtensionReceiver {
-    static let sizeLimit = 5_000_000
+    static let sizeLimit = 12_000_000
     private(set) var address: String?
     private(set) var pendingName: String?
     private(set) var note: String?
@@ -87,6 +87,10 @@ import TVCore
         private var listener: NWListener?
         private let lock = NSLock()
         private var open = 0
+        private var finished = Set<ObjectIdentifier>()
+        private func release(_ connection: NWConnection) {
+            lock.lock(); if finished.insert(ObjectIdentifier(connection)).inserted { open -= 1 }; lock.unlock()
+        }
         /// Runs after the download's bytes are processed (#T602: the export listener closes the moment it served).
         var onDownloaded: (@Sendable () -> Void)?
         init(token: String, page: String = Server.page, download: (name: String, data: Data)? = nil,
@@ -116,10 +120,10 @@ import TVCore
         func stop() { listener?.cancel(); listener = nil }
 
         private func accept(_ connection: NWConnection) {
-            lock.lock(); let busy = open >= 4; if !busy { open += 1 }; lock.unlock()
+            lock.lock(); let busy = open >= 8; if !busy { open += 1 }; lock.unlock()
             guard !busy else { connection.cancel(); return }
             connection.start(queue: queue)
-            queue.asyncAfter(deadline: .now() + 20) { connection.cancel() }
+            queue.asyncAfter(deadline: .now() + 120) { connection.cancel() }
             read(connection, Data())
         }
 
@@ -129,7 +133,7 @@ import TVCore
             var out = Data(head.utf8); out.append(body)
             connection.send(content: out, completion: .contentProcessed { [weak self] _ in
                 connection.cancel()
-                self?.lock.lock(); self?.open -= 1; self?.lock.unlock()
+                self?.release(connection)
                 afterSend?()
             })
         }
@@ -169,7 +173,7 @@ import TVCore
                         return
                     }
                 }
-                if complete || error != nil { connection.cancel(); self.lock.lock(); self.open -= 1; self.lock.unlock(); return }
+                if complete || error != nil { connection.cancel(); self.release(connection); return }
                 self.read(connection, buffer)
             }
         }
@@ -262,7 +266,7 @@ struct MusicExtensionReceiveScreen: View {
            let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
            let name = object["fileName"] as? String, let body = object["text"] as? String {
             let clean = (name as NSString).lastPathComponent
-            guard !clean.isEmpty, !clean.hasPrefix("."), body.count <= 4_000_000, pendingFiles.count < 50 else { return false }
+            guard !clean.isEmpty, !clean.hasPrefix("."), body.count <= 10_000_000, pendingFiles.count < 50 else { return false }
             pendingFiles.append((clean, body)); note = nil; return true
         }
         guard pendingLink == nil else { return false }
@@ -294,20 +298,39 @@ struct MusicExtensionReceiveScreen: View {
     document.getElementById('b').onclick=async function(){
       var m=document.getElementById('m'),u=document.getElementById('u').value.trim(),n=document.getElementById('n').value.trim();
       if(!u){m.textContent='请先粘贴地址。';return}
+      m.textContent='正在发送…';
       try{var r=await fetch(location.pathname,{method:'POST',headers:{'Content-Type':'text/plain'},body:u+'\n'+n});
       m.textContent=r.ok?'已发送，请在 Apple TV 上确认。':(r.status==409?'电视正在等待确认，或这不是网址。':'发送失败')}
       catch(e){m.textContent='发送失败：'+e}
     }
+    function readFile(f){return new Promise(function(res,rej){
+      if(f.text){f.text().then(res,rej);return}
+      var rd=new FileReader();rd.onload=function(){res(rd.result)};rd.onerror=function(){rej(rd.error||'读取失败')};rd.readAsText(f);
+    })}
     document.getElementById('fb').onclick=async function(){
-      var m=document.getElementById('m'),files=document.getElementById('f').files;
+      var m=document.getElementById('m'),btn=document.getElementById('fb'),files=document.getElementById('f').files;
       if(!files.length){m.textContent='请先选择文件。';return}
-      var ok=0;
+      btn.disabled=true;var ok=0,failed=[];
+      m.textContent='正在上传 0 / '+files.length+' …';
       for(var i=0;i<files.length;i++){
-        try{var t=await files[i].text();
-        var r=await fetch(location.pathname,{method:'POST',headers:{'Content-Type':'text/plain'},body:JSON.stringify({fileName:files[i].name,text:t})});
-        if(r.ok)ok++;}catch(e){}
-        m.textContent='已上传 '+ok+' / '+files.length+' 个文件，请在 Apple TV 上确认添加。';
+        m.textContent='正在上传 '+(i+1)+' / '+files.length+'：'+files[i].name+' …';
+        var done=false,lastErr='';
+        for(var attempt=0;attempt<2&&!done;attempt++){
+          try{
+            var t=await readFile(files[i]);
+            var ctl=('AbortController' in window)?new AbortController():null;
+            var timer=ctl?setTimeout(function(){ctl.abort()},60000):null;
+            var r=await fetch(location.pathname,{method:'POST',headers:{'Content-Type':'text/plain'},
+              body:JSON.stringify({fileName:files[i].name,text:t}),signal:ctl?ctl.signal:undefined});
+            if(timer)clearTimeout(timer);
+            if(r.ok){done=true;ok++}else{lastErr='电视返回 '+r.status+(r.status==413?'（文件太大）':r.status==409?'（电视拒绝：文件无效或队列已满）':'')}
+          }catch(e){lastErr=''+e}
+        }
+        if(!done)failed.push(files[i].name+'（'+lastErr+'）');
+        m.textContent='已上传 '+ok+' / '+files.length+' 个文件'+(failed.length?'，失败：'+failed.join('、'):'')+'。';
       }
+      btn.disabled=false;
+      m.textContent=ok?('上传完成：成功 '+ok+' / '+files.length+' 个文件，请在 Apple TV 上点“添加”确认。'+(failed.length?' 失败：'+failed.join('、'):'')):('全部上传失败：'+failed.join('、')+'。请确认手机与电视在同一 Wi-Fi，电视添加页保持打开，再重试。');
     }
     </script></body></html>
     """
@@ -316,6 +339,8 @@ struct MusicExtensionReceiveScreen: View {
 struct SubscriptionReceiveScreen: View {
     @Environment(Store.self) private var store
     @State private var receiver = SubscriptionReceiver()
+    @State private var importNote: String?
+    @State private var importingFiles = false
     @Environment(\.dismiss) private var dismiss
     private enum Field { case accept, discard, close }
     @FocusState private var focus: Field?
@@ -354,20 +379,35 @@ struct SubscriptionReceiveScreen: View {
                     Button(L10n.text("Add")) {
                         let files = receiver.pendingFiles
                         receiver.reject()
+                        importingFiles = true
+                        importNote = L10n.text("Adding %lld file(s)…", files.count)
                         Task {
-                            for file in files {
+                            let before = Set(store.subscriptions.map(\.address))
+                            var failed: [String] = []
+                            for (index, file) in files.enumerated() {
+                                importNote = L10n.text("Adding %lld / %lld: %@", index + 1, files.count, file.name)
                                 let temp = FileManager.default.temporaryDirectory.appending(path: file.name)
-                                try? Data(file.text.utf8).write(to: temp, options: .atomic)
+                                do { try Data(file.text.utf8).write(to: temp, options: .atomic) }
+                                catch { failed.append(file.name); continue }
+                                store.importError = nil
                                 await store.importSubscriptionFile(temp)
+                                if store.importError != nil { failed.append(file.name) }
                             }
+                            importingFiles = false
+                            let added = Set(store.subscriptions.map(\.address)).subtracting(before).count
+                            var summary = L10n.text("Added %lld of %lld file(s).", added, files.count)
+                            if !failed.isEmpty { summary += " " + L10n.text("Failed: %@", failed.joined(separator: ", ")) }
+                            if let notice = store.notice { summary += " " + notice }
+                            importNote = summary
                         }
-                        dismiss()
                     }
+                    .disabled(importingFiles)
                     .focused($focus, equals: .accept)
                     Button(L10n.text("Discard")) { receiver.reject() }.focused($focus, equals: .discard)
                 }
             }
             if let note = receiver.note { Text(note).foregroundStyle(.secondary) }
+            if let importNote { Text(importNote).font(.headline).multilineTextAlignment(.center).accessibilityIdentifier("sub.receiver.importNote") }
             Button(L10n.text("Close")) { dismiss() }.focused($focus, equals: .close)
         }
         .padding(50)

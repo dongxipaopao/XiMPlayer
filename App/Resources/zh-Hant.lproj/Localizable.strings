@@ -12,3 +12,7 @@
 "Download Threads" = "下載執行緒數";
 "%lld threads" = "%lld 執行緒";
 "Threads each drive may use to prefetch playback in parallel. More is not always faster: past the cap a drive throttles or flags the account, so the limit is %lld." = "每個網盤播放時多執行緒分片預取的執行緒數。不是越多越快：超過上限網盤會限速或風控，所以上限 %lld。";
+"Adding %lld file(s)…" = "正在加入 %lld 個檔案…";
+"Adding %lld / %lld: %@" = "正在加入 %lld / %lld：%@";
+"Added %lld of %lld file(s)." = "已加入 %lld / %lld 個檔案。";
+"Failed: %@" = "失敗：%@";
