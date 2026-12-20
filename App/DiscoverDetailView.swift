@@ -16,7 +16,7 @@ struct DiscoverDetailView: View {
     @State private var loadingSeason = false
     @State private var seasonFailed = false
     @State private var onScreen = false
-    @State private var overviewShown = false
+    @State private var overviewExpanded = false
     @State private var trailerShown = false
     @State private var still: DiscoverStill?
     @State private var episode: DiscoverEpisode?
@@ -36,7 +36,6 @@ struct DiscoverDetailView: View {
     @State private var sources: DiscoverSources?
     #if os(tvOS)
     @State private var tvScrolled = false
-    @State private var tvOverviewShown = false
     /// The title page opens with Play focused, even while it still says Loading (T476): left to geometry the
     /// top-right magnifier wins, and the hero's prefersDefaultFocus does not reach it from outside the hero's scope.
     @FocusState private var tvInitialFocus: TVInitialFocus?
@@ -74,18 +73,6 @@ struct DiscoverDetailView: View {
         #endif
         .modifier(DiscoverAirCalendarPresentation(isPresented: $airCalendarShown, schedule: airing, show: followItem))
         .modifier(DiscoverToastHost(active: !airCalendarShown))
-        .sheet(isPresented: $overviewShown) {
-            NavigationStack {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 18) {
-                        Text(details?.name ?? item.name).font(.title2.bold())
-                        if let tagline = details?.tagline, !tagline.isEmpty { Text(tagline).font(.headline).foregroundStyle(.secondary) }
-                        Text(details?.overview ?? item.overview).font(.body).lineSpacing(5).selectable()
-                    }.padding(24)
-                }.navigationTitle(L10n.text("Overview"))
-                    .toolbar { ToolbarItem(placement: .confirmationAction) { Button(L10n.text("Done")) { overviewShown = false } } }
-            }.presentationDetents([.medium, .large]).discoverSheetSize(width: 560, height: 480)
-        }
         #if os(tvOS)
         // Full-screen pages, as the TV presents things: the iPhone's sheets froze the TV app when they opened.
         .fullScreenCover(item: $episode) { selection in tvEpisodeScreen(selection.value) }
@@ -119,7 +106,6 @@ struct DiscoverDetailView: View {
         .fullScreenCover(isPresented: $trailerShown) {
             if let trailer = model.trailer { DiscoverTVTrailerScreen(trailer: trailer) }
         }
-        .fullScreenCover(isPresented: $tvOverviewShown) { tvOverviewScreen }
         #elseif os(iOS)
         // The movie player, full screen: SwiftUI's VideoPlayer in a sheet had no full screen, Fill or speed (#300).
         .fullScreenCover(isPresented: $trailerShown) {
@@ -148,7 +134,7 @@ struct DiscoverDetailView: View {
             let coverHeight = width < 600 ? width * 1.5 : min(760, width * 0.7)
             ZStack(alignment: .top) {
                 DiscoverDetailBackground(model: model, width: width, height: coverHeight,
-                                         active: onScreen && scenePhase == .active && !trailerShown && still == nil && !overviewShown)
+                                         active: onScreen && scenePhase == .active && !trailerShown && still == nil)
                 ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 30) {
@@ -221,8 +207,8 @@ struct DiscoverDetailView: View {
                 }
             }
             Text(metadata).font(.system(size: 13)).multilineTextAlignment(.center).opacity(0.88)
+            playButton
             HStack(spacing: 12) {
-                playButton
                 if model.trailer != nil {
                     Button { trailerShown = true } label: {
                         Image(systemName: "play.rectangle").font(.system(size: 21)).frame(width: 54, height: 54)
@@ -230,13 +216,38 @@ struct DiscoverDetailView: View {
                     }.buttonStyle(.plain).accessibilityLabel(L10n.text("Trailer"))
                         .accessibilityIdentifier("discover.detail.playTrailer")
                 }
+                // Favorite, then the global-search magnifier right after it (the detail page's
+                // standing spec): searching the title across every source, from this page.
+                let saved = store.favorites.contains(followItem)
+                Button { store.favorites.toggle(followItem) } label: {
+                    Image(systemName: saved ? "heart.fill" : "heart").font(.system(size: 21)).frame(width: 54, height: 54)
+                        .glassSurface(.regular, in: Circle())
+                }.buttonStyle(.plain)
+                    .accessibilityLabel(L10n.text(saved ? "Remove from Favorites" : "Add to Favorites"))
+                    .accessibilityIdentifier("discover.detail.favorite")
+                Button { globalSearch() } label: {
+                    Image(systemName: "magnifyingglass").font(.system(size: 21)).frame(width: 54, height: 54)
+                        .glassSurface(.regular, in: Circle())
+                }.buttonStyle(.plain).accessibilityLabel(L10n.text("Global Search"))
+                    .accessibilityIdentifier("discover.detail.globalSearch")
                 if item.mediaType == .tv { DiscoverFollowButton(item: followItem) }
+                Spacer(minLength: 0)
             }
-            Button { overviewShown = true } label: {
-                Text(details?.overview ?? item.overview).font(.system(size: 12)).lineLimit(3)
+            // The synopsis expands in place; it never opens a new page.
+            VStack(alignment: .leading, spacing: 6) {
+                Text(details?.overview ?? item.overview).font(.system(size: 12))
+                    .lineLimit(overviewExpanded ? nil : 3)
                     .multilineTextAlignment(.leading).frame(maxWidth: .infinity, alignment: .leading)
-                    .contentShape(Rectangle())
-            }.buttonStyle(.plain).accessibilityIdentifier("discover.detail.overview")
+                    .accessibilityIdentifier("discover.detail.overview")
+                Button {
+                    withAnimation(.easeInOut(duration: 0.25)) { overviewExpanded.toggle() }
+                } label: {
+                    HStack(spacing: 4) {
+                        Text(L10n.text(overviewExpanded ? "Collapse" : "Expand"))
+                        Image(systemName: overviewExpanded ? "arrow.up" : "arrow.down")
+                    }.font(.system(size: 12, weight: .semibold))
+                }.buttonStyle(.plain).accessibilityIdentifier("discover.detail.expand")
+            }
             if let rating = details?.rating ?? item.rating {
                 HStack(spacing: 5) {
                     TMDBBadge()
@@ -340,6 +351,14 @@ struct DiscoverDetailView: View {
         } else {
             sourceButton
         }
+    }
+
+    /// The magnifier beside Favorite: search this title across every source (global search).
+    /// With no subscription there is nothing to search, so it lands in Settings like the
+    /// other source buttons instead of doing nothing.
+    private func globalSearch() {
+        if store.subscription == nil { store.section = .settings }
+        else { store.searchVideos(followItem.name) }
     }
 
     private var sourceButton: some View {
@@ -1372,7 +1391,7 @@ extension DiscoverDetailView {
     }
 
     private var tvPlaysTrailer: Bool {
-        onScreen && scenePhase == .active && !tvScrolled && !trailerShown && !tvOverviewShown && episode == nil && still == nil
+        onScreen && scenePhase == .active && !tvScrolled && !trailerShown && episode == nil && still == nil
     }
 
     private var tvBackdrop: some View {
@@ -1412,6 +1431,8 @@ extension DiscoverDetailView {
                         let saved = store.favorites.contains(followItem)
                         tvIconButton(saved ? "heart.fill" : "heart", saved ? "Remove from Favorites" : "Add to Favorites",
                                      "discover.detail.favorite") { store.favorites.toggle(followItem) }
+                        // Global search, right after Favorite: this title across every source.
+                        tvIconButton("magnifyingglass", "Global Search", "discover.detail.globalSearch") { globalSearch() }
                         if item.mediaType == .tv {
                             let following = store.followedShows.contains(item.id)
                             tvIconButton(following ? "calendar.badge.checkmark" : "calendar.badge.plus", following ? "Unfollow Show" : "Follow Show",
@@ -1423,15 +1444,21 @@ extension DiscoverDetailView {
                     }
                 }.frame(width: 368).focusSection()
                 VStack(alignment: .leading, spacing: 14) {
-                    // The synopsis itself opens the whole text: it replaced the Overview round button.
-                    // The text itself is not focusable (a focused plain button drew a light bubble under light text);
-                    // a small "Expand" button after it takes the focus and opens the whole text (T498).
-                    HStack(alignment: .lastTextBaseline, spacing: 14) {
-                        Text(details?.overview ?? item.overview).font(.system(size: 28)).lineLimit(2).lineSpacing(4).multilineTextAlignment(.leading)
+                    // The synopsis expands in place (never a new page): two lines folded, the
+                    // whole text unfolded, with an Expand/Collapse button after it taking focus.
+                    // The text itself is not focusable (a focused plain button drew a light bubble
+                    // under light text) (T498).
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text(details?.overview ?? item.overview).font(.system(size: 28))
+                            .lineLimit(overviewExpanded ? nil : 2).lineSpacing(4).multilineTextAlignment(.leading)
                             .accessibilityIdentifier("discover.detail.synopsis")
-                        Button { tvOverviewShown = true } label: {
-                            HStack(spacing: 6) { Text(L10n.text("Expand")); Image(systemName: "arrow.down") }
-                                .font(.system(size: 26, weight: .semibold))
+                        Button {
+                            withAnimation(.easeInOut(duration: 0.25)) { overviewExpanded.toggle() }
+                        } label: {
+                            HStack(spacing: 6) {
+                                Text(L10n.text(overviewExpanded ? "Collapse" : "Expand"))
+                                Image(systemName: overviewExpanded ? "arrow.up" : "arrow.down")
+                            }.font(.system(size: 26, weight: .semibold))
                         }.buttonStyle(TVExpandStyle()).accessibilityIdentifier("discover.detail.expand")
                     }
                     Text(metadata).font(.system(size: 26)).opacity(0.65).lineLimit(1)
@@ -1459,32 +1486,6 @@ extension DiscoverDetailView {
             .buttonStyle(DiscoverTVActionStyle(height: 75, font: 30, corner: 24, padding: 6))
             .accessibilityLabel(L10n.text(label))
             .accessibilityIdentifier(identifier)
-    }
-
-    /// The whole overview, over the dimmed backdrop: the hero shows only two lines of it.
-    private var tvOverviewScreen: some View {
-        // The picture and the dimming are the BACKGROUND: a stack held them as siblings, and the picture, filling past the
-        // screen, made the stack larger than it so the text sat off screen (the page looked blank).
-        VStack(alignment: .leading, spacing: 24) {
-            Text(details?.name ?? item.name).font(.system(size: 56, weight: .bold)).lineLimit(2)
-            if let tagline = details?.tagline, !tagline.isEmpty { Text(tagline).font(.system(size: 30, weight: .medium)).opacity(0.7) }
-            Text(details?.overview ?? item.overview).font(.system(size: 30)).lineSpacing(6).lineLimit(14).accessibilityIdentifier("discover.detail.overviewScreen")
-            Text(metadata).font(.system(size: 26)).opacity(0.6)
-        }
-        .frame(maxWidth: 1300, alignment: .leading)
-        .padding(Self.tvGutter)
-        // Something must hold focus for Menu to close the page.
-        .focusable()
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
-        .background {
-            ZStack {
-                Color.black
-                if let url = details?.backdrop ?? item.backdrop { TMDBArtwork(url: url, maxPixels: 2400).opacity(0.35) }
-                LinearGradient(colors: [.black.opacity(0.85), .black.opacity(0.3)], startPoint: .leading, endPoint: .trailing)
-            }
-            .clipped()
-        }
-        .ignoresSafeArea().foregroundStyle(.white).preferredColorScheme(.dark)
     }
 
     /// The hero's Play, as on the iPhone: the first episode on its best source once that address is resolved; a

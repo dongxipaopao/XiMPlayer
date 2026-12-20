@@ -19,6 +19,17 @@
             "en": "tg.gendago.cc joins the Telegram proxy race in second place: tg.beipao, tg.gendago.cc, tg1.beipao, tg0.beipao race together, then t.me. An old saved list gains it automatically; proxies you added yourself stay.",
             "zh-Hans": "tg.gendago.cc 加入 TG 代理竞速，排第二：tg.beipao、tg.gendago.cc、tg1.beipao、tg0.beipao 四个一起竞速，最后才用 t.me。旧配置自动补齐，自己加的代理保留。"
           }
+        },
+        {
+          "symbol": "magnifyingglass",
+          "title": {
+            "en": "Global search on the detail page",
+            "zh-Hans": "详情页全局搜索"
+          },
+          "detail": {
+            "en": "The TMDB detail page gains a magnifier beside Favorite that searches the title across every source, and the synopsis now expands and collapses in place instead of opening a new page.",
+            "zh-Hans": "TMDB 详情页喜欢旁加放大镜，点它按片名跨全部源全局搜索；简介展开改就地展开/收起，不再弹新页。"
+          }
         }
       ]
     },
