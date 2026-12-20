@@ -1719,7 +1719,7 @@ private struct PlayerLayerView: UIViewRepresentable {
     /// The layer's first frame is ready to display: fed to the session so the
     /// waiting cover comes down even when the track's frame rate reads 0
     /// (Picture in Picture drawing while the main layer sits covered).
-    var onLayerReady: ((Bool) -> Void)? = nil
+    var onLayerReady: (@MainActor @Sendable (Bool) -> Void)? = nil
 
     final class Coordinator {
         var observation: NSKeyValueObservation?

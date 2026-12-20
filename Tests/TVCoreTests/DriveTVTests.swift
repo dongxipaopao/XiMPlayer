@@ -48,6 +48,7 @@ import Testing
     #expect(round.quarkTv == accounts.quarkTv)
     // Backup merge carries the Quark TV sign-in too.
     var restored = CloudDriveAccounts()
-    #expect(restored.merge(from: accounts))
+    let merged = restored.merge(from: accounts)
+    #expect(merged)
     #expect(restored.quarkTv == accounts.quarkTv)
 }
