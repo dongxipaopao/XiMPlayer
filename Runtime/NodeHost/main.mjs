@@ -176,7 +176,11 @@ function useProxy(value) {
 // the Xunlei sign-in (its device and tokens) as their whole Xunlei config. The catpaw.douer.me bundle (豆儿) takes the
 // cookie at PUT /website/<drive>/cookie as {cookie} (#651). 115's address is its own in each (#1075). Each sign-in
 // passes on once per change in the app, so the bundle's own refreshes of it stay. Keep in step with host.mjs.
-const sharedDrives = { quark: 'quarkCookie', uc: 'ucCookie', baidu: 'baiduCookie', pan115: 'pan115Cookie' };
+// Quark's cookie is deliberately not shared: with it in the bundle, the 9280 玩偶 lines
+// 夸克原画/无限/免登/极速 all fail, while the same bundle with no Quark sign-in (as in jstv,
+// UC only) plays them all by the guest routes. A bundle that truly needs a Quark sign-in
+// asks for its own through the config center. UC stays shared: UC原画/无限 need it.
+const sharedDrives = { uc: 'ucCookie', baidu: 'baiduCookie', pan115: 'pan115Cookie' };
 // Drives shared since a bundle's layout was first told apart; a bundle that takes the others may lack these.
 const laterDrives = new Set(['pan115']);
 const cookieRoutes = [
@@ -201,6 +205,21 @@ async function shareAccounts(instance, accountsFile, profile) {
     let given = {};
     try { given = JSON.parse(fs.readFileSync(givenFile, 'utf8')); } catch { }
     const digest = text => crypto.createHash('sha256').update(text).digest('hex');
+    // An earlier version shared the Quark cookie into this bundle; take it back out so the
+    // guest Quark lines recover without the viewer clearing the bundle by hand.
+    if (given.quark) {
+        for (const layout of cookieRoutes) {
+            try {
+                const { status, text } = await request(`http://127.0.0.1:${instance.port}${layout.route('quark')}`,
+                    { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(layout.body('')) });
+                let answer; try { answer = JSON.parse(text); } catch { }
+                if (status >= 200 && status < 300 && answer?.code === 0) break;
+            } catch { }
+        }
+        delete given.quark;
+        fs.writeFileSync(givenFile, JSON.stringify(given));
+        log('CATPAW_ACCOUNT', 'quark cleared');
+    }
     let changed = false;
     // The bundle's layout is the first that takes a cookie; until then each is tried in turn.
     for (const layout of instance.cookieLayout ? [instance.cookieLayout] : cookieRoutes) {

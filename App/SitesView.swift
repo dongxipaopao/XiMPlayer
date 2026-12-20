@@ -3806,24 +3806,41 @@ struct VideoDetailView: View {
             }
         }
     }
+    /// The playback lines as a dropdown list (夸克原画A / 夸克极速A / UC原画（无限）A …): the button
+    /// names the current line, opening it lists every line to pick from, and picking one refreshes
+    /// the episodes to that line. tvOS focus reaches it in the episode header.
     @ViewBuilder private var flagPicker: some View {
         if flags.count > 1 {
-            #if os(tvOS)
-            ChipRow {
-                HStack(spacing: 8) {
-                    ForEach(flags, id: \.self) { flag in
-                        Chip(title: flag.isEmpty ? L10n.text("Play") : flag, selected: flag == activeFlag, maxWidth: 220,
-                             badge: shareBadge(flag), dimmed: shareHealth[flag] == .dead) { selectedFlag = flag }
-                            .accessibilityIdentifier("discover.sources.flag.\(flag.isEmpty ? "play" : flag)")
+            Menu {
+                ForEach(flags, id: \.self) { flag in
+                    Button {
+                        selectedFlag = flag
+                        #if !os(tvOS)
+                        episodePage = nil
+                        #endif
+                    } label: {
+                        if flag == activeFlag {
+                            Label(flag.isEmpty ? L10n.text("Play") : flag, systemImage: "checkmark")
+                        } else {
+                            Text(flag.isEmpty ? L10n.text("Play") : flag)
+                        }
                     }
+                    .accessibilityIdentifier("discover.sources.flag.\(flag.isEmpty ? "play" : flag)")
                 }
-            }.tvFocusSection()
-            #else
-            SourceStrip(items: flags.map {
-                .init(id: $0, name: $0.isEmpty ? L10n.text("Play") : $0,
-                      badge: shareBadge($0), dimmed: shareHealth[$0] == .dead)
-            }, selection: activeFlag) { selectedFlag = $0 }
+            } label: {
+                #if os(tvOS)
+                HStack(spacing: 8) {
+                    Text(activeFlag.isEmpty ? L10n.text("Play") : activeFlag).lineLimit(1)
+                    Image(systemName: "chevron.down").accessibilityHidden(true)
+                }
+                #else
+                EpisodeDropdownLabel(title: activeFlag.isEmpty ? L10n.text("Play") : activeFlag).fixedSize()
+                #endif
+            }
+            #if os(tvOS)
+            .glassPill()
             #endif
+            .accessibilityIdentifier("discover.sources.linePicker")
         }
     }
     #if os(tvOS)
@@ -4406,6 +4423,7 @@ extension VideoDetailView {
             if items.count > 1 { episodeOrderButton.glassOrFill(.regular.interactive(), Color.clear, in: Circle()) }
             Spacer(minLength: 8)
             if let embed {
+                flagPicker
                 changeSourceButton(embed)
             } else {
                 singleLineName
@@ -4467,7 +4485,7 @@ extension VideoDetailView {
                             singleLineName
                         }
                     }
-                    watchLines
+                    if embed == nil { watchLines }
                     titlePicker
                     if items.count > 1 || embed != nil || flags.count > 1 { episodeRow(items, tile: tile, stills: stills) }
                 }
@@ -4885,6 +4903,7 @@ extension VideoDetailView {
                     Text(L10n.text("Episodes")).font(.title3.weight(.semibold))
                 }
                 Spacer()
+                flagPicker
                 Button(action: embed.changeSource) {
                     // Explicit 换源 at the right of the episode header: opens the playback
                     // source list; picking one reloads this row with that source's episodes.
@@ -4905,7 +4924,6 @@ extension VideoDetailView {
                 }
             }
             .focusSection()
-            flagPicker
             titlePicker
             if !items.isEmpty {
                 // Just the episode list: no synopsis/overview text in the cards, every card

@@ -17,7 +17,7 @@ public enum LiveRepair {
     private static let lock = NSLock()
 
     /// The address AVPlayer opens for one of these playlists; the server's playlists are asked for with `headers`.
-    static func address(_ url: URL, headers: [String: String]? = nil, skipsAds: Bool = false) -> URL {
+    public static func address(_ url: URL, headers: [String: String]? = nil, skipsAds: Bool = false) -> URL {
         if let headers, let host = url.host()?.lowercased() { lock.withLock { hostHeaders[host] = headers } }
         var components = URLComponents(url: url, resolvingAgainstBaseURL: false)
         components?.scheme = skipsAds ? adScheme : scheme
@@ -32,7 +32,9 @@ public enum LiveRepair {
     /// The playlist on the server behind an address from `address`.
     static func upstream(_ url: URL) -> URL? {
         guard url.scheme == scheme || url.scheme == adScheme, var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return nil }
-        components.scheme = "https"
+        // A bundle's own proxy playlist (夸克极速/UC极速) lives on loopback http; forcing https
+        // there refused every transcoded line. Remote playlists stay https.
+        components.scheme = ["127.0.0.1", "localhost"].contains(components.host ?? "") ? "http" : "https"
         return components.url
     }
 
@@ -146,7 +148,13 @@ private final class RepairedPlaylistLoader: NSObject, AVAssetResourceLoaderDeleg
             self?.queue.async { [weak self] in
                 guard let self, let request = self.pending.removeValue(forKey: id)?.request, !request.isCancelled else { return }
                 switch result {
-                case .success(let data): request.dataRequest?.respond(with: data); request.finishLoading()
+                case .success(let data):
+                    // A proxy playlist address often has no .m3u8 name: say what it is, or
+                    // AVPlayer refuses the transcoded line outright.
+                    request.contentInformationRequest?.contentType = "application/vnd.apple.mpegurl"
+                    request.contentInformationRequest?.contentLength = Int64(data.count)
+                    request.contentInformationRequest?.isByteRangeAccessSupported = false
+                    request.dataRequest?.respond(with: data); request.finishLoading()
                 case .failure(let error): request.finishLoading(with: error)
                 }
             }

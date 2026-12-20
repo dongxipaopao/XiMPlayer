@@ -2129,7 +2129,7 @@ extension PlaybackSession {
             // segments want the channel's headers, as a drive's own HLS copy does; the original line
             // above is untouched.
             try Task.checkCancellation()
-            address = CloudStreams.markCopy(CloudStreams.registerPlaylist(address, headers: channel.headers))
+            address = CloudStreams.markCopy(LiveRepair.address(address, headers: channel.headers))
             prepared.url = address
             Diagnostics.shared.record(.info, "player", "catpaw playlist line host=\(address.host() ?? "-")")
         } else if EmbeddedJarHost.isPluginProxy(address) {
@@ -2212,7 +2212,7 @@ extension PlaybackSession {
         if address.pathExtension.lowercased() == "m3u8", !channel.headers.isEmpty,
            let host = address.host()?.lowercased(),
            host.contains("quark") || host.contains("uc.cn") || host.hasSuffix("yun.cn") {
-            address = CloudStreams.markCopy(CloudStreams.registerPlaylist(address, headers: channel.headers))
+            address = CloudStreams.markCopy(LiveRepair.address(address, headers: channel.headers))
             prepared.url = address
         }
         #if os(macOS)
