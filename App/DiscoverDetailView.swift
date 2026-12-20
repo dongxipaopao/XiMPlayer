@@ -1065,6 +1065,8 @@ private struct DiscoverSourcePicker: View {
     let selected: SourceTitleMatch.Candidate?
     let choose: (SourceTitleMatch.Candidate) -> Void
     @Environment(\.dismiss) private var dismiss
+    /// The row just tapped, checked at once before the picker closes.
+    @State private var pickedID: String?
 
     var body: some View {
         #if os(tvOS)
@@ -1106,8 +1108,8 @@ private struct DiscoverSourcePicker: View {
 
     @ViewBuilder private var options: some View {
         ForEach(sources.matches) { match in
-            let checked = match.id == selected?.id
-            Button { choose(match); dismiss() } label: {
+            let checked = pickedID.map { $0 == match.id } ?? (match.id == selected?.id)
+            Button { pickedID = match.id; choose(match); dismiss() } label: {
                 InfoRow(symbol: checked ? "checkmark.circle.fill" : "circle", title: SourceLabel(match.site.name).text,
                          detail: match.video.remarks.isEmpty ? match.video.year ?? "" : match.video.remarks, note: match.video.name)
             }
@@ -1138,6 +1140,8 @@ private struct DiscoverEpisodeSources: View {
     let sources: DiscoverSources
     let season: Int?
     let pick: (SourceTitleMatch.Candidate) -> Void
+    /// The card just tapped, marked at once while its episodes load.
+    @State private var pickedID: String?
 
     private var matches: [SourceTitleMatch.Candidate] {
         guard let season else { return sources.matches }
@@ -1176,9 +1180,14 @@ private struct DiscoverEpisodeSources: View {
                         ScrollView(.horizontal, showsIndicators: false) {
                             LazyHStack(spacing: 10) {
                                 ForEach(rows) { match in
-                                    Button { pick(match) } label: {
+                                    Button { pickedID = match.id; pick(match) } label: {
                                         VStack(alignment: .leading, spacing: 4) {
-                                            Text(SourceLabel(match.site.name).text).font(.system(size: 15, weight: .semibold)).lineLimit(1)
+                                            HStack(spacing: 5) {
+                                                Text(SourceLabel(match.site.name).text).font(.system(size: 15, weight: .semibold)).lineLimit(1)
+                                                if pickedID == match.id {
+                                                    Image(systemName: "checkmark.circle.fill").font(.system(size: 13))
+                                                }
+                                            }
                                             Text(match.video.remarks.isEmpty ? match.video.year ?? "" : match.video.remarks).font(.system(size: 12)).opacity(0.65).lineLimit(1)
                                             HStack(spacing: 5) {
                                                 Image(systemName: "play.circle.fill").font(.system(size: 12))
@@ -1186,9 +1195,11 @@ private struct DiscoverEpisodeSources: View {
                                             }.opacity(0.8)
                                         }
                                         .frame(width: 168, alignment: .leading).padding(12)
-                                        .background(.white.opacity(0.1), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                                        .background(.white.opacity(pickedID == match.id ? 0.22 : 0.1), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                                        .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                                     }
                                     .buttonStyle(.plain)
+                                    .accessibilityAddTraits(pickedID == match.id ? .isSelected : [])
                                     .accessibilityIdentifier("discover.episode.source")
                                 }
                             }

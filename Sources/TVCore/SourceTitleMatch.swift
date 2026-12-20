@@ -4,7 +4,17 @@ import Foundation
 /// Discover's title page shows the best one's episodes and lists the rest under Change Source.
 public enum SourceTitleMatch {
     /// The candidate id of a video playing from a site: how source failover marks the source that failed.
-    public static func candidateID(site: Site, videoID: String) -> String { site.key + "\u{1F}" + videoID }
+    /// A candidate's identity. The site key alone collides: the same key (a
+    /// cat source such as 玩偶） appears in several subscriptions, and even
+    /// twice in one with different names/ext, so key+video made distinct
+    /// sources compare equal — the picker showed several checked, and
+    /// choosing another one changed nothing on screen (the detail view is
+    /// keyed by this id), which read as a dead tap. Origin, name and api
+    /// tell the entries apart.
+    public static func candidateID(site: Site, videoID: String) -> String {
+        [site.provenance?.origin.absoluteString ?? "", site.key, site.name, site.api, videoID]
+            .joined(separator: "\u{1F}")
+    }
 
     /// How a result's year sits with the work's. A year a year off counts as the same: a release in one country and a
     /// source's listing of it often differ by one.

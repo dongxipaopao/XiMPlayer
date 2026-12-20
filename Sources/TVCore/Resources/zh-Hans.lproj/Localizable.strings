@@ -2252,6 +2252,14 @@
 "Telegram post" = "Telegram 帖子";
 "Telegram is withholding this channel's public preview: every route answered with the join page and no posts. Reading it signed in to Telegram does not mean the public preview shows posts, so XiMPlayer can't list it without a Telegram sign-in. Open it in Telegram: %@" = "Telegram 扣留了这个频道的公开预览：所有线路返回的都是加入页、没有帖子。在 Telegram 登录后能看，不等于公开预览里有帖子；没有 TG 登录态，XiMPlayer 列不出这个频道。在 Telegram 打开：%@";
 "Open in Telegram" = "在 Telegram 打开频道";
+"Telegram Sign-in Browsing" = "Telegram 登录浏览";
+"phone number" = "手机号";
+"To browse such channels signed in, apply for your own api_id/api_hash at my.telegram.org, then fill them and your phone number in Settings → Telegram Sign-in Browsing." = "想登录浏览这类频道：先在 my.telegram.org 申请自己的 api_id/api_hash，再到「设置 → Telegram 登录浏览」填入并填手机号。";
+"Your api_id/api_hash and phone number are saved, but signed-in (MTProto) browsing is not connected in this build yet, so this channel still can't be listed here." = "你的 api_id/api_hash 和手机号已保存，但本版还没接通登录态（MTProto）浏览，这个频道暂时仍列不出来。";
+"Channels whose public preview Telegram withholds can only be browsed signed in, over MTProto and without joining. Apply for your own api_id/api_hash at my.telegram.org (API development tools), then fill them in here with your phone number in international form. Signed-in browsing is not connected in this build yet: saving here prepares it, and a withheld channel says exactly that instead of reporting an empty preview." = "公开预览被 Telegram 扣留的频道，只能登录后走 MTProto 浏览（不加入频道）。先在 my.telegram.org（API development tools）申请自己的 api_id/api_hash，再在这里填入，手机号用国际格式（如 +86…）。本版还没接通登录浏览：这里保存是做准备，打开这类频道会明确说明，不再只报预览为空。";
+"Saved. Signed-in browsing is not connected in this build yet." = "已保存。本版还没接通登录浏览。";
+"Still needed: %@" = "还缺：%@";
+"Open my.telegram.org" = "打开 my.telegram.org 申请";
 "Latest" = "最新";
 "The video's own subtitles are under the speech bubble button." = "视频自带的字幕在对话气泡按钮里。";
 "Remove from Recently Played" = "从最近播放中移除";

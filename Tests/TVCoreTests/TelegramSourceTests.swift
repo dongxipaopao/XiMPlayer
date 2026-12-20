@@ -546,3 +546,23 @@ private final class TelegramStubProtocol: URLProtocol, @unchecked Sendable {
     }
     override func stopLoading() {}
 }
+
+// Signed-in browsing configuration: validation, the route a withheld channel
+// takes, and the exact next step its error names in each state.
+@Test func telegramLoginSettingsValidateAndRoute() {
+    let empty = TelegramLoginSettings()
+    #expect(!empty.isConfigured)
+    #expect(empty.route == .needsConfiguration(missing: ["api_id", "api_hash", L10n.text("phone number")]))
+    let bad = TelegramLoginSettings(apiID: "12a", apiHash: "xyz", phone: "13800138000")
+    #expect(bad.apiIDValue == nil && !bad.apiHashValid && !bad.phoneValid)
+    let good = TelegramLoginSettings(apiID: "1234567", apiHash: "0123456789abcdef0123456789abcdef", phone: "+86 138-0013-8000")
+    #expect(good.isConfigured)
+    #expect(good.route == .configuredPendingClient)
+    // The withheld error names the next step for the state it is in.
+    let unconfigured = TelegramSource.withheldError(channel: "RMDJ33", settings: empty).errorDescription ?? ""
+    #expect(unconfigured.contains("my.telegram.org"))
+    #expect(unconfigured.contains("https://t.me/RMDJ33"))
+    let configured = TelegramSource.withheldError(channel: "RMDJ33", settings: good).errorDescription ?? ""
+    #expect(configured.contains("MTProto"))
+    #expect(!configured.contains("my.telegram.org"))
+}

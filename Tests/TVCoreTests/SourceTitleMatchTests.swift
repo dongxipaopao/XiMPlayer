@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 @testable import TVCore
 
@@ -51,4 +52,19 @@ private func video(_ name: String, year: String? = nil, id: String? = nil) -> Vi
     let ranked = SourceTitleMatch.ranked(all, sourceOrder: ["a": 0, "b": 1])
     #expect(ranked.map(\.site.key) == ["a", "b"])
     #expect(ranked.allSatisfy { !$0.decisive })
+}
+
+// The same key in two subscriptions (or twice in one, under different names)
+// is two sources: their candidates must not compare equal, or Change Source
+// shows several checked and picking another one changes nothing.
+@Test func candidateIDsTellSameKeySourcesApart() {
+    var a = Site(key: "wanou", name: "玩偶4K", type: 3, api: "csp_Wanou", raw: [:])
+    a.provenance = SourceProvenance(origin: URL(string: "https://a.example/config.json")!, spider: nil)
+    var b = Site(key: "wanou", name: "玩偶4K", type: 3, api: "csp_Wanou", raw: [:])
+    b.provenance = SourceProvenance(origin: URL(string: "https://b.example/config.json")!, spider: nil)
+    let c = Site(key: "wanou", name: "玩偶", type: 3, api: "csp_Wanou", raw: [:])
+    let ids = [a, b, c].map { SourceTitleMatch.candidateID(site: $0, videoID: "42") }
+    #expect(Set(ids).count == 3)
+    #expect(SourceTitleMatch.candidateID(site: a, videoID: "42") == ids[0])
+    #expect(SourceTitleMatch.candidateID(site: a, videoID: "43") != ids[0])
 }

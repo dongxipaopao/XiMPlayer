@@ -811,6 +811,8 @@ struct FormSettingsView: View {
                 FormLink(symbol: "externaldrive.fill.badge.person.crop", tint: .brown, title: L10n.text("Cloud Drive Accounts"), value: cloudSummary) { CloudDriveView() }
                     .settingsAnchor(.cloudDrive)
                 FormLink(symbol: "paperplane.fill", tint: .blue, title: L10n.text("Telegram Proxies"), value: telegramProxySummary()) { TelegramProxyView() }
+                FormLink(symbol: "person.crop.circle.badge.checkmark", tint: .blue, title: L10n.text("Telegram Sign-in Browsing"),
+                         value: TelegramLoginSettings.load().isConfigured ? "api_id ✓" : "") { TelegramLoginView() }
             }
 
             Section {
@@ -2689,6 +2691,9 @@ struct TVSettingsView: View {
                 }
                 TVSettingsLink(title: L10n.text("Cloud Drive Accounts"), value: cloudSummary, symbol: "externaldrive.fill.badge.icloud", tint: .cyan) { CloudDriveView() }
                 TVSettingsLink(title: L10n.text("Telegram Proxies"), value: telegramProxySummary(), symbol: "paperplane.fill", tint: .blue) { TelegramProxyView() }
+                TVSettingsLink(title: L10n.text("Telegram Sign-in Browsing"),
+                               value: TelegramLoginSettings.load().isConfigured ? "api_id ✓" : "",
+                               symbol: "person.crop.circle.badge.checkmark", tint: .blue) { TelegramLoginView() }
             }
             TVSettingsSection {
                 TVSettingsLink(title: L10n.text("Profiles"), value: store.profile.title, symbol: "person.2.fill", tint: .indigo) { ProfilesView() }
@@ -3489,6 +3494,55 @@ struct TelegramProxyView: View {
             }
         }
         .navigationTitle(L10n.text("Telegram Proxies"))
+    }
+}
+
+
+/// Signed-in browsing for channels whose public preview Telegram withholds:
+/// the viewer's own api_id/api_hash (my.telegram.org) and phone number, stored
+/// for the MTProto sign-in. The client is not in this build yet, and the page
+/// says so — saving prepares it, nothing here signs in or pretends to.
+struct TelegramLoginView: View {
+    @State private var settings = TelegramLoginSettings.load()
+    @State private var saved = false
+    @Environment(\.openURL) private var openURL
+
+    var body: some View {
+        Form {
+            Section {
+                TextField("api_id", text: $settings.apiID)
+                    #if os(iOS)
+                    .keyboardType(.numberPad)
+                    #endif
+                    .autocorrectionDisabled()
+                SecureField("api_hash", text: $settings.apiHash)
+                    .autocorrectionDisabled()
+                TextField(L10n.text("Phone Number") + " (+86…)", text: $settings.phone)
+                    #if os(iOS)
+                    .keyboardType(.phonePad)
+                    #endif
+                    .autocorrectionDisabled()
+            } footer: {
+                Text(L10n.text("Channels whose public preview Telegram withholds can only be browsed signed in, over MTProto and without joining. Apply for your own api_id/api_hash at my.telegram.org (API development tools), then fill them in here with your phone number in international form. Signed-in browsing is not connected in this build yet: saving here prepares it, and a withheld channel says exactly that instead of reporting an empty preview."))
+            }
+            Section {
+                Button(L10n.text("Save")) { settings.save(); saved = true }
+                Button(L10n.text("Open my.telegram.org")) { openURL(URL(string: "https://my.telegram.org")!) }
+                Button(L10n.text("Clear"), role: .destructive) {
+                    TelegramLoginSettings.clear()
+                    settings = TelegramLoginSettings()
+                    saved = false
+                }
+            } footer: {
+                if saved {
+                    Text(settings.isConfigured
+                         ? L10n.text("Saved. Signed-in browsing is not connected in this build yet.")
+                         : L10n.text("Still needed: %@", settings.missing.joined(separator: ", ")))
+                }
+            }
+        }
+        .navigationTitle(L10n.text("Telegram Sign-in Browsing"))
+        .onChange(of: settings) { saved = false }
     }
 }
 

@@ -1070,9 +1070,12 @@ struct TVSourcePickerLabel: View {
                     if slot > 0 { SourceMarqueeText(text: name, slotWidth: slot, alignment: .leading) }
                 }
                 .clipped()
+                .allowsHitTesting(false) // scrolling long names never eat the card's tap/focus press
             if selected { Image(systemName: "checkmark").accessibilityHidden(true) }
         }
         .font(.system(size: 30, weight: .medium)).padding(.horizontal, 28).padding(.vertical, 18)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .contentShape(Rectangle())
         .clipped()
     }
 }

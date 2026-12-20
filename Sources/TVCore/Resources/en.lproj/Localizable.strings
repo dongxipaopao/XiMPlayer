@@ -2252,6 +2252,14 @@
 "Telegram post" = "Telegram post";
 "Telegram is withholding this channel's public preview: every route answered with the join page and no posts. Reading it signed in to Telegram does not mean the public preview shows posts, so XiMPlayer can't list it without a Telegram sign-in. Open it in Telegram: %@" = "Telegram is withholding this channel's public preview: every route answered with the join page and no posts. Reading it signed in to Telegram does not mean the public preview shows posts, so XiMPlayer can't list it without a Telegram sign-in. Open it in Telegram: %@";
 "Open in Telegram" = "Open in Telegram";
+"Telegram Sign-in Browsing" = "Telegram Sign-in Browsing";
+"phone number" = "phone number";
+"To browse such channels signed in, apply for your own api_id/api_hash at my.telegram.org, then fill them and your phone number in Settings → Telegram Sign-in Browsing." = "To browse such channels signed in, apply for your own api_id/api_hash at my.telegram.org, then fill them and your phone number in Settings → Telegram Sign-in Browsing.";
+"Your api_id/api_hash and phone number are saved, but signed-in (MTProto) browsing is not connected in this build yet, so this channel still can't be listed here." = "Your api_id/api_hash and phone number are saved, but signed-in (MTProto) browsing is not connected in this build yet, so this channel still can't be listed here.";
+"Channels whose public preview Telegram withholds can only be browsed signed in, over MTProto and without joining. Apply for your own api_id/api_hash at my.telegram.org (API development tools), then fill them in here with your phone number in international form. Signed-in browsing is not connected in this build yet: saving here prepares it, and a withheld channel says exactly that instead of reporting an empty preview." = "Channels whose public preview Telegram withholds can only be browsed signed in, over MTProto and without joining. Apply for your own api_id/api_hash at my.telegram.org (API development tools), then fill them in here with your phone number in international form. Signed-in browsing is not connected in this build yet: saving here prepares it, and a withheld channel says exactly that instead of reporting an empty preview.";
+"Saved. Signed-in browsing is not connected in this build yet." = "Saved. Signed-in browsing is not connected in this build yet.";
+"Still needed: %@" = "Still needed: %@";
+"Open my.telegram.org" = "Open my.telegram.org";
 "Latest" = "Latest";
 "The video's own subtitles are under the speech bubble button." = "The video's own subtitles are under the speech bubble button.";
 "Remove from Recently Played" = "Remove from Recently Played";

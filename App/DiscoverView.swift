@@ -2152,13 +2152,24 @@ enum DiscoverContent: Equatable {
     case site(String)
     case live(String)
     static func site(_ site: Site, fallbackOrigin: URL?) -> DiscoverContent {
-        .site(site.origin(or: fallbackOrigin ?? URL(string: "about:blank")!).absoluteString + "|" + site.key)
+        // Origin|key, then the entry's name and api: one subscription can list
+        // the same key twice under different names (cat sources do), and
+        // origin|key alone made those entries one identity — several cards
+        // showed selected and tapping another changed nothing, a dead tap.
+        // Older saves without the tail still match by origin|key.
+        .site(site.origin(or: fallbackOrigin ?? URL(string: "about:blank")!).absoluteString + "|" + site.key
+              + "\u{1}" + site.name + "\u{1}" + site.api)
     }
     func matches(_ site: Site, fallbackOrigin: URL?) -> Bool {
         guard case .site(let value) = self else { return false }
-        if let bar = value.lastIndex(of: "|") {
-            return String(value[value.index(after: bar)...]) == site.key
-                && String(value[..<bar]) == site.origin(or: fallbackOrigin ?? URL(string: "about:blank")!).absoluteString
+        let parts = value.split(separator: "\u{1}", omittingEmptySubsequences: false).map(String.init)
+        let head = parts.first ?? value
+        if let bar = head.lastIndex(of: "|") {
+            guard String(head[head.index(after: bar)...]) == site.key,
+                  String(head[..<bar]) == site.origin(or: fallbackOrigin ?? URL(string: "about:blank")!).absoluteString
+            else { return false }
+            if parts.count >= 3 { return parts[1] == site.name && parts[2] == site.api }
+            return true
         }
         return value == site.key
     }
@@ -2362,6 +2373,7 @@ private struct MarqueeText: View {
                 }
             }
             .clipped()
+            .allowsHitTesting(false) // the whole marquee, measuring frame included: the card takes the tap
     }
 }
 #endif
@@ -2376,6 +2388,8 @@ private struct ContentSourceMenu: View {
     let choose: (DiscoverContent) -> Void
     @State private var query = ""
     @State private var chip: String?
+    /// The pick just tapped, so its card/row shows selected at once, before the menu closes.
+    @State private var picked: DiscoverContent?
     /// A playlist the viewer long-pressed to remove; asked once before it goes.
     @State private var removing: SubscriptionEntry?
     /// Live playlists the viewer hid from this list (their addresses, JSON); long-press one to hide it, and the
@@ -2417,18 +2431,19 @@ private struct ContentSourceMenu: View {
     }
 
     private func row(_ name: String, symbol: String, selected: Bool, pick: DiscoverContent) -> some View {
-        Button { choose(pick); dismiss() } label: {
+        Button { picked = pick; choose(pick); dismiss() } label: {
             HStack(spacing: 12) {
                 Image(systemName: symbol).frame(width: 28)
                 Text(name).lineLimit(1)
                 Spacer(minLength: 8)
-                if selected { Image(systemName: "checkmark") }
+                if picked.map({ $0 == pick }) ?? selected { Image(systemName: "checkmark") }
             }
             #if os(tvOS)
             .font(.system(size: 30, weight: .medium)).padding(.horizontal, 28).padding(.vertical, 18)
             #else
-            .padding(.horizontal, 14).padding(.vertical, 12).contentShape(Rectangle())
+            .padding(.horizontal, 14).padding(.vertical, 12)
             #endif
+            .contentShape(Rectangle())
         }
         .glassRow()
         .accessibilityAddTraits(selected ? .isSelected : [])
@@ -2438,9 +2453,10 @@ private struct ContentSourceMenu: View {
     /// A source tile in the iOS two-column picker: icon and name in a rounded card; the current pick turns blue
     /// with a check badge in the corner. Long names scroll in place (MarqueeText).
     private func card(_ name: String, symbol: String, selected: Bool, pick: DiscoverContent) -> some View {
-        Button { choose(pick); dismiss() } label: {
+        let selected = picked.map { $0 == pick } ?? selected
+        return Button { picked = pick; choose(pick); dismiss() } label: {
             HStack(spacing: 8) {
-                Image(systemName: symbol).font(.subheadline).frame(width: 20)
+                Image(systemName: symbol).font(.subheadline).frame(width: 20).allowsHitTesting(false)
                 MarqueeText(text: name).font(.subheadline)
             }
             .padding(.horizontal, 12).padding(.vertical, 11)
@@ -2570,9 +2586,10 @@ private struct ContentSourceMenu: View {
                                 if let group = groups.first(where: { $0.id == active }), typed.isEmpty {
                                     var saved = groupLast; saved[group.id] = item.pick.saved; groupLast = saved
                                 }
-                                choose(item.pick); dismiss()
+                                picked = item.pick; choose(item.pick); dismiss()
                             } label: {
-                                TVSourcePickerLabel(name: item.name, symbol: item.symbol, selected: current == item.pick)
+                                TVSourcePickerLabel(name: item.name, symbol: item.symbol,
+                                                    selected: picked.map { $0 == item.pick } ?? (current == item.pick))
                             }
                             .glassRow()
                             .focused($focus, equals: item.id)
@@ -2671,6 +2688,7 @@ private struct ContentSourceMenu: View {
                                     Text(L10n.text(group.title)).lineLimit(1).font(.subheadline.weight(.medium))
                                         .padding(.horizontal, 14).padding(.vertical, 7)
                                         .background(group.id == active ? Color.white.opacity(0.22) : Color.white.opacity(0.08), in: Capsule())
+                                        .contentShape(Capsule())
                                     #endif
                                 }
                                 #if os(tvOS)
@@ -2686,6 +2704,7 @@ private struct ContentSourceMenu: View {
                                     Text(L10n.text("Live Sources")).lineLimit(1).font(.subheadline.weight(.medium))
                                         .padding(.horizontal, 14).padding(.vertical, 7)
                                         .background(active == Self.liveChip ? Color.white.opacity(0.22) : Color.white.opacity(0.08), in: Capsule())
+                                        .contentShape(Capsule())
                                 }
                                 .buttonStyle(.plain)
                                 .accessibilityAddTraits(active == Self.liveChip ? .isSelected : [])
@@ -2697,12 +2716,14 @@ private struct ContentSourceMenu: View {
                         heading(L10n.text("Sources"))
                         #if os(iOS)
                         LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
-                            ForEach(sites) { site in
+                            // Unique row identity even when keys repeat (Site.id is the key alone):
+                            // duplicate ids in a lazy grid leave some cards dead.
+                            ForEach(Array(sites.enumerated()), id: \.offset) { _, site in
                                 card(site.name, symbol: "play.rectangle", selected: current.matches(site, fallbackOrigin: store.subscription?.origin), pick: DiscoverContent.site(site, fallbackOrigin: store.subscription?.origin))
                             }
                         }
                         #else
-                        ForEach(sites) { site in
+                        ForEach(Array(sites.enumerated()), id: \.offset) { _, site in
                             row(site.name, symbol: "play.rectangle", selected: current.matches(site, fallbackOrigin: store.subscription?.origin), pick: DiscoverContent.site(site, fallbackOrigin: store.subscription?.origin))
                         }
                         #endif

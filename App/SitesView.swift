@@ -1453,14 +1453,17 @@ struct SiteView: View {
     var body: some View {
         SiteBrowseView(site: site,
                        switcher: folder == nil ? { chosen in
-                           guard chosen.key != site.key else { return }
+                           // Same key, different entry (name/api/origin) is another
+                           // source: key alone swallowed the tap and nothing switched.
+                           guard chosen != site else { return }
                            switched = true
                            site = chosen
                        } : nil,
                        origin: origin, jarURL: jarURL,
                        initialQuery: switched ? "" : initialQuery, folder: folder,
                        preview: switched ? nil : preview, category: switched ? nil : category)
-            .id(site.key)
+            // Keyed by the whole entry, so a same-key switch reloads the page.
+            .id([site.provenance?.origin.absoluteString ?? "", site.key, site.name, site.api].joined(separator: "\u{1}"))
     }
 }
 
@@ -6217,9 +6220,21 @@ struct SourceSwitchSheet: View {
     let current: Site
     let choose: (Site) -> Void
     @State private var group: String?
+    /// The row just tapped, checked at once before the sheet closes.
+    @State private var picked: String?
     #if DEBUG
     @State private var qaDone = false
     #endif
+
+    /// One entry's identity beyond its key (same-key entries under different
+    /// names are different sources; key alone checked several rows at once).
+    private func identity(_ site: Site) -> String {
+        [site.provenance?.origin.absoluteString ?? "", site.key, site.name, site.api].joined(separator: "\u{1}")
+    }
+    private func isCurrent(_ site: Site) -> Bool {
+        picked.map { $0 == identity(site) }
+            ?? (site.key == current.key && site.name == current.name && site.api == current.api)
+    }
 
     private func selected(_ groups: [SourceGroup]) -> String {
         if let group, groups.contains(where: { $0.id == group }) { return group }
@@ -6237,18 +6252,21 @@ struct SourceSwitchSheet: View {
                                 selection: id, select: { group = $0 })
                         .accessibilityIdentifier("site.switch.groups")
                     LazyVStack(spacing: 0) {
-                        ForEach(groups.first { $0.id == id }?.sites ?? []) { site in
-                            Button { choose(site); dismiss() } label: {
+                        // Unique row identity even when keys repeat (Site.id is the
+                        // key alone): duplicate ids leave some rows dead.
+                        ForEach(Array((groups.first { $0.id == id }?.sites ?? []).enumerated()), id: \.offset) { _, site in
+                            Button { picked = identity(site); choose(site); dismiss() } label: {
                                 HStack {
-                                    Text(site.name).lineLimit(1)
+                                    Text(site.name).lineLimit(1).allowsHitTesting(false)
                                     Spacer(minLength: 8)
-                                    if site.key == current.key { Image(systemName: "checkmark").foregroundStyle(.tint) }
+                                    if isCurrent(site) { Image(systemName: "checkmark").foregroundStyle(.tint) }
                                 }
                                 .padding(.vertical, 12)
+                                .frame(maxWidth: .infinity, alignment: .leading)
                                 .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
-                            .accessibilityAddTraits(site.key == current.key ? .isSelected : [])
+                            .accessibilityAddTraits(isCurrent(site) ? .isSelected : [])
                             .accessibilityIdentifier("site.switch.row." + site.key)
                             Divider()
                         }
@@ -6299,6 +6317,17 @@ struct TVSourceSwitchScreen: View {
     /// The source last focused in each chip, remembered across visits so a swipe back lands where the viewer left.
     @State private var lastSite: [String: String] = (UserDefaults.standard.dictionary(forKey: "sources.tv.lastSite") as? [String: String]) ?? [:]
     @FocusState private var focusedSite: String?
+    /// The card just chosen, checked at once before the screen closes.
+    @State private var picked: String?
+
+    /// One entry's identity beyond its key, as in the iOS sheet.
+    private func identity(_ site: Site) -> String {
+        [site.provenance?.origin.absoluteString ?? "", site.key, site.name, site.api].joined(separator: "\u{1}")
+    }
+    private func isCurrent(_ site: Site) -> Bool {
+        picked.map { $0 == identity(site) }
+            ?? (site.key == current.key && site.name == current.name && site.api == current.api)
+    }
 
     /// Sideways past a grid edge moves to the neighbouring chip (no wrap).
     private func shift(_ step: Int, _ groups: [SourceGroup], from id: String) {
@@ -6308,8 +6337,8 @@ struct TVSourceSwitchScreen: View {
         let target = groups[next]
         group = target.id
         UserDefaults.standard.set(target.id, forKey: "sources.tv.group")
-        let keep = lastSite[target.id].flatMap { key in target.sites.contains { $0.key == key } ? key : nil }
-        let landing = keep ?? target.sites.first(where: { $0.key == current.key })?.key ?? target.sites.first?.key
+        let keep = lastSite[target.id].flatMap { key in target.sites.contains { identity($0) == key } ? key : nil }
+        let landing = keep ?? target.sites.first(where: { isCurrent($0) }).map { identity($0) } ?? target.sites.first.map { identity($0) }
         DispatchQueue.main.async { focusedSite = landing }
     }
 
@@ -6340,16 +6369,16 @@ struct TVSourceSwitchScreen: View {
             .accessibilityIdentifier("site.switch.groups")
             ScrollView {
                 TVSourcePickerGrid {
-                    ForEach(Array(sites.enumerated()), id: \.element.key) { index, site in
-                        Button { choose(site); dismiss() } label: {
-                            TVSourcePickerLabel(name: site.name, symbol: "play.rectangle", selected: site.key == current.key)
+                    ForEach(Array(sites.enumerated()), id: \.offset) { index, site in
+                        Button { picked = identity(site); choose(site); dismiss() } label: {
+                            TVSourcePickerLabel(name: site.name, symbol: "play.rectangle", selected: isCurrent(site))
                         }
                         .glassRow()
-                        .focused($focusedSite, equals: site.key)
-                        .accessibilityAddTraits(site.key == current.key ? .isSelected : [])
+                        .focused($focusedSite, equals: identity(site))
+                        .accessibilityAddTraits(isCurrent(site) ? .isSelected : [])
                         .accessibilityIdentifier("site.switch.row." + site.key)
                         .onMoveCommand { direction in
-                            guard focusedSite == site.key else { return }
+                            guard focusedSite == identity(site) else { return }
                             let column = index % TVSourcePickerGridLayout.columnCount
                             if direction == .left, column == 0 { shift(-1, groups, from: id) }
                             else if direction == .right, column == TVSourcePickerGridLayout.columnCount - 1 || index == sites.count - 1 {
@@ -6362,7 +6391,7 @@ struct TVSourceSwitchScreen: View {
             .scrollClipDisabled()
             .focusSection()
             .onChange(of: focusedSite) { _, key in
-                guard let key, sites.contains(where: { $0.key == key }) else { return }
+                guard let key, sites.contains(where: { identity($0) == key }) else { return }
                 lastSite[id] = key
                 UserDefaults.standard.set(lastSite, forKey: "sources.tv.lastSite")
             }
@@ -6370,8 +6399,8 @@ struct TVSourceSwitchScreen: View {
         .padding(.horizontal, 96).padding(.vertical, 60)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background { Color.black.opacity(0.92).ignoresSafeArea() }
-        .defaultFocus($focusedSite, lastSite[id].flatMap { key in sites.contains { $0.key == key } ? key : nil }
-            ?? (sites.contains { $0.key == current.key } ? current.key : sites.first?.key))
+        .defaultFocus($focusedSite, lastSite[id].flatMap { key in sites.contains { identity($0) == key } ? key : nil }
+            ?? sites.first(where: { isCurrent($0) }).map { identity($0) } ?? sites.first.map { identity($0) })
         .onExitCommand { dismiss() }
     }
 }

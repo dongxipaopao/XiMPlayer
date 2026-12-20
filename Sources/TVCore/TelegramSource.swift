@@ -735,9 +735,20 @@ public enum TelegramSource {
     /// the message says that plainly and carries the channel's address, which
     /// the error UI turns into an "open in Telegram" button (the address stays
     /// readable as text where it cannot be tapped, e.g. on tvOS).
-    static func withheldError(channel: String) -> TVError {
-        .unsupported(L10n.text("Telegram is withholding this channel's public preview: every route answered with the join page and no posts. Reading it signed in to Telegram does not mean the public preview shows posts, so XiMPlayer can't list it without a Telegram sign-in. Open it in Telegram: %@",
-                               channelAddress(channel)))
+    static func withheldError(channel: String, settings: TelegramLoginSettings = .load()) -> TVError {
+        let base = L10n.text("Telegram is withholding this channel's public preview: every route answered with the join page and no posts. Reading it signed in to Telegram does not mean the public preview shows posts, so XiMPlayer can't list it without a Telegram sign-in. Open it in Telegram: %@",
+                             channelAddress(channel))
+        // The signed-in route's exact next step, from the configuration state:
+        // apply for api_id/api_hash and fill them in, or (once filled) the
+        // plain truth that the MTProto sign-in client is not in this build.
+        let next: String
+        switch settings.route {
+        case .needsConfiguration:
+            next = L10n.text("To browse such channels signed in, apply for your own api_id/api_hash at my.telegram.org, then fill them and your phone number in Settings → Telegram Sign-in Browsing.")
+        case .configuredPendingClient:
+            next = L10n.text("Your api_id/api_hash and phone number are saved, but signed-in (MTProto) browsing is not connected in this build yet, so this channel still can't be listed here.")
+        }
+        return .unsupported(base + " " + next)
     }
 
     /// No posts on a page that is a real preview (an empty channel) keeps the
