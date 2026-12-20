@@ -2648,3 +2648,21 @@
 "Waiting for %@ to approve…" = "Waiting for %1$@ to approve…";
 
 "This UC share still asks for a membership with the TV sign-in saved. The saved TV sign-in may be stale (older versions bound it to the wrong device): get the UC TV token again under Settings, Cloud Drive Accounts, UC, then play again, or choose another source." = "This UC share still asks for a membership with the TV sign-in saved. The saved TV sign-in may be stale (older versions bound it to the wrong device): get the UC TV token again under Settings, Cloud Drive Accounts, UC, then play again, or choose another source.";
+
+"The server didn't answer in time, so this line stopped loading. Try again, choose another line or source, or go back." = "The server didn't answer in time, so this line stopped loading. Try again, choose another line or source, or go back.";
+
+"UC's normal original link was refused by its CDN." = "UC's normal original link was refused by its CDN.";
+
+"A TVBox JSON subscription, an M3U or TXT live playlist, or Python (.py) / JavaScript (.js) spiders. Several files can be picked at once." = "A TVBox JSON subscription, an M3U or TXT live playlist, or Python (.py) / JavaScript (.js) spiders. Several files can be picked at once.";
+
+"Scan the code with a phone or computer on the same Wi-Fi, then paste an address or upload files (several .py/.js at once)." = "Scan the code with a phone or computer on the same Wi-Fi, then paste an address or upload files (several .py/.js at once).";
+
+"Received %lld file(s): %@. Add them?" = "Received %lld file(s): %@. Add them?";
+
+"Adding %lld file(s)…" = "Adding %lld file(s)…";
+
+"Adding %lld / %lld: %@" = "Adding %lld / %lld: %@";
+
+"Added %lld of %lld file(s)." = "Added %lld of %lld file(s).";
+
+"Failed: %@" = "Failed: %@";

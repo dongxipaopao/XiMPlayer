@@ -2736,3 +2736,21 @@
 "Waiting for %@ to approve…" = "%1$@ の承認を待っています…";
 
 "This UC share still asks for a membership with the TV sign-in saved. The saved TV sign-in may be stale (older versions bound it to the wrong device): get the UC TV token again under Settings, Cloud Drive Accounts, UC, then play again, or choose another source." = "TV ログイン保存済みでもこの UC 共有は会員を求めています。古い TV ログインが失効している可能性があります。「設定 › クラウドドライブアカウント › UC」で UC TV トークンを再取得してから再生するか、別のソースを選んでください。";
+
+"The server didn't answer in time, so this line stopped loading. Try again, choose another line or source, or go back." = "サーバーから応答がなかったため、この回線の読み込みを停止しました。再試行、別の回線やソースへの切り替え、または戻ることができます。";
+
+"UC's normal original link was refused by its CDN." = "UCの通常のオリジナルリンクがCDNに拒否されました。";
+
+"A TVBox JSON subscription, an M3U or TXT live playlist, or Python (.py) / JavaScript (.js) spiders. Several files can be picked at once." = "TVBox JSON購読、M3U / TXTライブリスト、Python（.py）/ JavaScript（.js）ソース。複数ファイルを一度に選べます。";
+
+"Scan the code with a phone or computer on the same Wi-Fi, then paste an address or upload files (several .py/.js at once)." = "同じWi-Fiのスマホやパソコンでコードを読み取り、アドレスを貼るかファイルをアップロードしてください（.py/.js複数可）。";
+
+"Received %lld file(s): %@. Add them?" = "%lld件のファイルを受け取りました：%@。追加しますか？";
+
+"Adding %lld file(s)…" = "%lld件のファイルを追加中…";
+
+"Adding %lld / %lld: %@" = "追加中 %lld / %lld：%@";
+
+"Added %lld of %lld file(s)." = "%lld / %lld件のファイルを追加しました。";
+
+"Failed: %@" = "失敗：%@";

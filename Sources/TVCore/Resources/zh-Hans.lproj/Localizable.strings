@@ -2706,3 +2706,21 @@
 "Waiting for %@ to approve…" = "等 %1$@ 批准…";
 
 "This UC share still asks for a membership with the TV sign-in saved. The saved TV sign-in may be stale (older versions bound it to the wrong device): get the UC TV token again under Settings, Cloud Drive Accounts, UC, then play again, or choose another source." = "这个 UC 分享在已保存 TV 登录时仍提示会员。旧版保存的 TV 登录可能绑错设备已失效：到「设置 › 网盘账号 › UC」重新获取 UC TV 登录，再播放，或换其他源。";
+
+"The server didn't answer in time, so this line stopped loading. Try again, choose another line or source, or go back." = "服务器长时间没有回应，这条线路已停止加载。可以重试、换一条线路或换源，也可以返回。";
+
+"UC's normal original link was refused by its CDN." = "UC 普通原画链接被其 CDN 拒绝。";
+
+"A TVBox JSON subscription, an M3U or TXT live playlist, or Python (.py) / JavaScript (.js) spiders. Several files can be picked at once." = "TVBox JSON 订阅、M3U / TXT 直播列表，或 Python（.py）/ JavaScript（.js）源，可多选文件一次添加。";
+
+"Scan the code with a phone or computer on the same Wi-Fi, then paste an address or upload files (several .py/.js at once)." = "用同一 Wi-Fi 下的手机或电脑扫码，粘贴地址或上传文件（.py/.js 可多选）。";
+
+"Received %lld file(s): %@. Add them?" = "收到 %lld 个文件：%@。添加吗？";
+
+"Adding %lld file(s)…" = "正在添加 %lld 个文件…";
+
+"Adding %lld / %lld: %@" = "正在添加 %lld / %lld：%@";
+
+"Added %lld of %lld file(s)." = "已添加 %lld / %lld 个文件。";
+
+"Failed: %@" = "失败：%@";

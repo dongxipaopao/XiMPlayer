@@ -3160,6 +3160,7 @@ struct VideoDetailView: View {
                 if detail != nil {
                     sourceExtras
                     episodePanel
+                    sourceCredits
                     sourceRelated
                     tmdbExtras
                 } else if let error {
@@ -3512,9 +3513,14 @@ struct VideoDetailView: View {
                     if let creator = bilibiliCreator { BilibiliCreatorRow(mid: creator.mid, name: creator.name, client: client) }
                     if BilibiliAPI.isVideo(detail.id) { BilibiliActionBar(bvid: detail.id) }
                 }
-            } else if let credits = detail.credits, credits.contains(where: { $0.category != nil }) {
-                SourceCreditsRow(credits: credits, client: client)
             }
+        }
+    }
+    /// The director/cast a source credits: after the episodes/source/playlist, never above the
+    /// actions and synopsis (detail order: title/meta, actions, synopsis, episodes, people).
+    @ViewBuilder private var sourceCredits: some View {
+        if !client.site.isBilibili, let credits = detail?.credits, credits.contains(where: { $0.category != nil }) {
+            SourceCreditsRow(credits: credits, client: client)
         }
     }
     /// Bilibili's related videos, after the episodes.
@@ -4312,13 +4318,13 @@ struct VideoDetailView: View {
                     }
                     mediaBadgeRow()
                 }
-                sourceExtras
                 if detail?.episodes.isEmpty == false { watchPlates }
                 playbackBanner
                 tmdbStatus
                 if let detail { watchSynopsis(detail) }
                 if detail != nil {
                     watchEpisodes
+                    sourceCredits
                     tmdbExtras.padding(.top, 6)
                 } else if let error {
                     errorCard(error)
@@ -5385,6 +5391,7 @@ extension VideoDetailView {
                     VStack(alignment: .leading, spacing: 44) {
                         sourceExtras
                         episodePanel.id("episodes")
+                        sourceCredits
                         sourceRelated
                         tmdbExtras
                     }
@@ -5755,6 +5762,7 @@ extension VideoDetailView {
                         if detail != nil {
                             sourceExtras
                             episodePanel
+                            sourceCredits
                             sourceRelated
                             tmdbExtras
                         } else if let error {
