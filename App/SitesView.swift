@@ -3821,6 +3821,9 @@ struct VideoDetailView: View {
                         if SeasonsButton.offered(for: video, episodes: items.count, site: client.site) {
                             SeasonsButton(video: video, client: client)
                         }
+                        #if os(tvOS)
+                        flagPicker.frame(maxWidth: .infinity, alignment: .leading)
+                        #endif
                         Spacer(minLength: 8)
                         if flags.count == 1, !activeFlag.isEmpty {
                             Text(SourceLabel(activeFlag).text).font(.caption).foregroundStyle(.secondary).lineLimit(1)
@@ -3830,7 +3833,9 @@ struct VideoDetailView: View {
                             }
                         }
                     }
+                    #if !os(tvOS)
                     flagPicker
+                    #endif
                     titlePicker
                     episodeList(items)
                 }
@@ -3842,6 +3847,20 @@ struct VideoDetailView: View {
     /// the episodes to that line. tvOS focus reaches it in the episode header.
     @ViewBuilder private var flagPicker: some View {
         if flags.count > 1 {
+            #if os(tvOS)
+            // tvOS: lines expanded horizontally like before, never folded into a dropdown.
+            ChipRow {
+                HStack(spacing: 8) {
+                    ForEach(flags, id: \.self) { flag in
+                        Chip(title: flag.isEmpty ? L10n.text("Play") : flag, selected: flag == activeFlag, maxWidth: 360) {
+                            selectedFlag = flag
+                        }
+                        .accessibilityIdentifier("discover.sources.flag.\(flag.isEmpty ? "play" : flag)")
+                    }
+                }
+            }
+            .accessibilityIdentifier("discover.sources.linePicker")
+            #else
             Menu {
                 ForEach(flags, id: \.self) { flag in
                     Button {
@@ -3872,6 +3891,7 @@ struct VideoDetailView: View {
             .glassPill()
             #endif
             .accessibilityIdentifier("discover.sources.linePicker")
+            #endif
         }
     }
     #if os(tvOS)
@@ -4933,8 +4953,12 @@ extension VideoDetailView {
                 } else {
                     Text(L10n.text("Episodes")).font(.title3.weight(.semibold))
                 }
-                Spacer()
-                flagPicker
+                if let seasonControl = embed.seasonControl {
+                    seasonControl
+                } else if SeasonsButton.offered(for: video, episodes: items.count, site: client.site) {
+                    SeasonsButton(video: video, client: client)
+                }
+                flagPicker.frame(maxWidth: .infinity, alignment: .leading)
                 Button(action: embed.changeSource) {
                     // Explicit 换源 at the right of the episode header: opens the playback
                     // source list; picking one reloads this row with that source's episodes.
@@ -4948,11 +4972,6 @@ extension VideoDetailView {
                 .glassPill()
                 .accessibilityHint(L10n.text("Change Source"))
                 .accessibilityIdentifier("discover.sources.change")
-                if let seasonControl = embed.seasonControl {
-                    seasonControl
-                } else if SeasonsButton.offered(for: video, episodes: items.count, site: client.site) {
-                    SeasonsButton(video: video, client: client)
-                }
             }
             .focusSection()
             titlePicker
