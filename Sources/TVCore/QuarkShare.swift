@@ -34,6 +34,23 @@ public enum QuarkShare {
         return Address(id: parts[1], passcode: items.first { $0.name == "pwd" }?.value ?? "", fid: items.first { $0.name == "fid" }?.value, zip: items.first { $0.name == "zip" }?.value.flatMap(Int.init), uc: linkHost != host)
     }
 
+    /// A share address as an episode-list line: canonical host, the share id
+    /// and passcode only. The address as posted often carries a fragment
+    /// (`#/list/share`), and `#` is the episode separator — a UC link stored
+    /// as posted split into a broken episode and a stray one, so it never
+    /// reached the UC play route and its loading never named UC.
+    static func lineAddress(_ text: String) -> String? {
+        guard let share = address(text) else { return nil }
+        var components = URLComponents()
+        components.scheme = "https"; components.host = share.uc ? ucHost : host; components.path = "/s/" + share.id
+        var items: [URLQueryItem] = []
+        if let fid = share.fid { items.append(URLQueryItem(name: "fid", value: fid)) }
+        if let zip = share.zip { items.append(URLQueryItem(name: "zip", value: String(zip))) }
+        if !share.passcode.isEmpty { items.append(URLQueryItem(name: "pwd", value: share.passcode)) }
+        if !items.isEmpty { components.queryItems = items }
+        return components.url?.absoluteString
+    }
+
     /// The address of one video inside a share: the share's own address plus the file.
     static func fileAddress(_ share: Address, fid: String, zip: Int? = nil) -> String {
         var components = URLComponents()

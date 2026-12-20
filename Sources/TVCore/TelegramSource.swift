@@ -398,6 +398,9 @@ public enum TelegramSource {
         }
         func placeholder(_ flag: String, _ episode: (name: String, address: String)) {
             if lines[flag] == nil { order.append(flag); lines[flag] = [] }
+            // Canonical, fragment-free (a posted UC link's `#/list/share` would
+            // split the episode list and never reach the UC play route).
+            let episode = (episode.name, QuarkShare.lineAddress(episode.address) ?? episode.address)
             if placeholders[flag] == nil { placeholders[flag] = episode }
         }
         for (index, group) in groups.enumerated() {
@@ -964,8 +967,10 @@ public enum TelegramSource {
         var seen = Set<String>()
         func add(_ name: String, _ address: String) {
             // A 139 share's own address carries its id in the fragment, and a `#` splits an episode list (T584):
-            // it is stored in the fragment-free line form.
-            let address = Yun139Share.lineAddress(address) ?? address
+            // it is stored in the fragment-free line form. A UC/Quark share as posted carries
+            // `#/list/share` the same way, and split the same: stored canonical, it reaches
+            // the drive play route (UC links play the cat-source UC route, named UC).
+            let address = Yun139Share.lineAddress(address) ?? QuarkShare.lineAddress(address) ?? address
             guard seen.insert(address).inserted else { return }
             episodes.append((lineName(name.isEmpty || name.hasPrefix("http") ? linkLabel(address) : name), address))
         }
@@ -989,6 +994,7 @@ public enum TelegramSource {
     static func linkLabel(_ address: String) -> String {
         let host = URL(string: address)?.host()?.lowercased() ?? ""
         if host.hasSuffix("baidu.com") { return L10n.text("Baidu Netdisk") }
+        if host.hasSuffix("uc.cn") { return "UC" }
         if host.hasSuffix("quark.cn") { return L10n.text("Quark") }
         if host.hasSuffix("xunlei.com") { return L10n.text("Xunlei") }
         return L10n.text("Play")

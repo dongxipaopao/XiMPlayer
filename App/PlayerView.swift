@@ -669,7 +669,11 @@ extension PlaybackWaitContent {
     /// The wait drawn under a player's controls: the artwork while the episode first loads (and behind
     /// an error), the words alone when playback stalls. `linesHint` where the player has the ⋯ menu.
     static func make(_ session: PlaybackSession, channel: Channel, store: Store, linesHint: Bool) -> PlaybackWaitContent? {
-        let starting = session.loading || session.error != nil || !session.showsPicture
+        // Once the picture is up the cover is gone for good: a stuck `loading`
+        // (a resume seek that never lands) must not put the blurred artwork
+        // back over a playing video. A real stall after that shows only the
+        // words pill over the frame, never the full cover.
+        let starting = session.error != nil || !session.showsPicture
         guard starting || session.buffering else { return nil }
         let catalog = store.catalog(for: channel)
         let artwork = PlaybackArtwork(poster: catalog?.video.poster ?? channel.historyContext?.poster,

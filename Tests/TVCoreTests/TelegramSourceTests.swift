@@ -566,3 +566,20 @@ private final class TelegramStubProtocol: URLProtocol, @unchecked Sendable {
     #expect(configured.contains("MTProto"))
     #expect(!configured.contains("my.telegram.org"))
 }
+
+// A UC share as posted carries `#/list/share`; stored as-is it split the
+// episode list and never reached the UC play route (its loading never named
+// UC either). Stored canonical, labelled UC, it plays the UC route.
+@Test func telegramUCShareLinksAreStoredCanonicalAndNamedUC() throws {
+    #expect(QuarkShare.lineAddress("https://drive.uc.cn/s/abc123?pwd=ab12#/list/share")
+            == "https://drive.uc.cn/s/abc123?pwd=ab12")
+    #expect(QuarkShare.lineAddress("https://fast.uc.cn/s/abc123#/list/share")
+            == "https://drive.uc.cn/s/abc123")
+    #expect(TelegramSource.linkLabel("https://drive.uc.cn/s/abc123") == "UC")
+    let post = TelegramSource.Post(id: 9, title: "某剧", text: "某剧", poster: nil, date: "", video: nil,
+                                   links: [.init(name: "", url: "https://drive.uc.cn/s/abc123?pwd=ab12#/list/share")])
+    let fields = try TelegramSource.details(post, channel: "RMDJ33")
+    let list = fields["vod_play_url"]?.string ?? ""
+    #expect(list.components(separatedBy: "#").count == 1)
+    #expect(list.contains("UC$https://drive.uc.cn/s/abc123?pwd=ab12"))
+}
