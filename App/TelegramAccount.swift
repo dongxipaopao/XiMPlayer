@@ -228,7 +228,7 @@ import UIKit
 
     private func failure(_ text: String) -> TVError { .unsupported(text) }
 
-    private func message(for error: Error) -> String {
+    private func message(for error: Swift.Error) -> String {
         #if canImport(TDLibKit)
         if let td = error as? TDLibKit.Error {
             // Telegram's own wording for the common sign-in failures, in Chinese.
