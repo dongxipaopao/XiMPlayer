@@ -171,6 +171,17 @@ public enum TelegramSource {
         return post.video == nil && post.links.isEmpty && (text.contains("http://") || text.contains("https://"))
     }
 
+    /// Whether a post matches a search query: every query word appears in
+    /// its title or text, ignoring case, spaces and punctuation.
+    static func matches(_ query: String, _ post: Post) -> Bool {
+        func normalized(_ text: String) -> String {
+            String(text.lowercased().unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) })
+        }
+        let haystack = normalized(post.title + " " + post.text)
+        let words = query.split(whereSeparator: { $0.isWhitespace }).map { normalized(String($0)) }.filter { !$0.isEmpty }
+        return !words.isEmpty && words.allSatisfy { haystack.contains($0) }
+    }
+
     /// Answers a spider request (`play`, `ids`, `wd`, or the home page) in TVBox's JSON.
     static func request(_ site: Site, params: [String: String], http: HTTPClient) async throws -> [String: JSONValue] {
         guard let channel = channel(of: site) else { throw TVError.invalidURL }
@@ -186,9 +197,12 @@ public enum TelegramSource {
         // Telegram searches the channel's whole history with `?q=`; every page keeps it, so `pg` walks the matches.
         let fetched = try await posts(channel: channel, page: page, query: searching ? query : nil, host: mirror, http: http)
         var shown = hidesPromo ? fetched.filter { !isPromo($0) } : fetched
+        // Some mirrors ignore ?q= and answer a search with the latest posts;
+        // only posts actually matching the query may show as search results.
+        if searching, let query { shown = shown.filter { matches(query, $0) } }
         // A channel whose every post trips the promo filter still browses: show them all
         // rather than an empty channel (some resource channels append ads to every post).
-        if shown.isEmpty, !fetched.isEmpty { shown = fetched }
+        if shown.isEmpty, !fetched.isEmpty, !searching { shown = fetched }
         let pageCount = Double(fetched.isEmpty ? page : 1000)
         if searching { return ["list": .array(shown.map { .object(videoFields($0)) }), "pagecount": .number(pageCount)] }
         if page == 1, fetched.isEmpty {
