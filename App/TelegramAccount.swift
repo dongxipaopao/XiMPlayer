@@ -42,7 +42,7 @@ import UIKit
     /// When the QR link on show arrived; TDLib rotates it frequently
     /// (a fresh authorizationStateWaitOtherDeviceConfirmation), and the
     /// page counts down from this and refreshes if no new link comes.
-    private(set) var qrUpdatedAt: Date?
+    private(set) var qrUpdatedAt: Foundation.Date?  // TDLibKit has its own Date
     /// How long one QR link is treated as live for the countdown.
     static let qrLifetime: TimeInterval = 30
     private(set) var accountName: String?
