@@ -4504,7 +4504,8 @@ extension VideoDetailView {
     private func changeSourceButton(_ embed: DetailEmbed) -> some View {
         let sourceName = SourceLabel(client.site.name).parts.first ?? client.site.name
         return Button(action: embed.changeSource) {
-            EpisodeDropdownLabel(title: sourceName).fixedSize()
+            // Explicit 换源 at the right of the episode header: opens the source list to pick from.
+            EpisodeDropdownLabel(title: L10n.text("Change Source") + " · " + sourceName).fixedSize()
         }
         .buttonStyle(.plain)
         .accessibilityHint(L10n.text("Change Source"))
@@ -4885,8 +4886,12 @@ extension VideoDetailView {
                 }
                 Spacer()
                 Button(action: embed.changeSource) {
+                    // Explicit 换源 at the right of the episode header: opens the playback
+                    // source list; picking one reloads this row with that source's episodes.
                     HStack(spacing: 8) {
-                        Text(SourceLabel(client.site.name).parts.first ?? client.site.name).lineLimit(1)
+                        Image(systemName: "arrow.triangle.2.circlepath").accessibilityHidden(true)
+                        Text(L10n.text("Change Source")).lineLimit(1)
+                        Text(SourceLabel(client.site.name).parts.first ?? client.site.name).lineLimit(1).opacity(0.7)
                         Image(systemName: "chevron.down").accessibilityHidden(true)
                     }
                 }

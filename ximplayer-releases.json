@@ -41,6 +41,17 @@
             "en": "The episode row drops the synopsis text, cards keep one height without overlap, and the focus frame matches the whole card as left/right walks the episodes.",
             "zh-Hans": "选集行去掉介绍文字，卡片统一高度不重叠，焦点框与整张卡匹配，遥控左右逐集移动。"
           }
+        },
+        {
+          "symbol": "arrow.triangle.2.circlepath",
+          "title": {
+            "en": "Change source beside episodes",
+            "zh-Hans": "选集旁换源"
+          },
+          "detail": {
+            "en": "A Change Source button at the right of the episode header opens the playback source list; picking one reloads the episodes from that source.",
+            "zh-Hans": "选集右边加「换源」按钮，点开播放源列表，点选后选集刷新为新源剧集。"
+          }
         }
       ]
     },

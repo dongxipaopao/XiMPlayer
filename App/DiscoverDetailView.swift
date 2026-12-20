@@ -1075,7 +1075,7 @@ private struct DiscoverSourcePicker: View {
                     Spacer()
                     Button(L10n.text("Done")) { dismiss() }.glassPill()
                 }
-                LazyVStack(spacing: 14) { options }
+                LazyVStack(spacing: 14) { options }.focusSection()
             }
             .padding(.horizontal, DiscoverLayout.gutter).padding(.vertical, 48)
         }
