@@ -17,6 +17,7 @@ struct SubtitleSourcesView: View {
     var body: some View {
         page
             .task { await reload() }
+            .onAppear { Task { await reload() } }
     }
 
     @ViewBuilder private var page: some View {
@@ -152,7 +153,8 @@ struct SubtitleSourcesView: View {
 struct SubtitleSourcePage: View {
     let item: SubtitleSourceItem
     @Environment(\.dismiss) private var dismiss
-    @State private var enabled = false
+    @State private var enabled: Bool
+    init(item: SubtitleSourceItem) { self.item = item; _enabled = State(initialValue: item.enabled) }
     @State private var values: [String: String] = [:]
     @State private var loaded = false
     @State private var checking = false
@@ -162,12 +164,17 @@ struct SubtitleSourcePage: View {
         page
             .task {
                 guard !loaded else { return }
-                enabled = item.enabled
+                // Read the current switch from the library, not the possibly
+                // stale row that opened this page.
+                if let current = await SubtitleSourceLibrary.shared.items().first(where: { $0.id == item.id }) {
+                    enabled = current.enabled
+                }
                 values = await SubtitleSourceLibrary.shared.values(for: item.id)
                 loaded = true
             }
             .onChange(of: enabled) { _, on in
-                guard loaded else { return }
+                // Persist every toggle, even one made before the keys finish
+                // loading; returning must keep the switch as left.
                 Task { await SubtitleSourceLibrary.shared.setEnabled(item.id, on) }
             }
             .onChange(of: values) { _, new in

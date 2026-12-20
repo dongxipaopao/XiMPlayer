@@ -20,8 +20,8 @@ public struct SubtitleSourceItem: Codable, Hashable, Sendable, Identifiable {
     }
 }
 
-/// The sources the viewer can turn on (#576 M2): those that come with the app (off until the viewer turns them on
-/// and gives a key) and scripts added by address. Their keys live in the Keychain (`SubtitleCredentialStore`).
+/// The sources the viewer can turn on (#576 M2): those that come with the app (on by default;
+/// a key is still needed where the source asks for one) and scripts added by address. Their keys live in the Keychain (`SubtitleCredentialStore`).
 public actor SubtitleSourceLibrary {
     public static let shared = SubtitleSourceLibrary()
     /// The scripts that ship with the app.
@@ -147,9 +147,14 @@ public actor SubtitleSourceLibrary {
         guard !loadedBuiltIns else { return }
         loadedBuiltIns = true
         var changed = false
+        // Subtitle sources are on by default, all of them. Installs from when
+        // they defaulted off (or a toggle was lost) are turned on once; a
+        // later manual off is kept.
+        let defaultAllOnKey = "subtitleSources.defaultAllOn.v1"
+        let turnAllOn = !UserDefaults.standard.bool(forKey: defaultAllOnKey)
         for id in Self.builtIns {
             guard let provider = try? await provider(id) else { continue }
-            let enabled = saved.first { $0.id == id }?.enabled ?? false
+            let enabled = turnAllOn ? true : (saved.first { $0.id == id }?.enabled ?? true)
             let item = SubtitleSourceItem(provider.manifest, builtIn: true, enabled: enabled, origin: nil)
             if saved.first(where: { $0.id == id }) != item {
                 saved.removeAll { $0.id == id }
@@ -158,6 +163,7 @@ public actor SubtitleSourceLibrary {
             }
         }
         if changed { save() }
+        if turnAllOn { UserDefaults.standard.set(true, forKey: defaultAllOnKey) }
     }
 
     /// An added script whose kept copy is gone (tvOS clears Caches when it needs room), fetched again from its address.
