@@ -130,10 +130,30 @@ private let telegramPreview = """
 }
 
 @Test func telegramPagesTryProxiesBeforeTheOfficialSite() {
+    // Tiered (R17): the mirror form and t.me race first; the prefix form and
+    // Telegram's other spellings only run when the first tier settled empty.
+    let tiers = TelegramSource.candidateTiers("s/ucquark", host: "t.me", proxies: ["https://tg.example"])
+        .map { $0.map(\.absoluteString) }
+    #expect(tiers == [["https://tg.example/s/ucquark", "https://t.me/s/ucquark"],
+                      ["https://tg.example/https://t.me/s/ucquark",
+                       "https://telegram.me/s/ucquark", "https://telegram.dog/s/ucquark"]])
     let urls = TelegramSource.candidates("s/ucquark", host: "t.me", proxies: ["https://tg.example"]).map(\.absoluteString)
-    #expect(urls == ["https://tg.example/s/ucquark", "https://tg.example/https://t.me/s/ucquark", "https://t.me/s/ucquark"])
-    let post = TelegramSource.candidates("ucquark/5", query: [URLQueryItem(name: "embed", value: "1")], host: "t.me", proxies: ["https://tg.example"]).map(\.absoluteString)
-    #expect(post == ["https://tg.example/https://t.me/ucquark/5?embed=1", "https://t.me/ucquark/5?embed=1"])
+    #expect(urls == tiers.flatMap { $0 })
+    let post = TelegramSource.candidateTiers("ucquark/5", query: [URLQueryItem(name: "embed", value: "1")], host: "t.me", proxies: ["https://tg.example"])
+        .map { $0.map(\.absoluteString) }
+    #expect(post == [["https://tg.example/https://t.me/ucquark/5?embed=1", "https://t.me/ucquark/5?embed=1"],
+                     ["https://telegram.me/ucquark/5?embed=1", "https://telegram.dog/ucquark/5?embed=1"]])
+    // The four defaults: five routes in the first tier (gendago second), six behind them.
+    let defaults = TelegramSource.candidateTiers("s/ucquark", host: "t.me", proxies: TelegramSource.defaultProxies)
+        .map { $0.map(\.absoluteString) }
+    #expect(defaults[0] == ["https://tg.beipao.dpdns.org/s/ucquark", "https://tg.gendago.cc/s/ucquark",
+                            "https://tg1.beipao.dpdns.org/s/ucquark", "https://tg0.beipao.dpdns.org/s/ucquark",
+                            "https://t.me/s/ucquark"])
+    #expect(defaults[1] == ["https://tg.beipao.dpdns.org/https://t.me/s/ucquark",
+                            "https://tg.gendago.cc/https://t.me/s/ucquark",
+                            "https://tg1.beipao.dpdns.org/https://t.me/s/ucquark",
+                            "https://tg0.beipao.dpdns.org/https://t.me/s/ucquark",
+                            "https://telegram.me/s/ucquark", "https://telegram.dog/s/ucquark"])
     #expect(TelegramSource.candidates("s/ucquark", host: "mirror.example", proxies: ["https://tg.example"]).map(\.absoluteString) == ["https://mirror.example/s/ucquark"])
     #expect(TelegramSource.proxies("https://a.example/\nhttp://bad.example, https://b.example") == ["https://a.example", "https://b.example"])
     // Four defaults race together, tg.gendago.cc second.
@@ -410,4 +430,119 @@ private let telegramPreview = """
     #expect(post.links.first?.name == "夸克")
     #expect(post.links.last?.name == "百度网盘")
     #expect(TelegramSource.video(in: #"<meta property='og:video:secure_url' content='https://cdn.example.com/og.mp4'>"#) == "https://cdn.example.com/og.mp4")
+}
+
+// R17: a join page never wins, the second tier runs only when the first
+// settled with nothing usable, and a withheld preview says so with the
+// channel's address instead of reporting an empty channel.
+@Test func telegramTieredRaceAndWithheldPreview() async throws {
+    // Only a winning page (posts / definitive-empty) stops the tiers.
+    #expect(!TelegramSource.needsNextTier(.won(telegramPreview)))
+    #expect(TelegramSource.needsNextTier(.fallback("<div class=\"tgme_page_title\">x</div>")))
+    #expect(TelegramSource.needsNextTier(.failed(TVError.invalidURL)))
+    // Browser headers: Chinese first, html accept, the asked site's own referer.
+    let headers = TelegramSource.requestHeaders(referer: "https://tg.example/")
+    #expect(headers["Accept-Language"] == "zh-CN,zh;q=0.9,en;q=0.8")
+    #expect(headers["Accept"]?.contains("text/html") == true)
+    #expect(headers["Referer"] == "https://tg.example/")
+    #expect(headers["User-Agent"] == TelegramSource.userAgent)
+    // The withheld wording carries the channel address; an empty real preview keeps the old one.
+    let withheld = TelegramSource.withheldError(channel: "RMDJ33").errorDescription ?? ""
+    #expect(withheld.contains("https://t.me/RMDJ33"))
+    #expect(withheld.contains("withholding") || withheld.contains("扣留"))
+    #expect(TelegramSource.channelAddress(in: withheld)?.absoluteString == "https://t.me/RMDJ33")
+    #expect(TelegramSource.channelAddress(in: "no address here") == nil)
+    let join = "<div class=\"tgme_page_title\">频道</div>"
+    #expect(TelegramSource.emptyPreviewError(channel: "RMDJ33", html: join).errorDescription == withheld)
+    let shell = "<div class=\"tgme_channel_info\"></div>"
+    #expect(TelegramSource.emptyPreviewError(channel: "RMDJ33", html: shell).errorDescription != withheld)
+
+    let joinPage = "<html><head><title>Telegram: Contact @RMDJ33</title></head><body>"
+        + "<div class=\"tgme_page\"><div class=\"tgme_page_title\">频道</div>"
+        + "<a href=\"/s/RMDJ33\">Preview channel</a></div></body></html>"
+    let proxies = ["https://tg.example"]
+    func http() -> HTTPClient {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [TelegramStubProtocol.self]
+        return HTTPClient(session: URLSession(configuration: configuration))
+    }
+
+    // First tier all join pages; a second-tier spelling carries the posts.
+    TelegramStubProtocol.reset { url in url.host() == "telegram.me" ? telegramPreview : joinPage }
+    let info = try await TelegramSource.lookup("RMDJ33", http: http(), proxies: proxies)
+    #expect(info.posts == 2)
+    let asked = TelegramStubProtocol.requests
+    #expect(asked.contains { $0.url?.host() == "telegram.me" })
+    #expect(asked.contains { $0.url?.absoluteString == "https://tg.example/https://t.me/s/RMDJ33" })
+    // Every request went out as a Chinese-first browser navigation.
+    for request in asked {
+        #expect(request.value(forHTTPHeaderField: "Accept-Language") == "zh-CN,zh;q=0.9,en;q=0.8")
+        #expect(request.value(forHTTPHeaderField: "Accept")?.contains("text/html") == true)
+        #expect(request.value(forHTTPHeaderField: "Referer") == "https://\(request.url!.host()!)/")
+    }
+
+    // Posts in the first tier win at once: the second tier never runs.
+    TelegramStubProtocol.reset { url in url.host() == "tg.example" ? telegramPreview : joinPage }
+    let direct = try await TelegramSource.lookup("RMDJ33", http: http(), proxies: proxies)
+    #expect(direct.posts == 2)
+    #expect(!TelegramStubProtocol.requests.contains {
+        $0.url?.host() == "telegram.me" || $0.url?.host() == "telegram.dog"
+            || $0.url?.absoluteString.contains("/https://") == true
+    })
+
+    // Every route a join page: the withheld error, address included.
+    TelegramStubProtocol.reset { _ in joinPage }
+    do {
+        _ = try await TelegramSource.lookup("RMDJ33", http: http(), proxies: proxies)
+        Issue.record("a withheld preview must not look like a channel")
+    } catch {
+        #expect(error.localizedDescription.contains("https://t.me/RMDJ33"))
+    }
+
+    // A search with no matches is still an ordinary empty result, not an error;
+    // the same search against join pages reports the withheld preview.
+    let site = TelegramSource.browseSite("RMDJ33")
+    let noMatches = "<div class=\"tgme_channel_info\"></div><div class=\"tme_no_messages_found\">No messages found</div>"
+    TelegramStubProtocol.reset { _ in noMatches }
+    let empty = try await TelegramSource.request(site, params: ["wd": "不存在"], http: http())
+    #expect(empty["list"]?.array?.isEmpty == true)
+    TelegramStubProtocol.reset { _ in joinPage }
+    do {
+        _ = try await TelegramSource.request(site, params: ["wd": "不存在"], http: http())
+        Issue.record("a withheld preview must not look like a search with no matches")
+    } catch {
+        #expect(error.localizedDescription.contains("https://t.me/RMDJ33"))
+    }
+    TelegramStubProtocol.reset { _ in joinPage }
+}
+
+/// Answers every request from a handler the test installs, recording what was asked.
+private final class TelegramStubProtocol: URLProtocol, @unchecked Sendable {
+    private static let lock = NSLock()
+    private nonisolated(unsafe) static var handler: (@Sendable (URL) -> String)?
+    private nonisolated(unsafe) static var recorded: [URLRequest] = []
+
+    static func reset(_ handler: @escaping @Sendable (URL) -> String) {
+        lock.withLock { self.handler = handler; recorded = [] }
+    }
+    static var requests: [URLRequest] { lock.withLock { recorded } }
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        let (handler, url) = Self.lock.withLock { () -> ((@Sendable (URL) -> String)?, URL?) in
+            Self.recorded.append(request)
+            return (Self.handler, request.url)
+        }
+        guard let handler, let url else {
+            client?.urlProtocol(self, didFailWithError: URLError(.badURL)); return
+        }
+        let body = handler(url)
+        client?.urlProtocol(self, didReceive: HTTPURLResponse(url: url, statusCode: 200,
+                                                               httpVersion: "HTTP/1.1", headerFields: [:])!,
+                            cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data(body.utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+    override func stopLoading() {}
 }

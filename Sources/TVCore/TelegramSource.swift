@@ -17,6 +17,16 @@ public enum TelegramSource {
     /// bot checks in front of some mirrors (tg.gendago.cc sits behind one) refuse
     /// while the same page opens in a browser.
     static let userAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36"
+    /// The headers a preview read carries: a browser navigating, in Chinese
+    /// first. Some mirrors' bot checks and Telegram's own preview both answer
+    /// differently to a bare request with no `Accept`/`Accept-Language` than
+    /// to the browser the user agent claims to be; the referer stays the site
+    /// being asked, never t.me's sent to a mirror.
+    static func requestHeaders(referer: String) -> [String: String] {
+        ["User-Agent": userAgent, "Referer": referer,
+         "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+         "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8"]
+    }
     /// Where the channel's preview is read: Telegram's own site, or the web mirror the viewer gave (reachable without a VPN).
     static func origin(of url: URL) -> String {
         guard let host = url.host()?.lowercased(), !officialHosts.contains(host) else { return "t.me" }
@@ -93,11 +103,13 @@ public enum TelegramSource {
 
     /// Whether a public channel exists and what it is called, from its preview page.
     public static func lookup(_ channel: String, http: HTTPClient = HTTPClient()) async throws -> ChannelInfo {
-        let html = try await previewHTML(channel: channel, host: "t.me", http: http)
+        try await lookup(channel, http: http, proxies: proxies())
+    }
+
+    static func lookup(_ channel: String, http: HTTPClient, proxies: [String]) async throws -> ChannelInfo {
+        let html = try await previewHTML(channel: channel, host: "t.me", http: http, proxies: proxies)
         let found = posts(in: html, channel: channel)
-        guard !found.isEmpty else {
-            throw TVError.unsupported(L10n.text("This Telegram channel's public preview is empty. Only public channels can be added, and some public channels do not show their posts in the web preview."))
-        }
+        guard !found.isEmpty else { throw emptyPreviewError(channel: channel, html: html) }
         var title = first("<title>([^<]+)</title>", in: html) ?? channel
         title = HTMLText.plain(title).replacingOccurrences(of: " – Telegram", with: "")
             .replacingOccurrences(of: " - Telegram", with: "")
@@ -209,6 +221,9 @@ public enum TelegramSource {
             html = try await fetchPage("s/\(channel)", query: items, host: host, http: http)
         }
         let page = Array(posts(in: html, channel: channel).reversed())
+        if before == nil, page.isEmpty, pageKind(html) == .join || pageKind(html) == .other {
+            throw withheldError(channel: channel)
+        }
         let shown = page.filter { $0.video != nil && (!hidesPromo || !isPromo($0)) }
         return (shown.map { FeedPost(id: $0.id, title: $0.title, date: $0.date, video: $0.video!) }, page.last?.id)
     }
@@ -501,14 +516,20 @@ public enum TelegramSource {
             if let before { items.append(URLQueryItem(name: "before", value: String(before))) }
             let html = try await fetchPage("s/\(channel)", query: items, host: host, http: http)
             shown = Array(posts(in: html, channel: channel).reversed())
-            if shown.isEmpty, query == nil, before == nil, pageKind(html) != .preview {
+            if shown.isEmpty, before == nil, pageKind(html) == .join || pageKind(html) == .other {
                 // Some channels answer the plain preview with a join page but serve posts
                 // to the search form of the same page; try that before giving up. A real
-                // preview page with no posts (an empty channel) needs no second read.
-                if let retry = try? await fetchPage("s/\(channel)", query: [URLQueryItem(name: "q", value: "")], host: host, http: http) {
+                // preview page with no posts (an empty channel, a search with no matches)
+                // needs no second read and stays an ordinary empty result.
+                if query == nil,
+                   let retry = try? await fetchPage("s/\(channel)", query: [URLQueryItem(name: "q", value: "")], host: host, http: http) {
                     let retried = Array(posts(in: retry, channel: channel).reversed())
                     if !retried.isEmpty { shown = retried }
                 }
+                // Every egress answered with the join page: Telegram is withholding this
+                // channel's public preview. Say so (with the channel's address) instead
+                // of reporting an empty channel or a search with no matches.
+                if shown.isEmpty { throw withheldError(channel: channel) }
             }
             guard let oldest = shown.last?.id else { return [] }
             before = oldest
@@ -528,10 +549,10 @@ public enum TelegramSource {
     /// The channel's preview page: the plain form, and when that answers with a join
     /// page (or anything that is not a preview) and no posts, the search form of the
     /// same page, which some such channels do serve posts to.
-    private static func previewHTML(channel: String, host: String, http: HTTPClient) async throws -> String {
-        let html = try await fetchPage("s/\(channel)", host: host, http: http)
+    private static func previewHTML(channel: String, host: String, http: HTTPClient, proxies: [String] = proxies()) async throws -> String {
+        let html = try await fetchPage("s/\(channel)", host: host, http: http, proxies: proxies)
         guard posts(in: html, channel: channel).isEmpty, pageKind(html) != .preview,
-              let retry = try? await fetchPage("s/\(channel)", query: [URLQueryItem(name: "q", value: "")], host: host, http: http),
+              let retry = try? await fetchPage("s/\(channel)", query: [URLQueryItem(name: "q", value: "")], host: host, http: http, proxies: proxies),
               !posts(in: retry, channel: channel).isEmpty else { return html }
         return retry
     }
@@ -622,27 +643,50 @@ public enum TelegramSource {
         }
     }
 
-    /// Every address a t.me page may be read from, best first. A mirror the source names is used alone. Otherwise each
-    /// proxy is tried in its prefix form (`https://proxy/https://t.me/<page>`, how GitHub mirrors work) and then as a
-    /// mirror (`https://proxy/<page>`), and t.me itself comes last.
-    static func candidates(_ path: String, query: [URLQueryItem] = [], host: String, proxies: [String] = proxies()) -> [URL] {
+    /// Every address a t.me page may be read from, in racing tiers. A mirror the
+    /// source names is used alone (one tier, one address). Otherwise a channel
+    /// page (`s/<channel>`) races lean first: each proxy's mirror form
+    /// (`https://proxy/s/<channel>`, the form the default proxies serve) plus
+    /// t.me itself — five routes with the four defaults. The prefix form
+    /// (`https://proxy/https://t.me/s/<channel>`, how GitHub mirrors work) used
+    /// to race in the same breath, nine routes at once; on a phone (in
+    /// LiveContainer especially) they starved each other of bandwidth, and the
+    /// one slow route actually carrying posts could time out and be dropped.
+    /// So the prefix forms, and Telegram's other spellings of the same preview
+    /// (`telegram.me/s/…`, `telegram.dog/s/…`), form a second tier that only
+    /// runs when the first settled with nothing but join pages, unusable pages
+    /// or failures. A page with posts, or a definitive-empty preview, wins its
+    /// tier at once and the next tier never runs. A post page (`<channel>/<id>`)
+    /// has no mirror form: its first tier is the prefix forms plus t.me, as
+    /// before, with the other official spellings behind them.
+    static func candidateTiers(_ path: String, query: [URLQueryItem] = [], host: String, proxies: [String] = proxies()) -> [[URL]] {
         func url(_ host: String) -> URL? {
             var components = URLComponents()
             components.scheme = "https"; components.host = host; components.path = "/" + path
             if !query.isEmpty { components.queryItems = query }
             return components.url
         }
-        guard host == "t.me" else { return [url(host)].compactMap { $0 } }
+        guard host == "t.me" else { return [url(host)].compactMap { $0 }.map { [$0] } }
         guard let direct = url("t.me") else { return [] }
-        var found: [URL] = []
-        for proxy in proxies {
-            // The mirror form first for channel pages: it is the form the default proxy serves,
-            // and the prefix form can hang until its timeout on some networks (a phone in
-            // LiveContainer) while the mirror answers at once.
-            if path.hasPrefix("s/"), let proxyHost = URL(string: proxy)?.host(), let mirrored = url(proxyHost) { found.append(mirrored) }
-            if let prefixed = URL(string: proxy + "/" + direct.absoluteString) { found.append(prefixed) }
+        let prefixed = proxies.compactMap { URL(string: $0 + "/" + direct.absoluteString) }
+        let spellings = ["telegram.me", "telegram.dog"].compactMap { url($0) }
+        var tiers: [[URL]]
+        if path.hasPrefix("s/") {
+            let mirrored = proxies.compactMap { proxy in URL(string: proxy)?.host().flatMap { url($0) } }
+            tiers = [mirrored + [direct], prefixed + spellings]
+        } else {
+            tiers = [prefixed + [direct], spellings]
         }
-        return found + [direct]
+        // No address races twice, within a tier or across tiers (a custom proxy
+        // can spell a default, or telegram.me itself).
+        var seen = Set<String>()
+        return tiers.map { tier in tier.filter { seen.insert($0.absoluteString.lowercased()).inserted } }
+            .filter { !$0.isEmpty }
+    }
+
+    /// Every candidate address, tier after tier (see `candidateTiers`).
+    static func candidates(_ path: String, query: [URLQueryItem] = [], host: String, proxies: [String] = proxies()) -> [URL] {
+        candidateTiers(path, query: query, host: host, proxies: proxies).flatMap { $0 }
     }
 
     /// What a fetched page is. Measured 2026-12-20 on a channel whose preview
@@ -670,42 +714,113 @@ public enum TelegramSource {
         pageKind(html) == .preview && html.contains("tme_no_messages")
     }
 
+    /// The channel's own address, for opening it in Telegram itself.
+    public static func channelAddress(_ channel: String) -> String { "https://t.me/\(channel)" }
+
+    /// The channel address an error message carries (see `withheldError`), for
+    /// the error UI's open-in-Telegram button; nil when it carries none.
+    public static func channelAddress(in text: String) -> URL? {
+        guard let range = text.range(of: "https://t.me/") else { return nil }
+        let name = text[range.upperBound...].prefix { $0.isLetter || $0.isNumber || $0 == "_" }
+        guard isUsername(String(name)) else { return nil }
+        return URL(string: channelAddress(String(name)))
+    }
+
+    /// Every egress answered with the join page and no posts: Telegram withholds
+    /// this channel's public preview from the networks asking (measured
+    /// 2026-12-20; changing the user agent, the official host spelling or the
+    /// embed form did not change it). Being able to read the channel signed in
+    /// to Telegram does not mean its public preview carries posts, and without
+    /// a signed-in (MTProto) session there is nothing more to read here — so
+    /// the message says that plainly and carries the channel's address, which
+    /// the error UI turns into an "open in Telegram" button (the address stays
+    /// readable as text where it cannot be tapped, e.g. on tvOS).
+    static func withheldError(channel: String) -> TVError {
+        .unsupported(L10n.text("Telegram is withholding this channel's public preview: every route answered with the join page and no posts. Reading it signed in to Telegram does not mean the public preview shows posts, so XiMPlayer can't list it without a Telegram sign-in. Open it in Telegram: %@",
+                               channelAddress(channel)))
+    }
+
+    /// No posts on a page that is a real preview (an empty channel) keeps the
+    /// old wording; a join page means the preview is withheld, above.
+    static func emptyPreviewError(channel: String, html: String) -> TVError {
+        if pageKind(html) == .join || pageKind(html) == .other { return withheldError(channel: channel) }
+        return .unsupported(L10n.text("This Telegram channel's public preview is empty. Only public channels can be added, and some public channels do not show their posts in the web preview."))
+    }
+
+    /// How one tier's race settled: a page that wins outright (posts, or a
+    /// definitive-empty preview), only fallback pages (join page, preview
+    /// shell, anything unusable), or nothing but failures.
+    enum RaceOutcome {
+        case won(String)
+        case fallback(String)
+        case failed(Error)
+    }
+
+    /// Whether a settled tier sends the read on to the next one: anything but
+    /// a winning page does, so a join page never ends the search while a
+    /// route that might carry the posts is still untried.
+    static func needsNextTier(_ outcome: RaceOutcome) -> Bool {
+        if case .won = outcome { return false }
+        return true
+    }
+
     /// The first candidate that answers with a page carrying channel posts or a video; the last error otherwise.
-    /// Candidates race: tried one by one, a hanging prefix form or a direct t.me read burned its whole
-    /// timeout before the working mirror was reached, which read as "the proxy doesn't work" in
-    /// LiveContainer while the same page opened on tvOS.
+    /// Candidates race in tiers (see `candidateTiers`): tried one by one, a hanging prefix form or a direct
+    /// t.me read burned its whole timeout before the working mirror was reached, which read as "the proxy
+    /// doesn't work" in LiveContainer while the same page opened on tvOS; raced all at once, nine routes
+    /// starved each other the same way.
     ///
-    /// A join page never wins the race. Whether a channel's preview is served
+    /// A join page never wins a race. Whether a channel's preview is served
     /// depends on the egress asking: one proxy (or t.me itself, when it is
     /// reachable at all) can answer with the join page at once while another
     /// proxy is still bringing the posts. Accepting the first empty page —
     /// t.me's used to be accepted unconditionally — showed such a channel as
     /// empty even though a slower candidate had its posts. Join and other
-    /// unusable pages are kept only as a fallback, returned once every
-    /// candidate has settled, so the caller still reports an empty preview
+    /// unusable pages are kept only as a fallback, returned once every tier
+    /// has settled, so the caller still reports a withheld/empty preview
     /// rather than a proxy error; a definitive-empty preview page (a search
     /// with no matches) still answers at once, from any candidate.
-    private static func fetchPage(_ path: String, query: [URLQueryItem] = [], host: String, http: HTTPClient) async throws -> String {
-        let urls = candidates(path, query: query, host: host)
-        guard urls.count > 1 else {
-            guard let url = urls.first else { throw TVError.invalidURL }
+    private static func fetchPage(_ path: String, query: [URLQueryItem] = [], host: String, http: HTTPClient, proxies: [String] = proxies()) async throws -> String {
+        let tiers = candidateTiers(path, query: query, host: host, proxies: proxies)
+        guard tiers.flatMap({ $0 }).count > 1 else {
+            guard let url = tiers.first?.first else { throw TVError.invalidURL }
             let html = try await fetch(url, host: host, http: http)
             // A mirror the source names is read alone, but when it answers with a
             // join page its egress is one Telegram withholds the preview from;
-            // the full race may reach an egress that is served the posts. Only a
-            // page with posts, or a real preview page, replaces the mirror's.
+            // the full tiered race may reach an egress that is served the posts.
+            // Only a page with posts, or a real preview page, replaces the mirror's.
             if host != "t.me", pageKind(html) == .join || pageKind(html) == .other,
-               let raced = try? await race(candidates(path, query: query, host: "t.me"), host: "t.me", http: http),
+               let raced = try? await fetchPage(path, query: query, host: "t.me", http: http, proxies: proxies),
                pageKind(raced) == .posts || pageKind(raced) == .preview {
                 return raced
             }
             return html
         }
-        return try await race(urls, host: host, http: http)
+        var fallback: String?
+        var fallbackKind = PageKind.other
+        var failure: Error = TVError.invalidURL
+        for tier in tiers {
+            switch await race(tier, host: host, http: http) {
+            case .won(let html):
+                return html
+            case .fallback(let html):
+                // A preview shell outranks a join page as the fallback, across
+                // tiers as within one; the first page of the best kind is kept.
+                let kind = pageKind(html)
+                if fallback == nil || (kind == .preview && fallbackKind != .preview) {
+                    fallback = html
+                    fallbackKind = kind
+                }
+            case .failed(let error):
+                failure = error
+            }
+        }
+        if let fallback { return fallback }
+        throw failure
     }
 
-    private static func race(_ urls: [URL], host: String, http: HTTPClient) async throws -> String {
-        try await withThrowingTaskGroup(of: Result<String, Error>.self) { group in
+    private static func race(_ urls: [URL], host: String, http: HTTPClient) async -> RaceOutcome {
+        await withTaskGroup(of: Result<String, Error>.self) { group in
             for url in urls {
                 group.addTask {
                     do { return .success(try await fetch(url, host: host, http: http)) }
@@ -715,16 +830,14 @@ public enum TelegramSource {
             var fallback: String?
             var fallbackKind = PageKind.other
             var failure: Error = TVError.invalidURL
-            for try await result in group {
+            for await result in group {
                 switch result {
                 case .success(let html):
                     let kind = pageKind(html)
                     if kind == .posts || isDefinitiveEmpty(html) {
                         group.cancelAll()
-                        return html
+                        return .won(html)
                     }
-                    // A preview shell outranks a join page as the fallback; the
-                    // first page of the best kind seen is the one kept.
                     if fallback == nil || (kind == .preview && fallbackKind != .preview) {
                         fallback = html
                         fallbackKind = kind
@@ -733,8 +846,8 @@ public enum TelegramSource {
                     failure = error
                 }
             }
-            if let fallback { return fallback }
-            throw failure
+            if let fallback { return .fallback(fallback) }
+            return .failed(failure)
         }
     }
 
@@ -751,7 +864,7 @@ public enum TelegramSource {
         // agent (see `userAgent`) and that site's own referer, not t.me's sent
         // to a mirror.
         let referer = url.host().map { "https://\($0)/" } ?? "https://\(host)/"
-        let (data, _) = try await http.get(url, headers: ["User-Agent": userAgent, "Referer": referer])
+        let (data, _) = try await http.get(url, headers: requestHeaders(referer: referer))
         guard let text = String(data: data, encoding: .utf8) else {
             throw TVError.unsupported(L10n.text("Telegram returned a page Yingxia can't read."))
         }

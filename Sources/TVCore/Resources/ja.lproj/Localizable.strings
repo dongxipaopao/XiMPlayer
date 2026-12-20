@@ -2250,6 +2250,8 @@
 "This Telegram post is no longer in the channel's public preview." = "この Telegram 投稿はチャンネルの公開プレビューにありません。";
 "This Telegram post has no playable video." = "この Telegram 投稿には再生できる動画がありません。";
 "Telegram post" = "Telegram 投稿";
+"Telegram is withholding this channel's public preview: every route answered with the join page and no posts. Reading it signed in to Telegram does not mean the public preview shows posts, so XiMPlayer can't list it without a Telegram sign-in. Open it in Telegram: %@" = "Telegram はこのチャンネルの公開プレビューを出していません。すべての経路が参加ページのみを返し、投稿がありません。Telegram にログインして読めることと、公開プレビューに投稿が出ることは別です。Telegram へのログインなしでは XiMPlayer はこのチャンネルを表示できません。Telegram で開く: %@";
+"Open in Telegram" = "Telegram で開く";
 "Latest" = "最新";
 "The video's own subtitles are under the speech bubble button." = "動画に含まれる字幕は吹き出しボタンにあります。";
 "Remove from Recently Played" = "最近再生した項目から削除";

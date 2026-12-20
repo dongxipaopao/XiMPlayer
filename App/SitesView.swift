@@ -1377,6 +1377,7 @@ private struct HiddenSourceRow: View {
 /// swiping (iOS) or pressing Up/Down (tvOS) to move through them.
 private struct TelegramFeedButton: View {
     @Environment(Store.self) private var store
+    @Environment(\.openURL) private var openURL
     let site: Site
     @State private var opening = false
     @State private var problem: String?
@@ -1397,7 +1398,13 @@ private struct TelegramFeedButton: View {
             .controlButton(prominent: true)
             #endif
             .accessibilityIdentifier("site.telegramFeed")
-            if let problem { Text(problem).font(.subheadline).foregroundStyle(.secondary) }
+            if let problem {
+                Text(problem).font(.subheadline).foregroundStyle(.secondary)
+                if let address = TelegramSource.channelAddress(in: problem) {
+                    Button { openURL(address) } label: { Label(L10n.text("Open in Telegram"), systemImage: "paperplane") }
+                        .controlButton()
+                }
+            }
         }
     }
 
@@ -1623,6 +1630,7 @@ struct TelegramChannelSearchView: View {
     @State private var busy = false
     @State private var error: String?
     @State private var history: [String] = UserDefaults.standard.stringArray(forKey: "telegram.channelHistory") ?? []
+    @Environment(\.openURL) private var openURL
     #if os(tvOS)
     @FocusState private var queryFocused: Bool
     #endif
@@ -1653,7 +1661,14 @@ struct TelegramChannelSearchView: View {
                     HStack(spacing: 12) { ProgressView(); Text("正在打开频道预览…").font(.subheadline).foregroundStyle(.secondary) }
                         .padding(.vertical, 24)
                 } else if let error {
-                    EmptyResults(symbol: "exclamationmark.triangle", title: "频道打开失败", message: error)
+                    // A withheld preview's error carries the channel's address: offer
+                    // opening it in Telegram (focusable on tvOS, where the address in
+                    // the message itself stays readable as text).
+                    let address = TelegramSource.channelAddress(in: error)
+                    EmptyResults(symbol: "exclamationmark.triangle", title: "频道打开失败", message: error,
+                                 action: address == nil ? nil : L10n.text("Open in Telegram"),
+                                 actionSymbol: "paperplane",
+                                 perform: address.map { url in { openURL(url) } })
                 } else if !searched {
                     if !history.isEmpty {
                         Text(L10n.text("Recent searches")).font(.subheadline).foregroundStyle(.secondary)
@@ -1894,13 +1909,20 @@ struct SiteBrowseView: View {
                         }
                         if initialLoading { PosterSkeletonGrid().loadingFocus { dismiss() } }
                         if let error = browser.error {
+                            // A Telegram channel whose public preview is withheld: the
+                            // error itself is the message (it carries the channel's
+                            // address), with a button that opens it in Telegram.
+                            let telegramAddress = site.isTelegram ? TelegramSource.channelAddress(in: error) : nil
                             ErrorState(
                                 title: L10n.text("Unable to load this source"),
-                                message: L10n.text("Try again, or choose another source to keep watching."),
+                                message: telegramAddress == nil
+                                    ? L10n.text("Try again, or choose another source to keep watching.")
+                                    : error,
                                 details: error,
                                 retry: { startRequest { await browser.load(browser.request, client: client) } },
                                 goBack: { dismiss() },
-                                busy: browser.busy
+                                busy: browser.busy,
+                                link: telegramAddress.map { (title: L10n.text("Open in Telegram"), url: $0) }
                             )
                             .padding(.vertical, browser.videos.isEmpty ? 24 : 8)
                         }

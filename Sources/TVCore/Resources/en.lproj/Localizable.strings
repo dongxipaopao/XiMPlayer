@@ -2250,6 +2250,8 @@
 "This Telegram post is no longer in the channel's public preview." = "This Telegram post is no longer in the channel's public preview.";
 "This Telegram post has no playable video." = "This Telegram post has no playable video.";
 "Telegram post" = "Telegram post";
+"Telegram is withholding this channel's public preview: every route answered with the join page and no posts. Reading it signed in to Telegram does not mean the public preview shows posts, so XiMPlayer can't list it without a Telegram sign-in. Open it in Telegram: %@" = "Telegram is withholding this channel's public preview: every route answered with the join page and no posts. Reading it signed in to Telegram does not mean the public preview shows posts, so XiMPlayer can't list it without a Telegram sign-in. Open it in Telegram: %@";
+"Open in Telegram" = "Open in Telegram";
 "Latest" = "Latest";
 "The video's own subtitles are under the speech bubble button." = "The video's own subtitles are under the speech bubble button.";
 "Remove from Recently Played" = "Remove from Recently Played";

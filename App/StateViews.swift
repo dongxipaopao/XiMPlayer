@@ -220,9 +220,13 @@ struct ErrorState: View {
     var goBack: (() -> Void)?
     var busy = false
     var backTitle = L10n.text("Back to sources")
+    /// A way out to another app or page (a Telegram channel whose public preview is withheld):
+    /// a focusable/tappable button on both platforms, its address also readable in the details.
+    var link: (title: String, url: URL)? = nil
+    @Environment(\.openURL) private var openURL
 
     var body: some View {
-        StateMessage(symbol: symbol, title: title, message: message, tone: .problem, details: details, hasActions: retry != nil || next != nil || goBack != nil) {
+        StateMessage(symbol: symbol, title: title, message: message, tone: .problem, details: details, hasActions: retry != nil || next != nil || goBack != nil || link != nil) {
             if let retry {
                 Button(action: retry) { Label(retryTitle, systemImage: retrySymbol).padding(.horizontal, 12) }
                     .controlButton(prominent: true).disabled(busy)
@@ -230,6 +234,10 @@ struct ErrorState: View {
             if let next {
                 Button(action: next.perform) { Label(next.title, systemImage: next.symbol).padding(.horizontal, 8) }
                     .controlButton().disabled(busy)
+            }
+            if let link {
+                Button { openURL(link.url) } label: { Label(link.title, systemImage: "paperplane").padding(.horizontal, 8) }
+                    .controlButton()
             }
             if let goBack {
                 Button(action: goBack) { Text(backTitle).padding(.horizontal, 8) }.controlButton()
