@@ -653,6 +653,9 @@ extension QuarkFiles {
         guard let first = await previewLink(file, share: share, stoken: stoken), let url = URL(string: first) else { return nil }
         let uc = service == .uc
         let headers = uc ? shareHeaders(url) : ["User-Agent": Self.userAgent]
+        if uc {
+            if await probedLink(url, headers: headers).refused { return nil }
+        }
         let source = CloudStreams.Source(url: url, headers: headers, length: Int(file.size), name: file.name)
         return CloudStreams.register(source, parallel: uc ? DriveThreads.uc.count : nil) { [self] in
             if let fresh = await previewLink(file, share: share, stoken: stoken), let next = URL(string: fresh) {
@@ -744,7 +747,12 @@ extension QuarkFiles {
         // A probe that itself fails proves nothing and never blocks playback.
         // Probe always: it catches the wall and supplies the length when the JSON omits
         // it (a zero-length source is a black screen, not a video).
-        if let total = await probedLength(url, headers: shareHeaders(url)) {
+        let probe = await probedLink(url, headers: shareHeaders(url))
+        let probed = probe.length
+        if service == .uc, probe.refused {
+            throw TVError.unsupported(L10n.text("UC's normal original link was refused by its CDN."))
+        }
+        if let total = probed {
             if file.size > 0, total < file.size / 2 {
                 Diagnostics.shared.record(.warning, "files", "share CDN serves \(total) of \(file.size) bytes: membership wall, not the video")
                 throw TVError.unsupported(Self.membershipMessage())
@@ -759,18 +767,30 @@ extension QuarkFiles {
         }
     }
 
-    /// The total length the CDN claims for a download link, from a one-kilobyte range probe.
+    /// The total length the CDN claims for a download link, from a range probe that also reads
+    /// the bytes: a link the CDN refuses (or never answers) is reported through `refused`, so the
+    /// caller can fall to the next route (guest preview, then the TV-token original — the route
+    /// spiders call UC原画（无限）, which plays while this normal link fails) instead of handing
+    /// the player a dead address. A slow answer with bytes still counts as alive.
     func probedLength(_ url: URL, headers: [String: String]) async -> Int64? {
+        await probedLink(url, headers: headers).length
+    }
+
+    func probedLink(_ url: URL, headers: [String: String]) async -> (length: Int64?, refused: Bool) {
         var request = URLRequest(url: url)
         for (field, value) in headers { request.setValue(value, forHTTPHeaderField: field) }
-        request.setValue("bytes=0-1023", forHTTPHeaderField: "Range")
-        request.timeoutInterval = 4
+        request.setValue("bytes=0-65535", forHTTPHeaderField: "Range")
+        request.timeoutInterval = 6
         let probeSession = URLSession(configuration: .ephemeral)
-        guard let (_, response) = try? await probeSession.data(for: request),
-              let http = response as? HTTPURLResponse else { return nil }
+        guard let (data, response) = try? await probeSession.data(for: request),
+              let http = response as? HTTPURLResponse else { return (nil, true) }
+        if [401, 403, 404, 410, 412].contains(http.statusCode) || data.isEmpty {
+            Diagnostics.shared.record(.warning, "files", "share CDN probe status=\(http.statusCode) bytes=\(data.count) host=\(url.host() ?? "-")")
+            return (nil, true)
+        }
         if let range = http.value(forHTTPHeaderField: "Content-Range"),
-           let total = range.split(separator: "/").last.flatMap({ Int64($0) }) { return total }
-        return http.expectedContentLength > 0 && http.statusCode == 200 ? http.expectedContentLength : nil
+           let total = range.split(separator: "/").last.flatMap({ Int64($0) }) { return (total, false) }
+        return (http.expectedContentLength > 0 && http.statusCode == 200 ? http.expectedContentLength : nil, false)
     }
 
     /// The share file's link asked for again, for the stream's refreshes. The refresh closure is concurrent, so the

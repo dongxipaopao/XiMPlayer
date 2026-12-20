@@ -2136,6 +2136,16 @@ extension PlaybackSession {
             Diagnostics.shared.record(.warning, "player", "plugin proxy stream \(EmbeddedJarHost.proxyRoute(address))")
             prepared.pluginProxy = true
         }
+        // A bare UC CDN file link (a spider's normal UC原画 line): read it in parallel like the
+        // 无限 line's proxy does, instead of one AVPlayer connection. Playlists keep their route.
+        if prepared.url == address, address.pathExtension.lowercased() != "m3u8",
+           let host = address.host()?.lowercased(), host.hasSuffix("yun.cn") || host.contains("uc.cn"),
+           let media = await CloudStreams.rangedSource(address, headers: channel.headers) {
+            try Task.checkCancellation()
+            address = CloudStreams.register(media, parallel: DriveThreads.uc.count) { media }
+            prepared.url = address
+            Diagnostics.shared.record(.info, "player", "uc cdn parallel host=\(host) length=\(media.length)")
+        }
         // MKV, AVI, FLV, WMV and RMVB from a drive play repackaged as HLS; AVPlayer opens none of them.
         if address.scheme == CloudStreams.scheme, await CloudStreams.needsRemux(address) {
             try Task.checkCancellation()

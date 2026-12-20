@@ -23,3 +23,4 @@
 "Added %lld of %lld file(s)." = "已添加 %lld / %lld 个文件。";
 "Failed: %@" = "失败：%@";
 "The server didn't answer in time, so this line stopped loading. Try again, choose another line or source, or go back." = "服务器长时间没有回应，这条线路已停止加载。可以重试、换一条线路或换源，也可以返回。";
+"UC's normal original link was refused by its CDN." = "UC 普通原画链接被其 CDN 拒绝。";

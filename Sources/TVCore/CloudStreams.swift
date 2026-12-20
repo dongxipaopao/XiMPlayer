@@ -84,6 +84,22 @@ public enum CloudStreams {
         CloudStreamStore.shared.add(CloudByteStream(source: source, session: session, parallel: parallel, refresh: refresh))
     }
 
+    /// A drive CDN file address as a ranged source, when it answers ranges: a spider's normal
+    /// UC原画 line hands over the bare CDN link, which AVPlayer reads on one connection the CDN
+    /// throttles or stalls, while its UC原画（无限） line plays through a parallel proxy. Reading
+    /// the same link through CloudStreams gives it the parallel route without changing the line.
+    public static func rangedSource(_ url: URL, headers: [String: String]) async -> Source? {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.timeoutIntervalForRequest = 15
+        configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
+        configuration.urlCache = nil
+        guard let probe = try? await RangeConnection.open(url, headers: headers, from: 0, through: 1,
+                                                          configuration: configuration, counter: CloudCounter()) else { return nil }
+        probe.close()
+        guard probe.last == 1, probe.length > 0 else { return nil }
+        return Source(url: url, headers: headers, length: Int(probe.length), name: url.lastPathComponent)
+    }
+
     /// Whether `url` plays a drive's transcoded copy rather than the file (Quark and UC give free accounts no large
     /// originals): lower in resolution, and without the file's subtitles or other sound tracks (#1343, #1345).
     public static func isDriveCopy(_ url: URL) -> Bool { copies.withLock { $0.contains(url) } }
