@@ -807,9 +807,9 @@ public enum TelegramSource {
         let next: String
         switch settings.route {
         case .needsConfiguration:
-            next = L10n.text("To browse such channels signed in, apply for your own api_id/api_hash at my.telegram.org, then fill them and your phone number in Account → Telegram Sign-in Browsing and sign in with the code Telegram sends you.")
+            next = L10n.text("To browse such channels signed in, apply for your own api_id/api_hash at my.telegram.org, then fill them in Account → Telegram Sign-in Browsing and sign in by scanning the QR code with Telegram on your phone, or with your phone number and the code Telegram sends you.")
         case .configured:
-            next = L10n.text("Your api_id/api_hash and phone number are saved: sign in with the code Telegram sends you in Account → Telegram Sign-in Browsing (MTProto), then this channel lists and plays here without joining.")
+            next = L10n.text("Your api_id/api_hash are saved: sign in in Account → Telegram Sign-in Browsing (MTProto) by scanning the QR code with Telegram on your phone, or with your phone number and the code Telegram sends you, then this channel lists and plays here without joining.")
         }
         return .unsupported(base + " " + next)
     }

@@ -3499,9 +3499,11 @@ struct TelegramProxyView: View {
 
 
 /// Signed-in browsing for channels whose public preview Telegram withholds:
-/// the viewer's own api_id/api_hash (my.telegram.org, kept in the keychain)
-/// and phone number, then the code Telegram sends — a real MTProto sign-in
-/// (TDLib), after which those channels list and play without joining.
+/// the viewer's own api_id/api_hash (my.telegram.org, kept in the keychain),
+/// then a real MTProto sign-in (TDLib) — scan the QR code with Telegram on
+/// the phone (no phone number typed, the easy path on Apple TV) or use the
+/// phone number and the code Telegram sends — after which those channels
+/// list and play without joining. The session persists across launches.
 struct TelegramLoginView: View {
     @State private var settings = TelegramLoginSettings.load()
     @State private var telegram = TelegramAccount.shared
@@ -3517,7 +3519,7 @@ struct TelegramLoginView: View {
                     Text(error).foregroundStyle(.red)
                 }
             } footer: {
-                Text(L10n.text("Channels whose public preview Telegram withholds can only be browsed signed in, over MTProto and without joining. Apply for your own api_id/api_hash at my.telegram.org (API development tools), fill them in with your phone number in international form, then sign in with the code Telegram sends you."))
+                Text(L10n.text("Channels whose public preview Telegram withholds can only be browsed signed in, over MTProto and without joining. Apply for your own api_id/api_hash at my.telegram.org (API development tools) and fill them in, then either scan the QR code with Telegram on your phone (no phone number needed — handy on Apple TV) or sign in with your phone number and the code Telegram sends you."))
             }
             if !telegram.isSignedIn {
                 Section {
@@ -3533,6 +3535,8 @@ struct TelegramLoginView: View {
                         .keyboardType(.phonePad)
                         #endif
                         .autocorrectionDisabled()
+                } footer: {
+                    Text(L10n.text("The phone number is only needed for code sign-in; QR sign-in does not need it."))
                 }
             }
             Section {
@@ -3541,6 +3545,12 @@ struct TelegramLoginView: View {
                     Button(L10n.text("Sign Out and Clear"), role: .destructive) {
                         Task { await telegram.signOutAndClear(); settings = TelegramLoginSettings.load() }
                     }
+                case .waitQR(let link):
+                    qrCode(link)
+                    Button(L10n.text("Refresh QR Code")) { Task { await telegram.refreshQRCode() } }
+                        .disabled(telegram.busy)
+                    Button(L10n.text("Cancel QR Sign-in"), role: .cancel) { Task { await telegram.cancelQRCode() } }
+                        .disabled(telegram.busy)
                 case .waitCode:
                     TextField(L10n.text("Sign-in Code"), text: $code)
                         #if os(iOS)
@@ -3553,6 +3563,10 @@ struct TelegramLoginView: View {
                         Task { await telegram.sendCode(apiID: settings.apiID, apiHash: settings.apiHash, phone: settings.phone) }
                     }
                     .disabled(telegram.busy)
+                    Button(L10n.text("Use QR Code Instead")) {
+                        Task { await telegram.startQRCode(apiID: settings.apiID, apiHash: settings.apiHash, phone: settings.phone) }
+                    }
+                    .disabled(telegram.busy)
                 case .waitPassword(let hint):
                     SecureField(hint.isEmpty ? L10n.text("Two-Step Verification Password")
                                               : L10n.text("Two-Step Verification Password") + " (\(hint))",
@@ -3561,6 +3575,10 @@ struct TelegramLoginView: View {
                     Button(L10n.text("Sign In")) { Task { await telegram.submitPassword(password) } }
                         .disabled(password.isEmpty || telegram.busy)
                 default:
+                    Button(L10n.text("Scan to Sign In with Telegram")) {
+                        Task { await telegram.startQRCode(apiID: settings.apiID, apiHash: settings.apiHash, phone: settings.phone) }
+                    }
+                    .disabled(telegram.busy)
                     Button(L10n.text("Send Sign-in Code")) {
                         Task { await telegram.sendCode(apiID: settings.apiID, apiHash: settings.apiHash, phone: settings.phone) }
                     }
@@ -3581,16 +3599,61 @@ struct TelegramLoginView: View {
             Label(telegram.accountName.map { L10n.text("Signed in as %@", $0) } ?? L10n.text("Signed in"),
                   systemImage: "checkmark.circle.fill")
                 .foregroundStyle(.green)
+        case .waitQR:
+            Label(L10n.text("Waiting for QR scan"), systemImage: "qrcode")
         case .waitCode:
             Label(L10n.text("Telegram sent a sign-in code. Enter it below."), systemImage: "paperplane.fill")
         case .waitPassword:
             Label(L10n.text("Enter your two-step verification password."), systemImage: "lock.fill")
         case .starting, .waitPhone:
-            Label(L10n.text("Signing in…"), systemImage: "paperplane.fill")
+            Label(L10n.text("Connecting to Telegram…"), systemImage: "paperplane.fill")
         case .idle, .failed:
             Label(L10n.text("Not signed in"), systemImage: "person.crop.circle.badge.xmark")
                 .foregroundStyle(.secondary)
         }
+    }
+
+    /// The tg://login link as a scannable code, with the countdown to its
+    /// rotation. TDLib normally pushes a fresh link before this one
+    /// expires (the code on show simply changes); if none arrives within
+    /// the lifetime plus a grace period, refresh it here so an expired
+    /// code never sits on screen.
+    @ViewBuilder private func qrCode(_ link: String) -> some View {
+        VStack(spacing: 14) {
+            if let image = QRCode.image(link, scale: 8) {
+                Image(image, scale: 1, label: Text(L10n.text("Sign-in code")))
+                    .interpolation(.none).resizable().scaledToFit()
+                    .padding(qrSize / 12)
+                    .frame(width: qrSize, height: qrSize)
+                    .background(.white, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            }
+            Text(L10n.text("Scan this code with Telegram on your phone (Settings → Devices → Link Desktop Device), then confirm the sign-in there."))
+                .multilineTextAlignment(.center)
+            TimelineView(.periodic(from: .now, by: 1)) { context in
+                let elapsed = telegram.qrUpdatedAt.map { context.date.timeIntervalSince($0) } ?? 0
+                let left = max(0, Int(TelegramAccount.qrLifetime - elapsed))
+                HStack(spacing: 10) {
+                    ProgressView()
+                    Text(L10n.text("The code refreshes on its own (%lld s left).", left))
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 8)
+        .task(id: link) {
+            try? await Task.sleep(for: .seconds(TelegramAccount.qrLifetime + 5))
+            guard !Task.isCancelled, case .waitQR(let current) = telegram.phase, current == link else { return }
+            await telegram.refreshQRCode()
+        }
+    }
+
+    private var qrSize: CGFloat {
+        #if os(tvOS)
+        340
+        #else
+        230
+        #endif
     }
 }
 

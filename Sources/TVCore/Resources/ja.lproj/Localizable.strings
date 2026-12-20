@@ -2809,3 +2809,18 @@
 "Fill in your own api_id/api_hash first (my.telegram.org → API development tools)." = "まず自分の api_id/api_hash を入力してください（my.telegram.org → API development tools）。";
 "Telegram did not answer in time. Check the network and try again." = "Telegram から応答がありません。ネットワークを確認してもう一度お試しください。";
 "Telegram asked for a sign-in step XiMPlayer does not handle yet. Finish signing in in Telegram itself, then try again here." = "Telegram が XiMPlayer 未対応のログイン手順を求めています。まず Telegram 本体でログインを完了してから、もう一度お試しください。";
+
+/* R19 Telegram QR sign-in */
+"Scan to Sign In with Telegram" = "QRコードでTelegramにログイン";
+"Waiting for QR scan" = "QRスキャン待ち";
+"Refresh QR Code" = "QRコードを更新";
+"Cancel QR Sign-in" = "QRログインをキャンセル";
+"Use QR Code Instead" = "QRコードでログインする";
+"Connecting to Telegram…" = "Telegramに接続中…";
+"Scan this code with Telegram on your phone (Settings → Devices → Link Desktop Device), then confirm the sign-in there." = "スマホのTelegramでこのコードをスキャンし（設定 → デバイス → デスクトップデバイスをリンク）、スマホでログインを確認してください。";
+"The code refreshes on its own (%lld s left)." = "コードは自動で更新されます（残り%lld秒）。";
+"The phone number is only needed for code sign-in; QR sign-in does not need it." = "電話番号はコードログインにのみ必要です。QRログインでは不要です。";
+"That QR code has expired. Refresh it and scan the new code." = "QRコードの期限が切れました。更新して新しいコードをスキャンしてください。";
+"Channels whose public preview Telegram withholds can only be browsed signed in, over MTProto and without joining. Apply for your own api_id/api_hash at my.telegram.org (API development tools) and fill them in, then either scan the QR code with Telegram on your phone (no phone number needed — handy on Apple TV) or sign in with your phone number and the code Telegram sends you." = "公開プレビューが保留されているチャンネルは、ログイン後MTProtoで閲覧できます（参加不要）。my.telegram.org（API development tools）で自分のapi_id/api_hashを申請して入力し、スマホのTelegramでQRコードをスキャンするか（電話番号不要、Apple TVで便利）、電話番号とTelegramから送られるコードでログインしてください。";
+"To browse such channels signed in, apply for your own api_id/api_hash at my.telegram.org, then fill them in Account → Telegram Sign-in Browsing and sign in by scanning the QR code with Telegram on your phone, or with your phone number and the code Telegram sends you." = "このようなチャンネルをログインして閲覧するには、my.telegram.orgで自分のapi_id/api_hashを申請し、アカウント → Telegram ログイン閲覧に入力して、スマホのTelegramでQRコードをスキャンするか、電話番号とコードでログインしてください。";
+"Your api_id/api_hash are saved: sign in in Account → Telegram Sign-in Browsing (MTProto) by scanning the QR code with Telegram on your phone, or with your phone number and the code Telegram sends you, then this channel lists and plays here without joining." = "api_id/api_hashは保存済みです。アカウント → Telegram ログイン閲覧（MTProto）でスマホのTelegramからQRコードをスキャンするか、電話番号とコードでログインすると、このチャンネルを参加せずに一覧・再生できます。";

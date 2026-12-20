@@ -552,7 +552,12 @@ private final class TelegramStubProtocol: URLProtocol, @unchecked Sendable {
 @Test func telegramLoginSettingsValidateAndRoute() {
     let empty = TelegramLoginSettings()
     #expect(!empty.isConfigured)
-    #expect(empty.route == .needsConfiguration(missing: ["api_id", "api_hash", L10n.text("phone number")]))
+    #expect(empty.route == .needsConfiguration(missing: ["api_id", "api_hash"]))
+    #expect(!empty.apiConfigured && empty.missingAPI == ["api_id", "api_hash"])
+    // QR sign-in needs only the api pair, no phone number.
+    let qrOnly = TelegramLoginSettings(apiID: "1234567", apiHash: "0123456789abcdef0123456789abcdef")
+    #expect(qrOnly.apiConfigured && !qrOnly.isConfigured)
+    #expect(qrOnly.route == .configured)
     let bad = TelegramLoginSettings(apiID: "12a", apiHash: "xyz", phone: "13800138000")
     #expect(bad.apiIDValue == nil && !bad.apiHashValid && !bad.phoneValid)
     let good = TelegramLoginSettings(apiID: "1234567", apiHash: "0123456789abcdef0123456789abcdef", phone: "+86 138-0013-8000")

@@ -15,7 +15,11 @@ import UIKit
 /// channels whose public preview Telegram withholds (langyoupp, hanguo684)
 /// list and play here without joining. The api_id/api_hash are the
 /// viewer's own (my.telegram.org), filled in Account → Telegram Sign-in
-/// Browsing and kept in the keychain (`TelegramLoginSettings`); the session
+/// Browsing and kept in the keychain (`TelegramLoginSettings`); sign-in is
+/// by QR scan (TDLib's other-device confirmation: a tg://login link shown
+/// as a code, scanned and confirmed in Telegram on the phone — no phone
+/// number typed, which is the easy path on Apple TV) or by phone number +
+/// code. The session
 /// lives in TDLib's database in Application Support. Nothing is baked in
 /// and no channel is joined: a public username resolves and its history
 /// reads, exactly as in Telegram itself.
@@ -26,6 +30,7 @@ import UIKit
         case idle            // not started (no saved session, or signed out)
         case starting        // client starting / parameters going in
         case waitPhone       // ready for the phone number
+        case waitQR(link: String)  // tg://login link shown as a code, waiting for the scan
         case waitCode        // code sent, waiting for it
         case waitPassword(hint: String)
         case ready           // signed in
@@ -34,6 +39,12 @@ import UIKit
 
     private(set) var phase: Phase = .idle
     private(set) var busy = false
+    /// When the QR link on show arrived; TDLib rotates it frequently
+    /// (a fresh authorizationStateWaitOtherDeviceConfirmation), and the
+    /// page counts down from this and refreshes if no new link comes.
+    private(set) var qrUpdatedAt: Date?
+    /// How long one QR link is treated as live for the countdown.
+    static let qrLifetime: TimeInterval = 30
     private(set) var accountName: String?
     var errorMessage: String?
 
@@ -42,6 +53,10 @@ import UIKit
     private var client: TDLibClient?
     private var parametersSent = false
     private var chatIDs: [String: Int64] = [:]
+    /// Bumped whenever the client is replaced (QR cancel/refresh, sign
+    /// out), so a closing client's late updates cannot clobber the new one.
+    private var clientGeneration = 0
+    private var lastClosedGeneration = 0
     #endif
     private static let signedInKey = "telegram.login.signedIn"
 
@@ -62,10 +77,11 @@ import UIKit
     var statusText: String {
         switch phase {
         case .ready: return accountName ?? L10n.text("Signed in")
+        case .waitQR: return L10n.text("Waiting for QR scan")
         case .waitCode: return L10n.text("Waiting for code")
         case .waitPassword: return L10n.text("Waiting for password")
         case .starting, .waitPhone: return busy ? L10n.text("Signing in…") : ""
-        case .idle, .failed: return TelegramLoginSettings.load().isConfigured ? "api_id ✓" : ""
+        case .idle, .failed: return TelegramLoginSettings.load().apiConfigured ? "api_id ✓" : ""
         }
     }
 
@@ -85,6 +101,10 @@ import UIKit
         busy = true
         defer { busy = false }
         do {
+            switch phase {
+            case .waitQR, .failed: await resetUnauthenticatedClient()
+            default: break
+            }
             try await ensureClient()
             if phase == .ready { return }
             try await waitForPhase([.waitPhone, .waitCode, .ready], seconds: 30, matchingPassword: true)
@@ -98,6 +118,68 @@ import UIKit
         } catch {
             errorMessage = message(for: error)
         }
+    }
+
+    /// Saves the configuration and asks Telegram for a QR sign-in link:
+    /// the page shows it as a code, the viewer scans and confirms it in
+    /// Telegram on their phone (Settings → Devices → Link Desktop
+    /// Device). No phone number is needed. TDLib rotates the link on its
+    /// own (each rotation arrives as a new waitQR phase); a two-step
+    /// verification password, when the account has one, is asked for
+    /// after the scan, exactly as after a phone code.
+    func startQRCode(apiID: String, apiHash: String, phone: String) async {
+        errorMessage = nil
+        let entered = TelegramLoginSettings(apiID: apiID, apiHash: apiHash, phone: phone)
+        guard entered.apiConfigured else {
+            errorMessage = L10n.text("Still needed: %@", entered.missingAPI.joined(separator: ", "))
+            return
+        }
+        entered.save()
+        if phase == .ready { return }
+        if case .waitQR = phase { return }  // a code is already on show
+        busy = true
+        defer { busy = false }
+        do {
+            // A pending phone-code/password attempt cannot switch to QR in
+            // place reliably; start the unauthenticated client afresh.
+            switch phase {
+            case .waitCode, .waitPassword, .failed: await resetUnauthenticatedClient()
+            default: break
+            }
+            try await ensureClient()
+            if phase == .ready { return }
+            try await waitForPhase([.waitPhone, .waitCode, .ready], seconds: 30, matchingPassword: true, matchingQR: true)
+            if phase == .ready { return }
+            if case .waitQR = phase { return }
+            if case .waitPassword = phase { return }
+            #if canImport(TDLibKit)
+            guard let client else { throw failure(L10n.text("Telegram sign-in is not available in this build.")) }
+            try await client.requestQrCodeAuthentication(otherUserIds: [])
+            try await waitForPhase([.ready], seconds: 30, matchingPassword: true, matchingQR: true)
+            #endif
+        } catch {
+            errorMessage = message(for: error)
+        }
+    }
+
+    /// A fresh QR code now (the one on show expired, was refused on the
+    /// phone, or simply was not scanned in time). The unauthenticated
+    /// client restarts, so the new link is a new login token.
+    func refreshQRCode() async {
+        guard case .waitQR = phase else { return }
+        let saved = settings
+        await resetUnauthenticatedClient()
+        await startQRCode(apiID: saved.apiID, apiHash: saved.apiHash, phone: saved.phone)
+    }
+
+    /// Gives up the QR attempt (or switches back to phone + code): the
+    /// pending login token dies with the unauthenticated client.
+    func cancelQRCode() async {
+        guard case .waitQR = phase else { return }
+        errorMessage = nil
+        busy = true
+        defer { busy = false }
+        await resetUnauthenticatedClient()
     }
 
     func submitCode(_ code: String) async {
@@ -135,6 +217,7 @@ import UIKit
         busy = true
         defer { busy = false }
         #if canImport(TDLibKit)
+        clientGeneration += 1
         if let client {
             try? await client.logOut()
             try? await client.close()
@@ -143,6 +226,7 @@ import UIKit
         parametersSent = false
         chatIDs.removeAll()
         #endif
+        qrUpdatedAt = nil
         UserDefaults.standard.removeObject(forKey: Self.signedInKey)
         TelegramLoginSettings.clear()
         phase = .idle
@@ -157,7 +241,8 @@ import UIKit
         if phase == .ready { return true }
         // Only a saved session starts on its own; a first sign-in is the
         // account page's explicit flow, never a surprise code.
-        guard UserDefaults.standard.bool(forKey: Self.signedInKey), settings.isConfigured else { return false }
+        if case .waitQR = phase { return false }
+        guard UserDefaults.standard.bool(forKey: Self.signedInKey), settings.apiConfigured else { return false }
         do {
             try await ensureClient()
             try await waitForPhase([.ready, .waitPhone], seconds: 20)
@@ -240,6 +325,7 @@ import UIKit
             case "PHONE_CODE_EXPIRED": return L10n.text("That code has expired. Send a new code and try again.")
             case "PHONE_NUMBER_INVALID": return L10n.text("That phone number is not valid. Use international form, for example +86…")
             case "PASSWORD_HASH_INVALID": return L10n.text("That two-step verification password is not right.")
+            case "AUTH_TOKEN_EXPIRED", "AUTH_TOKEN_INVALID": return L10n.text("That QR code has expired. Refresh it and scan the new code.")
             case "API_ID_INVALID", "API_ID_PUBLISHED_FLOOD": return L10n.text("Telegram refused this api_id/api_hash. Check them at my.telegram.org and try again.")
             default:
                 if td.message.hasPrefix("FLOOD_WAIT") {
@@ -266,10 +352,15 @@ import UIKit
             throw failure(L10n.text("Fill in your own api_id/api_hash first (my.telegram.org → API development tools)."))
         }
         phase = .starting
+        parametersSent = false
+        clientGeneration += 1
+        let generation = clientGeneration
         let created = Self.manager.createClient { [weak self] data, client in
             guard let update = try? client.decoder.decode(Update.self, from: data) else { return }
             if case .updateAuthorizationState(let state) = update {
-                Task { @MainActor [weak self] in await self?.authorizationChanged(state.authorizationState) }
+                Task { @MainActor [weak self] in
+                    await self?.authorizationChanged(state.authorizationState, generation: generation)
+                }
             }
         }
         client = created
@@ -277,15 +368,53 @@ import UIKit
         // way, and authorizationChanged sends them then. Ask directly too,
         // in case the first update raced this assignment.
         if let state = try? await created.getAuthorizationState() {
-            await authorizationChanged(state)
+            await authorizationChanged(state, generation: generation)
         }
         #else
         throw failure(L10n.text("Telegram sign-in is not available in this build."))
         #endif
     }
 
+    /// Closes an unauthenticated client and wipes its database, so the
+    /// next sign-in attempt (QR refresh/cancel, switching to phone + code)
+    /// starts from a clean wait-for-phone-number state with no pending
+    /// login token. Never touches a signed-in session.
+    private func resetUnauthenticatedClient() async {
+        #if canImport(TDLibKit)
+        guard phase != .ready, !UserDefaults.standard.bool(forKey: Self.signedInKey) else { return }
+        let generation = clientGeneration
+        clientGeneration += 1  // the old client's late updates are stale now
+        let old = client
+        client = nil
+        parametersSent = false
+        chatIDs.removeAll()
+        qrUpdatedAt = nil
+        phase = .idle
+        if let old {
+            try? await old.close()
+            // Resources (and the database files) are freed only once the
+            // closed state arrives; wait for it, but do not hang on it.
+            let deadline = Date().addingTimeInterval(5)
+            while lastClosedGeneration < generation, Date() < deadline {
+                try? await Task.sleep(for: .milliseconds(100))
+            }
+        }
+        try? FileManager.default.removeItem(at: Self.databaseDirectory)
+        #endif
+    }
+
     #if canImport(TDLibKit)
-    private func authorizationChanged(_ state: AuthorizationState) async {
+    private func authorizationChanged(_ state: AuthorizationState, generation: Int) async {
+        if case .authorizationStateClosed = state {
+            lastClosedGeneration = max(lastClosedGeneration, generation)
+            guard generation == clientGeneration else { return }
+            client = nil
+            parametersSent = false
+            qrUpdatedAt = nil
+            if phase != .idle { phase = .idle }
+            return
+        }
+        guard generation == clientGeneration else { return }
         switch state {
         case .authorizationStateWaitTdlibParameters:
             guard !parametersSent, let client else { return }
@@ -314,28 +443,34 @@ import UIKit
                 errorMessage = message(for: error)
             }
         case .authorizationStateWaitPhoneNumber:
-            if phase != .ready { phase = .waitPhone }
+            if phase != .ready {
+                if case .waitQR = phase {} else { phase = .waitPhone }
+            }
+        case .authorizationStateWaitOtherDeviceConfirmation(let wait):
+            // The tg://login link to show as a QR code. TDLib sends a
+            // fresh one frequently, which is the auto-refresh.
+            phase = .waitQR(link: wait.link)
+            qrUpdatedAt = Date()
         case .authorizationStateWaitCode:
             phase = .waitCode
         case .authorizationStateWaitPassword(let wait):
             phase = .waitPassword(hint: wait.passwordHint)
         case .authorizationStateReady:
             phase = .ready
+            qrUpdatedAt = nil
             UserDefaults.standard.set(true, forKey: Self.signedInKey)
             if let client, let me = try? await client.getMe() {
                 let name = [me.firstName, me.lastName].filter { !$0.isEmpty }.joined(separator: " ")
                 accountName = name.isEmpty ? me.phoneNumber : name
             }
-        case .authorizationStateLoggingOut, .authorizationStateClosing:
+        case .authorizationStateLoggingOut, .authorizationStateClosing, .authorizationStateClosed:
             break
-        case .authorizationStateClosed:
-            client = nil
-            parametersSent = false
-            if phase != .idle { phase = .idle }
         default:
             // Email/registration/premium states this sign-in does not drive:
             // say so instead of spinning.
-            if phase == .starting || phase == .waitPhone {
+            var pending = phase == .starting || phase == .waitPhone
+            if case .waitQR = phase { pending = true }
+            if pending {
                 phase = .failed(L10n.text("Telegram asked for a sign-in step XiMPlayer does not handle yet. Finish signing in in Telegram itself, then try again here."))
             }
         }
@@ -473,11 +608,13 @@ import UIKit
     }
     #endif
 
-    private func waitForPhase(_ wanted: [Phase], seconds: TimeInterval, matchingPassword: Bool = false) async throws {
+    private func waitForPhase(_ wanted: [Phase], seconds: TimeInterval, matchingPassword: Bool = false,
+                              matchingQR: Bool = false) async throws {
         let deadline = Date().addingTimeInterval(seconds)
         while true {
             if wanted.contains(phase) { return }
             if matchingPassword, case .waitPassword = phase { return }
+            if matchingQR, case .waitQR = phase { return }
             if case .failed(let text) = phase { throw failure(text) }
             guard Date() < deadline else {
                 throw failure(L10n.text("Telegram did not answer in time. Check the network and try again."))

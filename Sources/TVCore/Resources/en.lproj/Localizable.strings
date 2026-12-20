@@ -2721,3 +2721,18 @@
 "Fill in your own api_id/api_hash first (my.telegram.org → API development tools)." = "Fill in your own api_id/api_hash first (my.telegram.org → API development tools).";
 "Telegram did not answer in time. Check the network and try again." = "Telegram did not answer in time. Check the network and try again.";
 "Telegram asked for a sign-in step XiMPlayer does not handle yet. Finish signing in in Telegram itself, then try again here." = "Telegram asked for a sign-in step XiMPlayer does not handle yet. Finish signing in in Telegram itself, then try again here.";
+
+/* R19 Telegram QR sign-in */
+"Scan to Sign In with Telegram" = "Scan to Sign In with Telegram";
+"Waiting for QR scan" = "Waiting for QR scan";
+"Refresh QR Code" = "Refresh QR Code";
+"Cancel QR Sign-in" = "Cancel QR Sign-in";
+"Use QR Code Instead" = "Use QR Code Instead";
+"Connecting to Telegram…" = "Connecting to Telegram…";
+"Scan this code with Telegram on your phone (Settings → Devices → Link Desktop Device), then confirm the sign-in there." = "Scan this code with Telegram on your phone (Settings → Devices → Link Desktop Device), then confirm the sign-in there.";
+"The code refreshes on its own (%lld s left)." = "The code refreshes on its own (%lld s left).";
+"The phone number is only needed for code sign-in; QR sign-in does not need it." = "The phone number is only needed for code sign-in; QR sign-in does not need it.";
+"That QR code has expired. Refresh it and scan the new code." = "That QR code has expired. Refresh it and scan the new code.";
+"Channels whose public preview Telegram withholds can only be browsed signed in, over MTProto and without joining. Apply for your own api_id/api_hash at my.telegram.org (API development tools) and fill them in, then either scan the QR code with Telegram on your phone (no phone number needed — handy on Apple TV) or sign in with your phone number and the code Telegram sends you." = "Channels whose public preview Telegram withholds can only be browsed signed in, over MTProto and without joining. Apply for your own api_id/api_hash at my.telegram.org (API development tools) and fill them in, then either scan the QR code with Telegram on your phone (no phone number needed — handy on Apple TV) or sign in with your phone number and the code Telegram sends you.";
+"To browse such channels signed in, apply for your own api_id/api_hash at my.telegram.org, then fill them in Account → Telegram Sign-in Browsing and sign in by scanning the QR code with Telegram on your phone, or with your phone number and the code Telegram sends you." = "To browse such channels signed in, apply for your own api_id/api_hash at my.telegram.org, then fill them in Account → Telegram Sign-in Browsing and sign in by scanning the QR code with Telegram on your phone, or with your phone number and the code Telegram sends you.";
+"Your api_id/api_hash are saved: sign in in Account → Telegram Sign-in Browsing (MTProto) by scanning the QR code with Telegram on your phone, or with your phone number and the code Telegram sends you, then this channel lists and plays here without joining." = "Your api_id/api_hash are saved: sign in in Account → Telegram Sign-in Browsing (MTProto) by scanning the QR code with Telegram on your phone, or with your phone number and the code Telegram sends you, then this channel lists and plays here without joining.";

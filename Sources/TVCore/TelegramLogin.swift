@@ -46,8 +46,21 @@ public struct TelegramLoginSettings: Equatable, Sendable {
         return (7...15).contains(digits.count) && digits.allSatisfy(\.isNumber)
     }
 
-    /// Ready for a sign-in attempt.
-    public var isConfigured: Bool { apiIDValue != nil && apiHashValid && phoneValid }
+    /// The api_id/api_hash pair on its own: enough for QR sign-in (scan
+    /// with Telegram on another device) and for restoring a saved session,
+    /// neither of which needs the phone number.
+    public var apiConfigured: Bool { apiIDValue != nil && apiHashValid }
+
+    /// Ready for a phone-number sign-in attempt.
+    public var isConfigured: Bool { apiConfigured && phoneValid }
+
+    /// What QR sign-in / session restore still needs.
+    public var missingAPI: [String] {
+        var out: [String] = []
+        if apiIDValue == nil { out.append("api_id") }
+        if !apiHashValid { out.append("api_hash") }
+        return out
+    }
 
     /// What is still missing, for the settings page's status line.
     public var missing: [String] {
@@ -79,17 +92,17 @@ public struct TelegramLoginSettings: Equatable, Sendable {
 
 /// How a withheld channel is handled, given the sign-in configuration.
 public enum TelegramBrowseRoute: Equatable, Sendable {
-    /// No usable api_id/api_hash/phone yet: the viewer applies at
+    /// No usable api_id/api_hash yet: the viewer applies at
     /// my.telegram.org and fills Settings → Telegram Sign-in Browsing.
     case needsConfiguration(missing: [String])
-    /// Configured: sign in (phone number + code) in Account → Telegram
-    /// Sign-in Browsing, then withheld channels read through the provider.
+    /// Configured: sign in (QR scan, or phone number + code) in Account →
+    /// Telegram Sign-in Browsing, then withheld channels read through the provider.
     case configured
 }
 
 public extension TelegramLoginSettings {
     var route: TelegramBrowseRoute {
-        isConfigured ? .configured : .needsConfiguration(missing: missing)
+        apiConfigured ? .configured : .needsConfiguration(missing: missingAPI)
     }
 }
 

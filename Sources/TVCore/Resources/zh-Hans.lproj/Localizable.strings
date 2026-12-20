@@ -2779,3 +2779,18 @@
 "Fill in your own api_id/api_hash first (my.telegram.org → API development tools)." = "先填自己的 api_id/api_hash（my.telegram.org → API development tools）。";
 "Telegram did not answer in time. Check the network and try again." = "Telegram 没及时回应，检查网络再试。";
 "Telegram asked for a sign-in step XiMPlayer does not handle yet. Finish signing in in Telegram itself, then try again here." = "Telegram 要求一个 XiMPlayer 还没处理的登录步骤，先在 Telegram 里完成登录，再回来试。";
+
+/* R19 Telegram QR sign-in */
+"Scan to Sign In with Telegram" = "扫码登录 Telegram";
+"Waiting for QR scan" = "等扫码确认";
+"Refresh QR Code" = "刷新二维码";
+"Cancel QR Sign-in" = "取消扫码登录";
+"Use QR Code Instead" = "改用扫码登录";
+"Connecting to Telegram…" = "正在连接 Telegram…";
+"Scan this code with Telegram on your phone (Settings → Devices → Link Desktop Device), then confirm the sign-in there." = "用手机 Telegram 扫这个码（设置 → 设备 → 连接桌面设备），在手机上确认登录。";
+"The code refreshes on its own (%lld s left)." = "二维码会自动刷新（还剩 %lld 秒）。";
+"The phone number is only needed for code sign-in; QR sign-in does not need it." = "手机号只有验证码登录才需要，扫码登录不用填。";
+"That QR code has expired. Refresh it and scan the new code." = "二维码已过期，点刷新二维码，再扫新码。";
+"Channels whose public preview Telegram withholds can only be browsed signed in, over MTProto and without joining. Apply for your own api_id/api_hash at my.telegram.org (API development tools) and fill them in, then either scan the QR code with Telegram on your phone (no phone number needed — handy on Apple TV) or sign in with your phone number and the code Telegram sends you." = "公开预览被 Telegram 扣留的频道只能登录后浏览（MTProto，不用加入频道）。先在 my.telegram.org（API development tools）申请自己的 api_id/api_hash 并填入，然后用手机 Telegram 扫码登录（不用填手机号，Apple TV 上尤其方便），或者填手机号用 Telegram 发来的验证码登录。";
+"To browse such channels signed in, apply for your own api_id/api_hash at my.telegram.org, then fill them in Account → Telegram Sign-in Browsing and sign in by scanning the QR code with Telegram on your phone, or with your phone number and the code Telegram sends you." = "想登录浏览这类频道：先在 my.telegram.org 申请自己的 api_id/api_hash，再到「账号 → Telegram 登录浏览」填入，用手机 Telegram 扫码登录，或填手机号用 Telegram 发来的验证码登录。";
+"Your api_id/api_hash are saved: sign in in Account → Telegram Sign-in Browsing (MTProto) by scanning the QR code with Telegram on your phone, or with your phone number and the code Telegram sends you, then this channel lists and plays here without joining." = "api_id/api_hash 已保存：到「账号 → Telegram 登录浏览」用手机 Telegram 扫码登录（MTProto），或填手机号用验证码登录，这个频道就能在这里列出播放，不用加入。";

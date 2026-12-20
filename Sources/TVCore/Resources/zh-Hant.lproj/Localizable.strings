@@ -2717,3 +2717,18 @@
 "Fill in your own api_id/api_hash first (my.telegram.org → API development tools)." = "先填自己的 api_id/api_hash（my.telegram.org → API development tools）。";
 "Telegram did not answer in time. Check the network and try again." = "Telegram 沒及時回應，檢查網路再試。";
 "Telegram asked for a sign-in step XiMPlayer does not handle yet. Finish signing in in Telegram itself, then try again here." = "Telegram 要求一個 XiMPlayer 還沒處理的登入步驟，先在 Telegram 裡完成登入，再回來試。";
+
+/* R19 Telegram QR sign-in */
+"Scan to Sign In with Telegram" = "掃碼登入 Telegram";
+"Waiting for QR scan" = "等掃碼確認";
+"Refresh QR Code" = "重新整理 QR 碼";
+"Cancel QR Sign-in" = "取消掃碼登入";
+"Use QR Code Instead" = "改用掃碼登入";
+"Connecting to Telegram…" = "正在連接 Telegram…";
+"Scan this code with Telegram on your phone (Settings → Devices → Link Desktop Device), then confirm the sign-in there." = "用手機 Telegram 掃這個碼（設定 → 裝置 → 連結桌面裝置），在手機上確認登入。";
+"The code refreshes on its own (%lld s left)." = "QR 碼會自動重新整理（還剩 %lld 秒）。";
+"The phone number is only needed for code sign-in; QR sign-in does not need it." = "手機號只有驗證碼登入才需要，掃碼登入不用填。";
+"That QR code has expired. Refresh it and scan the new code." = "QR 碼已過期，點重新整理 QR 碼，再掃新碼。";
+"Channels whose public preview Telegram withholds can only be browsed signed in, over MTProto and without joining. Apply for your own api_id/api_hash at my.telegram.org (API development tools) and fill them in, then either scan the QR code with Telegram on your phone (no phone number needed — handy on Apple TV) or sign in with your phone number and the code Telegram sends you." = "公開預覽被 Telegram 扣留的頻道只能登入後瀏覽（MTProto，不用加入頻道）。先在 my.telegram.org（API development tools）申請自己的 api_id/api_hash 並填入，然後用手機 Telegram 掃碼登入（不用填手機號，Apple TV 上尤其方便），或者填手機號用 Telegram 傳來的驗證碼登入。";
+"To browse such channels signed in, apply for your own api_id/api_hash at my.telegram.org, then fill them in Account → Telegram Sign-in Browsing and sign in by scanning the QR code with Telegram on your phone, or with your phone number and the code Telegram sends you." = "想登入瀏覽這類頻道：先在 my.telegram.org 申請自己的 api_id/api_hash，再到「帳號 → Telegram 登入瀏覽」填入，用手機 Telegram 掃碼登入，或填手機號用 Telegram 傳來的驗證碼登入。";
+"Your api_id/api_hash are saved: sign in in Account → Telegram Sign-in Browsing (MTProto) by scanning the QR code with Telegram on your phone, or with your phone number and the code Telegram sends you, then this channel lists and plays here without joining." = "api_id/api_hash 已儲存：到「帳號 → Telegram 登入瀏覽」用手機 Telegram 掃碼登入（MTProto），或填手機號用驗證碼登入，這個頻道就能在這裡列出播放，不用加入。";
