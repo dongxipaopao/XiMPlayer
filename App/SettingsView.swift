@@ -812,7 +812,7 @@ struct FormSettingsView: View {
                     .settingsAnchor(.cloudDrive)
                 FormLink(symbol: "paperplane.fill", tint: .blue, title: L10n.text("Telegram Proxies"), value: telegramProxySummary()) { TelegramProxyView() }
                 FormLink(symbol: "person.crop.circle.badge.checkmark", tint: .blue, title: L10n.text("Telegram Sign-in Browsing"),
-                         value: TelegramLoginSettings.load().isConfigured ? "api_id ✓" : "") { TelegramLoginView() }
+                         value: TelegramAccount.shared.statusText) { TelegramLoginView() }
             }
 
             Section {
@@ -2692,7 +2692,7 @@ struct TVSettingsView: View {
                 TVSettingsLink(title: L10n.text("Cloud Drive Accounts"), value: cloudSummary, symbol: "externaldrive.fill.badge.icloud", tint: .cyan) { CloudDriveView() }
                 TVSettingsLink(title: L10n.text("Telegram Proxies"), value: telegramProxySummary(), symbol: "paperplane.fill", tint: .blue) { TelegramProxyView() }
                 TVSettingsLink(title: L10n.text("Telegram Sign-in Browsing"),
-                               value: TelegramLoginSettings.load().isConfigured ? "api_id ✓" : "",
+                               value: TelegramAccount.shared.statusText,
                                symbol: "person.crop.circle.badge.checkmark", tint: .blue) { TelegramLoginView() }
             }
             TVSettingsSection {
@@ -3499,50 +3499,98 @@ struct TelegramProxyView: View {
 
 
 /// Signed-in browsing for channels whose public preview Telegram withholds:
-/// the viewer's own api_id/api_hash (my.telegram.org) and phone number, stored
-/// for the MTProto sign-in. The client is not in this build yet, and the page
-/// says so — saving prepares it, nothing here signs in or pretends to.
+/// the viewer's own api_id/api_hash (my.telegram.org, kept in the keychain)
+/// and phone number, then the code Telegram sends — a real MTProto sign-in
+/// (TDLib), after which those channels list and play without joining.
 struct TelegramLoginView: View {
     @State private var settings = TelegramLoginSettings.load()
-    @State private var saved = false
+    @State private var telegram = TelegramAccount.shared
+    @State private var code = ""
+    @State private var password = ""
     @Environment(\.openURL) private var openURL
 
     var body: some View {
         Form {
             Section {
-                TextField("api_id", text: $settings.apiID)
-                    #if os(iOS)
-                    .keyboardType(.numberPad)
-                    #endif
-                    .autocorrectionDisabled()
-                SecureField("api_hash", text: $settings.apiHash)
-                    .autocorrectionDisabled()
-                TextField(L10n.text("Phone Number") + " (+86…)", text: $settings.phone)
-                    #if os(iOS)
-                    .keyboardType(.phonePad)
-                    #endif
-                    .autocorrectionDisabled()
+                statusRow
+                if let error = telegram.errorMessage {
+                    Text(error).foregroundStyle(.red)
+                }
             } footer: {
-                Text(L10n.text("Channels whose public preview Telegram withholds can only be browsed signed in, over MTProto and without joining. Apply for your own api_id/api_hash at my.telegram.org (API development tools), then fill them in here with your phone number in international form. Signed-in browsing is not connected in this build yet: saving here prepares it, and a withheld channel says exactly that instead of reporting an empty preview."))
+                Text(L10n.text("Channels whose public preview Telegram withholds can only be browsed signed in, over MTProto and without joining. Apply for your own api_id/api_hash at my.telegram.org (API development tools), fill them in with your phone number in international form, then sign in with the code Telegram sends you."))
+            }
+            if !telegram.isSignedIn {
+                Section {
+                    TextField("api_id", text: $settings.apiID)
+                        #if os(iOS)
+                        .keyboardType(.numberPad)
+                        #endif
+                        .autocorrectionDisabled()
+                    SecureField("api_hash", text: $settings.apiHash)
+                        .autocorrectionDisabled()
+                    TextField(L10n.text("Phone Number") + " (+86…)", text: $settings.phone)
+                        #if os(iOS)
+                        .keyboardType(.phonePad)
+                        #endif
+                        .autocorrectionDisabled()
+                }
             }
             Section {
-                Button(L10n.text("Save")) { settings.save(); saved = true }
+                switch telegram.phase {
+                case .ready:
+                    Button(L10n.text("Sign Out and Clear"), role: .destructive) {
+                        Task { await telegram.signOutAndClear(); settings = TelegramLoginSettings.load() }
+                    }
+                case .waitCode:
+                    TextField(L10n.text("Sign-in Code"), text: $code)
+                        #if os(iOS)
+                        .keyboardType(.numberPad)
+                        #endif
+                        .autocorrectionDisabled()
+                    Button(L10n.text("Sign In")) { Task { await telegram.submitCode(code) } }
+                        .disabled(code.trimmingCharacters(in: .whitespaces).isEmpty || telegram.busy)
+                    Button(L10n.text("Send a New Code")) {
+                        Task { await telegram.sendCode(apiID: settings.apiID, apiHash: settings.apiHash, phone: settings.phone) }
+                    }
+                    .disabled(telegram.busy)
+                case .waitPassword(let hint):
+                    SecureField(hint.isEmpty ? L10n.text("Two-Step Verification Password")
+                                              : L10n.text("Two-Step Verification Password") + " (\(hint))",
+                                text: $password)
+                        .autocorrectionDisabled()
+                    Button(L10n.text("Sign In")) { Task { await telegram.submitPassword(password) } }
+                        .disabled(password.isEmpty || telegram.busy)
+                default:
+                    Button(L10n.text("Send Sign-in Code")) {
+                        Task { await telegram.sendCode(apiID: settings.apiID, apiHash: settings.apiHash, phone: settings.phone) }
+                    }
+                    .disabled(telegram.busy)
+                }
                 Button(L10n.text("Open my.telegram.org")) { openURL(URL(string: "https://my.telegram.org")!) }
-                Button(L10n.text("Clear"), role: .destructive) {
-                    TelegramLoginSettings.clear()
-                    settings = TelegramLoginSettings()
-                    saved = false
-                }
             } footer: {
-                if saved {
-                    Text(settings.isConfigured
-                         ? L10n.text("Saved. Signed-in browsing is not connected in this build yet.")
-                         : L10n.text("Still needed: %@", settings.missing.joined(separator: ", ")))
-                }
+                if telegram.busy { Text(L10n.text("Signing in…")) }
             }
         }
         .navigationTitle(L10n.text("Telegram Sign-in Browsing"))
-        .onChange(of: settings) { saved = false }
+        .task { _ = await telegram.isReady() }
+    }
+
+    @ViewBuilder private var statusRow: some View {
+        switch telegram.phase {
+        case .ready:
+            Label(telegram.accountName.map { L10n.text("Signed in as %@", $0) } ?? L10n.text("Signed in"),
+                  systemImage: "checkmark.circle.fill")
+                .foregroundStyle(.green)
+        case .waitCode:
+            Label(L10n.text("Telegram sent a sign-in code. Enter it below."), systemImage: "paperplane.fill")
+        case .waitPassword:
+            Label(L10n.text("Enter your two-step verification password."), systemImage: "lock.fill")
+        case .starting, .waitPhone:
+            Label(L10n.text("Signing in…"), systemImage: "paperplane.fill")
+        case .idle, .failed:
+            Label(L10n.text("Not signed in"), systemImage: "person.crop.circle.badge.xmark")
+                .foregroundStyle(.secondary)
+        }
     }
 }
 

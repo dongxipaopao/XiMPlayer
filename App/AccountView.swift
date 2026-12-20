@@ -8,6 +8,7 @@ import TVCore
 /// card takes the left column.
 struct AccountView: View {
     @State private var accounts = AccountStore.shared
+    @State private var telegram = TelegramAccount.shared
     @State private var error: String?
     @State private var notice: String?
     @State private var code = ""
@@ -31,9 +32,11 @@ struct AccountView: View {
                 feedbackSection(account)
                 contributeSection(account)
                 if accounts.telegramLogin != nil { telegramSection } else { methodsSection(account) }
+                telegramAccountSection
                 endSection
             } else {
                 if accounts.telegramLogin != nil { telegramSection } else { signedOutSection }
+                telegramAccountSection
                 guideSection
                 messages
             }
@@ -212,6 +215,22 @@ struct AccountView: View {
                 .listRowInsets(EdgeInsets())
         }
         #endif
+    }
+
+    /// The viewer's own Telegram account (MTProto), for channels whose
+    /// public preview Telegram withholds: sign in once with phone + code,
+    /// then those channels list and play without joining.
+    @ViewBuilder private var telegramAccountSection: some View {
+        SettingsGroup(title: L10n.text("Telegram Account"),
+                      footer: L10n.text("Sign in with your own Telegram account to browse and play channels whose public preview Telegram withholds, without joining them.")) {
+            #if os(tvOS)
+            TVSettingsLink(title: L10n.text("Telegram Sign-in Browsing"), value: telegram.statusText,
+                           symbol: "paperplane.fill", tint: .blue) { TelegramLoginView() }
+            #else
+            FormLink(symbol: "paperplane.fill", tint: .blue, title: L10n.text("Telegram Sign-in Browsing"),
+                     value: telegram.statusText) { TelegramLoginView() }
+            #endif
+        }
     }
 
     private func identityText(_ identity: Account.Identity) -> String {
@@ -596,6 +615,7 @@ private struct SignInButton: View {
 /// The row on Settings that opens the Account page: the name when signed in, otherwise what signing in is for.
 struct AccountSettingsRow: View {
     @State private var accounts = AccountStore.shared
+    @State private var telegram = TelegramAccount.shared
     var body: some View {
         Group {
             #if os(tvOS)

@@ -109,6 +109,9 @@ public enum TelegramSource {
     static func lookup(_ channel: String, http: HTTPClient, proxies: [String]) async throws -> ChannelInfo {
         let html = try await previewHTML(channel: channel, host: "t.me", http: http, proxies: proxies)
         let found = posts(in: html, channel: channel)
+        if found.isEmpty, let signedIn = await signedInPosts(channel: channel, page: 1, query: nil), !signedIn.isEmpty {
+            return ChannelInfo(channel: channel, title: channel, posts: signedIn.count)
+        }
         guard !found.isEmpty else { throw emptyPreviewError(channel: channel, html: html) }
         var title = first("<title>([^<]+)</title>", in: html) ?? channel
         title = HTMLText.plain(title).replacingOccurrences(of: " – Telegram", with: "")
@@ -221,8 +224,21 @@ public enum TelegramSource {
             html = try await fetchPage("s/\(channel)", query: items, host: host, http: http)
         }
         let page = Array(posts(in: html, channel: channel).reversed())
-        if before == nil, page.isEmpty, pageKind(html) == .join || pageKind(html) == .other {
-            throw withheldError(channel: channel)
+        if page.isEmpty, pageKind(html) == .join || pageKind(html) == .other {
+            // Withheld preview: the signed-in reader lists the same feed,
+            // its videos resolved to loopback streams that download as played.
+            if let provider = TelegramSignedIn.provider, await provider.isReady(),
+               let signedIn = try? await provider.posts(channel: channel, beforeID: before, query: nil) {
+                let videos = signedIn.map(post(from:)).filter { $0.video != nil && (!hidesPromo || !isPromo($0)) }
+                var feed: [FeedPost] = []
+                for post in videos {
+                    guard let url = try? await provider.playVideo(address: post.video!) else { continue }
+                    feed.append(FeedPost(id: post.id, title: post.title, date: post.date, video: url.absoluteString))
+                }
+                return (feed, signedIn.last?.id)
+            }
+            if before == nil { throw withheldError(channel: channel) }
+            return ([], nil)
         }
         let shown = page.filter { $0.video != nil && (!hidesPromo || !isPromo($0)) }
         return (shown.map { FeedPost(id: $0.id, title: $0.title, date: $0.date, video: $0.video!) }, page.last?.id)
@@ -251,6 +267,14 @@ public enum TelegramSource {
     private static func play(_ address: String, host: String = "t.me", http: HTTPClient) async throws -> [String: JSONValue] {
         // A line with no usable address (empty, or not http(s)) says so, instead of "Enter a valid HTTP or HTTPS URL".
         let trimmed = address.trimmingCharacters(in: .whitespacesAndNewlines)
+        // A signed-in post's own video: downloads through MTProto and plays while it downloads.
+        if TelegramSignedIn.isVideoAddress(trimmed) {
+            guard let provider = TelegramSignedIn.provider, await provider.isReady() else {
+                throw TVError.unsupported(L10n.text("Sign in to Telegram in Account → Telegram Sign-in Browsing first, then play this video again."))
+            }
+            let url = try await provider.playVideo(address: trimmed)
+            return ["parse": .number(0), "url": .string(url.absoluteString), "header": .object([:])]
+        }
         if trimmed.isEmpty || !(trimmed.lowercased().hasPrefix("http://") || trimmed.lowercased().hasPrefix("https://")) {
             Diagnostics.shared.record(.info, "telegram", "line has no playable address: \(trimmed.prefix(80))")
             throw TVError.unsupported(L10n.text("This episode has no playable link in the post."))
@@ -508,9 +532,43 @@ public enum TelegramSource {
         await expandDriveShares(fields)
     }
 
-    /// One page of the channel's posts, newest first. The preview holds about twenty posts; older ones come from
-    /// `?before=<oldest id>`, so page N walks down from the newest page.
+    /// A signed-in post in the preview post's shape (no poster: the signed-in
+    /// read does not download thumbnails just to list).
+    static func post(from signedIn: TelegramSignedInPost) -> Post {
+        Post(id: signedIn.id, title: signedIn.title, text: signedIn.text, poster: nil, date: signedIn.date,
+             video: signedIn.videoAddress, links: signedIn.links.map { Link(name: $0.name, url: $0.url) })
+    }
+
+    /// Page N read signed in, walking the message-id cursor; nil when no
+    /// signed-in session is ready or the read fails.
+    static func signedInPosts(channel: String, page: Int, query: String?) async -> [Post]? {
+        guard let provider = TelegramSignedIn.provider, await provider.isReady() else { return nil }
+        var before: Int?
+        var shown: [Post] = []
+        for _ in 1...page {
+            guard let fetched = try? await provider.posts(channel: channel, beforeID: before, query: query) else { return nil }
+            shown = fetched.map(post(from:))
+            guard let oldest = shown.last?.id else { return [] }
+            before = oldest
+        }
+        return shown
+    }
+
+    /// One page of the channel's posts, newest first: the public preview,
+    /// and when Telegram withholds it (or the preview read fails) the
+    /// signed-in reader, once the viewer has signed in.
     private static func posts(channel: String, page: Int, query: String?, host: String, http: HTTPClient) async throws -> [Post] {
+        do {
+            return try await previewPosts(channel: channel, page: page, query: query, host: host, http: http)
+        } catch {
+            if let signedIn = await signedInPosts(channel: channel, page: page, query: query) { return signedIn }
+            throw error
+        }
+    }
+
+    /// The preview holds about twenty posts; older ones come from
+    /// `?before=<oldest id>`, so page N walks down from the newest page.
+    private static func previewPosts(channel: String, page: Int, query: String?, host: String, http: HTTPClient) async throws -> [Post] {
         var before: Int?
         var shown: [Post] = []
         for _ in 1...page {
@@ -571,10 +629,13 @@ public enum TelegramSource {
     private static func post(channel: String, id: Int, host: String = "t.me", http: HTTPClient) async throws -> Post {
         if let html = try? await fetchPage("\(channel)/\(id)", query: [URLQueryItem(name: "embed", value: "1")], host: host, http: http),
            let post = posts(in: html, channel: channel).first(where: { $0.id == id }) { return post }
-        guard let post = try await latest(channel: channel, host: host, http: http).first(where: { $0.id == id }) else {
-            throw TVError.unsupported(L10n.text("This Telegram post is no longer in the channel's public preview."))
+        if let post = try? await latest(channel: channel, host: host, http: http).first(where: { $0.id == id }) { return post }
+        // Withheld preview: read the post signed in.
+        if let provider = TelegramSignedIn.provider, await provider.isReady(),
+           let signedIn = try? await provider.post(channel: channel, id: id) {
+            return post(from: signedIn)
         }
-        return post
+        throw TVError.unsupported(L10n.text("This Telegram post is no longer in the channel's public preview."))
     }
 
     // MARK: - Proxies
@@ -742,14 +803,13 @@ public enum TelegramSource {
         let base = L10n.text("Telegram is withholding this channel's public preview: every route answered with the join page and no posts. Reading it signed in to Telegram does not mean the public preview shows posts, so XiMPlayer can't list it without a Telegram sign-in. Open it in Telegram: %@",
                              channelAddress(channel))
         // The signed-in route's exact next step, from the configuration state:
-        // apply for api_id/api_hash and fill them in, or (once filled) the
-        // plain truth that the MTProto sign-in client is not in this build.
+        // apply for api_id/api_hash and fill them in, or (once filled) sign in.
         let next: String
         switch settings.route {
         case .needsConfiguration:
-            next = L10n.text("To browse such channels signed in, apply for your own api_id/api_hash at my.telegram.org, then fill them and your phone number in Settings → Telegram Sign-in Browsing.")
-        case .configuredPendingClient:
-            next = L10n.text("Your api_id/api_hash and phone number are saved, but signed-in (MTProto) browsing is not connected in this build yet, so this channel still can't be listed here.")
+            next = L10n.text("To browse such channels signed in, apply for your own api_id/api_hash at my.telegram.org, then fill them and your phone number in Account → Telegram Sign-in Browsing and sign in with the code Telegram sends you.")
+        case .configured:
+            next = L10n.text("Your api_id/api_hash and phone number are saved: sign in with the code Telegram sends you in Account → Telegram Sign-in Browsing (MTProto), then this channel lists and plays here without joining.")
         }
         return .unsupported(base + " " + next)
     }

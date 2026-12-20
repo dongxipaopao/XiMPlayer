@@ -23,6 +23,15 @@ public actor LocalMediaServer {
         return base.appending(path: String(path.dropFirst(root.path.count + 1)))
     }
 
+    /// The loopback address of a Telegram video downloading through MTProto
+    /// (`TelegramStreams`): served range by range as its bytes arrive.
+    public func telegramAddress(id: String, fileExtension: String) async throws -> URL {
+        let root = self.root ?? FileManager.default.temporaryDirectory
+        self.root = root
+        let base = try await start(root: root)
+        return base.appending(path: "telegram/\(id)/play.\(fileExtension.isEmpty ? "mp4" : fileExtension)")
+    }
+
     /// Whether `url` is one of this server's addresses: loopback, behind its token.
     public nonisolated func serves(_ url: URL) -> Bool {
         url.scheme == "http" && url.host() == "127.0.0.1" && url.pathComponents.dropFirst().first == token
@@ -105,6 +114,13 @@ public actor LocalMediaServer {
         guard file.path.hasPrefix(root.path + "/") else { send(connection, status: 404); return }
         let header = lines.first { $0.lowercased().hasPrefix("range: bytes=") }
         let head = fields[0] == "HEAD"
+        // A Telegram video downloading through MTProto, played meanwhile:
+        // its bytes are read from the registered stream as they arrive.
+        if parts.count == 3, parts[0] == "telegram", let source = TelegramStreams.source(id: parts[1]) {
+            Task { await stream(connection, length: source.length, fileExtension: source.fileExtension,
+                                header: header, head: head, read: source.read) }
+            return
+        }
         // A download still being fetched, played meanwhile (#1264): a file comes chunk by chunk, from disk or its
         // source; a playlist or piece that isn't on disk yet comes from the download's plan or its source.
         if let pending = DownloadStream.file(file) {
@@ -148,16 +164,24 @@ public actor LocalMediaServer {
 
     /// An unfinished file, sent as it is read: the player may ask for all of it from wherever it is.
     private nonisolated static func stream(_ connection: NWConnection, _ file: PendingFile, header: String?, head: Bool) async {
-        guard let (range, status) = span(header, size: file.length) else { send(connection, status: 416, extra: "Content-Range: bytes */\(file.length)\r\n"); return }
-        let extra = status == 206 ? "Content-Range: bytes \(range.lowerBound)-\(range.upperBound)/\(file.length)\r\n" : ""
+        await stream(connection, length: file.length, fileExtension: file.fileExtension, header: header, head: head) {
+            try await file.read($0)
+        }
+    }
+
+    private nonisolated static func stream(_ connection: NWConnection, length: Int64, fileExtension: String,
+                                           header: String?, head: Bool,
+                                           read: @Sendable (ClosedRange<Int64>) async throws -> Data) async {
+        guard let (range, status) = span(header, size: length) else { send(connection, status: 416, extra: "Content-Range: bytes */\(length)\r\n"); return }
+        let extra = status == 206 ? "Content-Range: bytes \(range.lowerBound)-\(range.upperBound)/\(length)\r\n" : ""
         let reason = status == 206 ? "Partial Content" : "OK"
-        let top = "HTTP/1.1 \(status) \(reason)\r\nContent-Type: \(mime(file.fileExtension))\r\nContent-Length: \(range.count)\r\nAccept-Ranges: bytes\r\n\(extra)Connection: close\r\n\r\n"
+        let top = "HTTP/1.1 \(status) \(reason)\r\nContent-Type: \(mime(fileExtension))\r\nContent-Length: \(range.count)\r\nAccept-Ranges: bytes\r\n\(extra)Connection: close\r\n\r\n"
         defer { connection.cancel() }
         guard await write(connection, Data(top.utf8)), !head else { return }
         var position = range.lowerBound
         while position <= range.upperBound {
             // Short pieces: a player that jumps elsewhere closes the connection, and the next write says so.
-            guard let data = try? await file.read(position...min(range.upperBound, position + (1 << 19) - 1)), !data.isEmpty,
+            guard let data = try? await read(position...min(range.upperBound, position + (1 << 19) - 1)), !data.isEmpty,
                   await write(connection, data) else { return }
             position += Int64(data.count)
         }

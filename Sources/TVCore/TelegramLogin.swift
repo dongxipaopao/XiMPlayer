@@ -7,12 +7,10 @@ import Security
 /// viewer's own api_id/api_hash (applied for at my.telegram.org — another
 /// app's credentials must never be baked in) and then a phone-number sign-in.
 ///
-/// This is the configuration half of that route, landed ahead of the MTProto
-/// client itself: the settings are stored and validated, and opening a
-/// withheld channel routes through `route(settings:)` so the message the
-/// viewer gets names the exact next step. It does not sign in yet, and
-/// nothing here pretends otherwise — the settings page and the error both
-/// say the sign-in browsing is not connected in this build.
+/// The settings are stored and validated here; the MTProto client itself
+/// (TDLib, in the app target) registers a `TelegramSignedInBrowsing`
+/// provider, and a withheld channel is then read through it. Without a
+/// signed-in provider the error names the exact next step.
 public struct TelegramLoginSettings: Equatable, Sendable {
     public var apiID: String
     public var apiHash: String
@@ -48,7 +46,7 @@ public struct TelegramLoginSettings: Equatable, Sendable {
         return (7...15).contains(digits.count) && digits.allSatisfy(\.isNumber)
     }
 
-    /// Ready for a sign-in attempt once the MTProto client lands.
+    /// Ready for a sign-in attempt.
     public var isConfigured: Bool { apiIDValue != nil && apiHashValid && phoneValid }
 
     /// What is still missing, for the settings page's status line.
@@ -84,13 +82,14 @@ public enum TelegramBrowseRoute: Equatable, Sendable {
     /// No usable api_id/api_hash/phone yet: the viewer applies at
     /// my.telegram.org and fills Settings → Telegram Sign-in Browsing.
     case needsConfiguration(missing: [String])
-    /// Configured, but the MTProto sign-in client is not in this build yet.
-    case configuredPendingClient
+    /// Configured: sign in (phone number + code) in Account → Telegram
+    /// Sign-in Browsing, then withheld channels read through the provider.
+    case configured
 }
 
 public extension TelegramLoginSettings {
     var route: TelegramBrowseRoute {
-        isConfigured ? .configuredPendingClient : .needsConfiguration(missing: missing)
+        isConfigured ? .configured : .needsConfiguration(missing: missing)
     }
 }
 
@@ -120,5 +119,101 @@ enum TelegramLoginKeychain {
         item[kSecValueData as String] = Data(apiHash.utf8)
         item[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
         SecItemAdd(item as CFDictionary, nil)
+    }
+}
+
+// MARK: - Signed-in browsing provider
+
+/// One channel post read signed in (MTProto), in the shape the channel
+/// source lists and plays. `videoAddress` is the episode address a video
+/// post plays by (`tgfile://<channel>/<message id>`); the provider turns it
+/// into a playable loopback stream when played. Links are the post's
+/// external lines (drive shares and the like), as in the public preview.
+public struct TelegramSignedInPost: Equatable, Sendable {
+    public struct Link: Equatable, Sendable {
+        public let name: String
+        public let url: String
+        public init(name: String, url: String) { self.name = name; self.url = url }
+    }
+    public let id: Int
+    public let title: String
+    public let text: String
+    public let date: String
+    public let videoAddress: String?
+    public let links: [Link]
+    public init(id: Int, title: String, text: String, date: String, videoAddress: String?, links: [Link]) {
+        self.id = id; self.title = title; self.text = text; self.date = date
+        self.videoAddress = videoAddress; self.links = links
+    }
+}
+
+/// The signed-in (MTProto) reader the app target registers: TDLib lives
+/// there, not in TVCore, so the core only knows this seam. A channel whose
+/// public preview is withheld is listed, searched, opened and played
+/// through it once the viewer has signed in; nothing here joins a channel.
+public protocol TelegramSignedInBrowsing: Sendable {
+    /// Whether a signed-in session is ready right now (starts the client
+    /// from the saved settings when it can, so a returning viewer does not
+    /// have to open the account page first).
+    func isReady() async -> Bool
+    /// One page of the channel's posts, newest first, older than
+    /// `beforeID` when given; `query` searches the channel's history
+    /// instead, with the same cursor.
+    func posts(channel: String, beforeID: Int?, query: String?) async throws -> [TelegramSignedInPost]
+    /// One post by its message id, nil when it is gone.
+    func post(channel: String, id: Int) async throws -> TelegramSignedInPost?
+    /// A playable address for a post's video (`tgfile://…`): the file
+    /// downloads through MTProto and plays while it downloads.
+    func playVideo(address: String) async throws -> URL
+}
+
+/// Where the app registers its signed-in reader, once at launch.
+public enum TelegramSignedIn {
+    private static let lock = NSLock()
+    private static var registered: (any TelegramSignedInBrowsing)?
+    public static var provider: (any TelegramSignedInBrowsing)? {
+        get { lock.withLock { registered } }
+        set { lock.withLock { registered = newValue } }
+    }
+    /// The episode address a signed-in post's video plays by.
+    public static func videoAddress(channel: String, messageID: Int) -> String {
+        "tgfile://\(channel)/\(messageID)"
+    }
+    public static func isVideoAddress(_ address: String) -> Bool {
+        address.lowercased().hasPrefix("tgfile://")
+    }
+}
+
+// MARK: - Signed-in video streaming
+
+/// A video downloading through MTProto, read range by range by the loopback
+/// media server: `read` waits for the asked bytes to arrive, so playback
+/// starts before the download finishes and a seek asks for its own range.
+public struct TelegramStreamSource: Sendable {
+    public let length: Int64
+    public let fileExtension: String
+    public let read: @Sendable (ClosedRange<Int64>) async throws -> Data
+    public init(length: Int64, fileExtension: String,
+                read: @escaping @Sendable (ClosedRange<Int64>) async throws -> Data) {
+        self.length = length; self.fileExtension = fileExtension; self.read = read
+    }
+}
+
+/// The streams the loopback server can serve, by the id in their address.
+/// A registration lives for the launch; replaying a post registers afresh.
+public enum TelegramStreams {
+    private static let lock = NSLock()
+    private static var sources: [String: TelegramStreamSource] = [:]
+    public static func register(_ source: TelegramStreamSource) -> String {
+        let id = UUID().uuidString.lowercased()
+        lock.withLock {
+            // Keep the table small: only the newest few streams stay playable.
+            if sources.count >= 8 { sources.removeAll() }
+            sources[id] = source
+        }
+        return id
+    }
+    public static func source(id: String) -> TelegramStreamSource? {
+        lock.withLock { sources[id] }
     }
 }

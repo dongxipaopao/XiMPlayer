@@ -557,7 +557,7 @@ private final class TelegramStubProtocol: URLProtocol, @unchecked Sendable {
     #expect(bad.apiIDValue == nil && !bad.apiHashValid && !bad.phoneValid)
     let good = TelegramLoginSettings(apiID: "1234567", apiHash: "0123456789abcdef0123456789abcdef", phone: "+86 138-0013-8000")
     #expect(good.isConfigured)
-    #expect(good.route == .configuredPendingClient)
+    #expect(good.route == .configured)
     // The withheld error names the next step for the state it is in.
     let unconfigured = TelegramSource.withheldError(channel: "RMDJ33", settings: empty).errorDescription ?? ""
     #expect(unconfigured.contains("my.telegram.org"))
