@@ -299,7 +299,7 @@ struct MusicExtensionReceiveScreen: View {
       var m=document.getElementById('m'),u=document.getElementById('u').value.trim(),n=document.getElementById('n').value.trim();
       if(!u){m.textContent='请先粘贴地址。';return}
       m.textContent='正在发送…';
-      try{var r=await fetch(location.pathname,{method:'POST',headers:{'Content-Type':'text/plain'},body:u+'\n'+n});
+      try{var r=await fetch(location.pathname,{method:'POST',headers:{'Content-Type':'text/plain'},body:u+'\\n'+n});
       m.textContent=r.ok?'已发送，请在 Apple TV 上确认。':(r.status==409?'电视正在等待确认，或这不是网址。':'发送失败')}
       catch(e){m.textContent='发送失败：'+e}
     }
