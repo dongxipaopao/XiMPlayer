@@ -87,7 +87,7 @@ public enum CloudStreams {
     /// Whether `url` plays a drive's transcoded copy rather than the file (Quark and UC give free accounts no large
     /// originals): lower in resolution, and without the file's subtitles or other sound tracks (#1343, #1345).
     public static func isDriveCopy(_ url: URL) -> Bool { copies.withLock { $0.contains(url) } }
-    static func markCopy(_ url: URL) -> URL {
+    public static func markCopy(_ url: URL) -> URL {
         copies.withLock { _ = $0.insert(url) }
         return url
     }

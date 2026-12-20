@@ -5447,14 +5447,14 @@ extension VideoDetailView {
                 if !text.isEmpty {
                     // The text is not focusable (a focused plate drew a white bubble under it, Dong T552); a small "Expand"
                     // button after it takes the focus and shows the whole text in place, no new screen.
-                    HStack(alignment: .lastTextBaseline, spacing: 14) {
+                    VStack(alignment: .leading, spacing: 10) {
                         Text(text).font(.system(size: 26)).lineSpacing(4).lineLimit(synopsisExpanded ? nil : 3).multilineTextAlignment(.leading)
                             .fixedSize(horizontal: false, vertical: true)
                             .frame(maxWidth: 940, alignment: .leading)
                             .accessibilityIdentifier("detail.synopsis")
                         Button { withAnimation(.easeInOut(duration: 0.3)) { synopsisExpanded.toggle() } } label: {
                             HStack(spacing: 6) { Text(L10n.text(synopsisExpanded ? "Show Less" : "Expand")); Image(systemName: synopsisExpanded ? "arrow.up" : "arrow.down") }
-                                .font(.system(size: 26, weight: .semibold))
+                                .font(.system(size: 26, weight: .semibold)).fixedSize()
                         }
                         .buttonStyle(TVExpandStyle())
                         .focused($tvHeroFocus, equals: .synopsis)

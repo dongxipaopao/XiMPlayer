@@ -63,6 +63,17 @@
             "en": "Web upload shows progress and errors; the TV confirms what was added.",
             "zh-Hans": "网页上传显示进度与失败原因，电视端汇总添加结果。"
           }
+        },
+        {
+          "symbol": "play.circle",
+          "title": {
+            "en": "Wan'ou playback routes",
+            "zh-Hans": "玩偶两条路线"
+          },
+          "detail": {
+            "en": "tvbox Wan'ou Quark original reads in parallel with a start timeout; CatPaw Quark fast (transcoded HLS) plays with headers.",
+            "zh-Hans": "tvbox 玩偶夸克原画并行读取+起播超时，猫源夸克极速带头播放。"
+          }
         }
       ]
     },

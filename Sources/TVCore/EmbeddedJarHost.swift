@@ -89,6 +89,23 @@ public actor EmbeddedJarHost {
         return CloudStreams.Source(url: direct, headers: headers, length: Int(length), name: url.lastPathComponent)
     }
 
+    /// A plugin proxy address as a cloud stream when it answers ranges but reveals no direct link
+    /// (tvbox 玩偶's Quark original: `directMedia` comes back empty, and AVPlayer alone through the
+    /// Java proxy is one connection the drive can stall forever). Reading it through CloudStreams
+    /// gives the same parallel reads and stall recovery the CatPaw route gets, without touching it.
+    public static func proxiedMedia(_ url: URL, headers: [String: String]) async -> CloudStreams.Source? {
+        guard isPluginProxy(url) else { return nil }
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.timeoutIntervalForRequest = 25
+        configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
+        configuration.urlCache = nil
+        guard let probe = try? await RangeConnection.open(url, headers: headers, from: 0, through: 1,
+                                                          configuration: configuration, counter: CloudCounter()) else { return nil }
+        probe.close()
+        guard probe.last == 1, probe.length > 0 else { return nil }
+        return CloudStreams.Source(url: url, headers: headers, length: Int(probe.length), name: url.lastPathComponent)
+    }
+
     public func request(site: Site, jarURL: URL, params: [String: String], http: HTTPClient, configurationOrigin: URL, progress: PluginPreparation? = nil) async throws -> [String: JSONValue] {
         guard Self.available, let resources = Bundle.main.resourcePath else { throw TVError.unsupported("The on-device plugin runtime is missing from this build.") }
         // Ahead-of-time conversion waits until requests have been quiet for a while.

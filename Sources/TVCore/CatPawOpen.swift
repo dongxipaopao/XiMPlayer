@@ -51,6 +51,20 @@ public enum CatPawOpen {
         return CloudStreams.Source(url: url, headers: headers, length: Int(probe.length), name: url.lastPathComponent)
     }
 
+    /// Whether a bundle media proxy serves an HLS playlist instead of file bytes: the transcoded
+    /// lines (夸克极速) answer a playlist whose segments want the channel's headers, where the
+    /// original line answers the file itself. The range probe in `proxiedMedia` rightly refuses a
+    /// playlist; without this the playlist went to AVPlayer bare and its segments were refused.
+    public static func servesPlaylist(_ url: URL, headers: [String: String]) async -> Bool {
+        guard isMediaProxy(url) else { return false }
+        var request = URLRequest(url: url, timeoutInterval: 15)
+        headers.forEach { request.setValue($1, forHTTPHeaderField: $0) }
+        guard let (data, response) = try? await URLSession.shared.data(for: request),
+              (response as? HTTPURLResponse).map({ (200..<300).contains($0.statusCode) }) ?? false else { return false }
+        return String(decoding: data.prefix(64), as: UTF8.self)
+            .trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("#EXTM3U")
+    }
+
     /// A drive's answers to a link it no longer serves.
     static let refusals: Set<Int> = [401, 403, 404, 410]
     /// How long a bundle runs before the drive links it kept may have expired. Baidu's last about 8 hours; a bundle

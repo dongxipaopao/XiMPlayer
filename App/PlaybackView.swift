@@ -1160,11 +1160,12 @@ import IOKit.pwr_mgt
         ErrorReports.shared.playing(live: isLive, format: channel.url.pathExtension, source: channel.historyContext?.sourceKey)
         let activeGeneration = generation
         lineReadyAt = nil
-        if lines.count > 1 || onSourceExhausted != nil {
+        if !savedDownload {
             let wait = lines.count > 1 ? Self.lineWait : Self.sourceWait
             lineWatch = Task { [weak self] in
                 // A source that never sends a byte (the host doesn't answer) gives way after `silentWait`; one that has
-                // started sending gets the full wait.
+                // started sending gets the full wait. With no next line and no other source either, the wait ends in
+                // an error the viewer can retry or leave from, never in "still connecting" forever (tvbox 玩偶).
                 let first = min(wait, Self.silentWait)
                 try? await Task.sleep(for: first)
                 guard let self, !Task.isCancelled, self.generation == activeGeneration, self.lineReadyAt == nil, self.error == nil else { return }
@@ -1172,7 +1173,13 @@ import IOKit.pwr_mgt
                     try? await Task.sleep(for: wait - first)
                     guard !Task.isCancelled, self.generation == activeGeneration, self.lineReadyAt == nil, self.error == nil else { return }
                 }
-                _ = self.tryNextLine(after: nil)
+                if !self.tryNextLine(after: nil), self.generation == activeGeneration, self.lineReadyAt == nil, self.error == nil {
+                    Diagnostics.shared.record(.warning, "player", "start timed out host=\(self.transfer.host ?? channel.url.host() ?? "-") received=\(self.transfer.received)")
+                    self.preparation?.cancel(); self.preparation = nil
+                    self.detachItem(); self.observation = nil
+                    self.error = L10n.text("The server didn't answer in time, so this line stopped loading. Try again, choose another line or source, or go back.")
+                    self.loading = false
+                }
             }
         }
         Diagnostics.shared.record(.info, "player", "start name=\(channel.name) group=\(channel.group) url=\(channel.url.absoluteString) headers=\(channel.headers.keys.sorted().joined(separator: ","))")
@@ -2105,6 +2112,26 @@ extension PlaybackSession {
                 Diagnostics.shared.record(.info, "player", "catpaw stream length=\(media.length)")
             }
             prepared.url = address
+        } else if let media = await EmbeddedJarHost.proxiedMedia(address, headers: channel.headers) {
+            // The plugin revealed no direct link (tvbox 玩偶's Quark original): read its proxy through
+            // CloudStreams (parallel, stall recovery) instead of one AVPlayer connection it can stall.
+            try Task.checkCancellation()
+            let proxied = address
+            address = CloudStreams.register(media, parallel: 2) {
+                if let direct = await EmbeddedJarHost.shared.directMedia(proxied) { return direct }
+                guard let fresh = try? await EmbeddedJarHost.shared.recoverProxy(proxied) else { return nil }
+                return await EmbeddedJarHost.proxiedMedia(fresh, headers: channel.headers)
+            }
+            prepared.url = address
+            Diagnostics.shared.record(.info, "player", "plugin proxy cloud stream route=\(EmbeddedJarHost.proxyRoute(proxied)) length=\(media.length)")
+        } else if await CatPawOpen.servesPlaylist(address, headers: channel.headers) {
+            // A transcoded line (夸克极速) behind the bundle's proxy: a playlist, not file bytes. Its
+            // segments want the channel's headers, as a drive's own HLS copy does; the original line
+            // above is untouched.
+            try Task.checkCancellation()
+            address = CloudStreams.markCopy(CloudStreams.registerPlaylist(address, headers: channel.headers))
+            prepared.url = address
+            Diagnostics.shared.record(.info, "player", "catpaw playlist line host=\(address.host() ?? "-")")
         } else if EmbeddedJarHost.isPluginProxy(address) {
             Diagnostics.shared.record(.warning, "player", "plugin proxy stream \(EmbeddedJarHost.proxyRoute(address))")
             prepared.pluginProxy = true
@@ -2169,6 +2196,14 @@ extension PlaybackSession {
                 prepared.url = url
                 return prepared
             }
+        }
+        // A drive transcoded playlist handed over directly (夸克极速 outside a proxy): its segments
+        // want the channel's headers or the CDN refuses them, as with the drive's own HLS copy.
+        if address.pathExtension.lowercased() == "m3u8", !channel.headers.isEmpty,
+           let host = address.host()?.lowercased(),
+           host.contains("quark") || host.contains("uc.cn") || host.hasSuffix("yun.cn") {
+            address = CloudStreams.markCopy(CloudStreams.registerPlaylist(address, headers: channel.headers))
+            prepared.url = address
         }
         #if os(macOS)
         if address.pathExtension.lowercased() == "m3u8", ["http", "https"].contains(address.scheme), channel.url.scheme != DownloadLibrary.scheme {

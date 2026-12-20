@@ -245,7 +245,7 @@ struct DiscoverDetailView: View {
                     HStack(spacing: 4) {
                         Text(L10n.text(overviewExpanded ? "Collapse" : "Expand"))
                         Image(systemName: overviewExpanded ? "arrow.up" : "arrow.down")
-                    }.font(.system(size: 12, weight: .semibold))
+                    }.font(.system(size: 12, weight: .semibold)).fixedSize()
                 }.buttonStyle(.plain).accessibilityIdentifier("discover.detail.expand")
             }
             if let rating = details?.rating ?? item.rating {
@@ -1458,7 +1458,7 @@ extension DiscoverDetailView {
                             HStack(spacing: 6) {
                                 Text(L10n.text(overviewExpanded ? "Collapse" : "Expand"))
                                 Image(systemName: overviewExpanded ? "arrow.up" : "arrow.down")
-                            }.font(.system(size: 26, weight: .semibold))
+                            }.font(.system(size: 26, weight: .semibold)).fixedSize()
                         }.buttonStyle(TVExpandStyle()).accessibilityIdentifier("discover.detail.expand")
                     }
                     Text(metadata).font(.system(size: 26)).opacity(0.65).lineLimit(1)
