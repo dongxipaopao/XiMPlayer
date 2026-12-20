@@ -4900,23 +4900,26 @@ extension VideoDetailView {
                 }
             }
             .focusSection()
-            embeddedSource
             flagPicker
             titlePicker
             if !items.isEmpty {
+                // Just the episode list: no synopsis/overview text in the cards, every card
+                // one fixed height, and a focus frame that matches the card. The row is its
+                // own focus section so left/right walks the episodes.
                 ScrollView(.horizontal) {
-                    LazyHStack(alignment: .top, spacing: 32) {
+                    LazyHStack(alignment: .top, spacing: 36) {
                         ForEach(shownOrder(items)) { episode in
                             Button { startRequest { await play(episode) } } label: {
                                 TMDBEpisodeTile(name: episodeTitle(episode), info: metadata[episode.id], detail: episodeDetails[episode.id],
                                                 current: episode.id == current, loading: episode.id == loadingEpisode, width: 360,
-                                                backdrops: tmdb.episodeBackdrops, showsOverview: true)
+                                                backdrops: tmdb.episodeBackdrops, showsOverview: false)
+                                    .frame(height: 360 * 9 / 16 + 84, alignment: .top)
                             }
-                            .tmdbEpisodeButton()
+                            .episodeCardButton()
                             .accessibilityIdentifier("discover.sources.episode")
                         }
                     }
-                    .padding(.vertical, 24)
+                    .padding(.horizontal, 8).padding(.vertical, 28)
                 }
                 .scrollClipDisabled()
                 .focusSection()

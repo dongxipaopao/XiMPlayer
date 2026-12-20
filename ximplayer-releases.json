@@ -30,6 +30,17 @@
             "en": "The TMDB detail page gains a magnifier beside Favorite that searches the title across every source, and the synopsis now expands and collapses in place instead of opening a new page.",
             "zh-Hans": "TMDB 详情页喜欢旁加放大镜，点它按片名跨全部源全局搜索；简介展开改就地展开/收起，不再弹新页。"
           }
+        },
+        {
+          "symbol": "list.bullet.rectangle",
+          "title": {
+            "en": "Episode row on Apple TV",
+            "zh-Hans": "tvOS 选集行"
+          },
+          "detail": {
+            "en": "The episode row drops the synopsis text, cards keep one height without overlap, and the focus frame matches the whole card as left/right walks the episodes.",
+            "zh-Hans": "选集行去掉介绍文字，卡片统一高度不重叠，焦点框与整张卡匹配，遥控左右逐集移动。"
+          }
         }
       ]
     },

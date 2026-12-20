@@ -1635,13 +1635,15 @@ extension DiscoverDetailView {
                 tvRow(nil) {
                     ForEach(season.episodes, id: \.number) { value in
                         Button { episode = DiscoverEpisode(value: value) } label: {
+                            // Just the episode list: no synopsis under the still, one fixed
+                            // card height, focus frame matching the whole card.
                             tvLandscape(value.still ?? details?.backdrop, width: 420,
                                         badge: value.runtime.map { "\(Int($0)) " + L10n.text("min") }) {
                                 Text("\(value.number). \(value.name)").font(.system(size: 26, weight: .semibold)).lineLimit(1)
-                                Text(value.overview).font(.system(size: 22)).lineLimit(2).opacity(0.6)
                             }
+                            .frame(height: 420 * 9 / 16 + 52, alignment: .top)
                         }
-                        .cardButton(.roundedRectangle(radius: 16))
+                        .episodeCardButton()
                         .accessibilityIdentifier("discover.detail.episode.\(value.number)")
                     }
                 }

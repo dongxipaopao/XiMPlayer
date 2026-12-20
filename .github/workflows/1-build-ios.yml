@@ -82,6 +82,7 @@ jobs:
           key: ffmpeg-v1-${{ hashFiles('Scripts/build-apple-ffmpeg.sh', 'Scripts/build-apple-libass.sh') }}
       - name: FFmpeg and libass
         run: |
+          rm -rf ~/Library/Caches/tvbox-ffmpeg/lock ~/Library/Caches/tvbox-libass/lock
           Scripts/build-apple-ffmpeg.sh
           Scripts/build-apple-libass.sh
       - name: Save FFmpeg cache

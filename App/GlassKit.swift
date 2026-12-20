@@ -450,6 +450,18 @@ extension View {
         #endif
     }
 
+    /// An episode card in a horizontal row on Apple TV: the focus frame is the card itself —
+    /// a thick white border and plate around picture and captions together, padding inside
+    /// the layout (no negative bleed), so neighbouring cards never overlap it and the
+    /// focused episode reads at a glance. Left/right moves along the row.
+    @ViewBuilder func episodeCardButton() -> some View {
+        #if os(tvOS)
+        buttonStyle(TVEpisodeCardStyle())
+        #else
+        buttonStyle(LiftButtonStyle())
+        #endif
+    }
+
     /// A card made of several pictures, or with its own surface: on Apple TV the whole card lifts with a light
     /// glass rim, as Rex's large cards do, since there is no single cover for the system's lift.
     @ViewBuilder func panelCardButton(cornerRadius: CGFloat) -> some View {
@@ -1736,6 +1748,23 @@ private struct TVTileStyle: ButtonStyle {
 }
 /// The whole label lifts under focus with a light glass rim. `plate` lays Liquid Glass under rows that have no surface
 /// of their own; it bleeds into the gutter so the layout size stays the same.
+struct TVEpisodeCardStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View { Card(configuration: configuration) }
+    private struct Card: View {
+        let configuration: ButtonStyleConfiguration
+        @Environment(\.isFocused) private var focused
+        var body: some View {
+            let shape = RoundedRectangle(cornerRadius: 20, style: .continuous)
+            configuration.label
+                .padding(14)
+                .background(focused ? Color.white.opacity(0.16) : Color.white.opacity(0.05), in: shape)
+                .overlay { shape.strokeBorder(focused ? Color.white : Color.white.opacity(0.14), lineWidth: focused ? 4 : 1) }
+                .scaleEffect(configuration.isPressed ? 0.98 : focused ? 1.04 : 1)
+                .shadow(color: .black.opacity(focused ? 0.5 : 0), radius: 24, y: 14)
+                .animation(.easeOut(duration: 0.18), value: focused)
+        }
+    }
+}
 private struct TVPanelStyle: ButtonStyle {
     let cornerRadius: CGFloat
     var plate = false
