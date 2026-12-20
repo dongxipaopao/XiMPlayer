@@ -853,7 +853,7 @@ import TVCore
     private func file(for entry: SubscriptionEntry) -> URL {
         (profileFolder ?? Self.subscriptionDirectory).appending(path: "subscriptions").appending(path: entry.cacheName)
     }
-    private static func save(_ data: Data, to file: URL) throws {
+    private nonisolated static func save(_ data: Data, to file: URL) throws {
         try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
         try data.write(to: file, options: .atomic)
     }
