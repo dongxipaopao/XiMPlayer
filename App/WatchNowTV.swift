@@ -14,10 +14,10 @@ struct WatchNowTVPage: View {
     /// Pinned Sources folded to its heading.
     @AppStorage("watchNow.pinnedSourcesCollapsed") private var pinnedCollapsed = false
 
-    /// The newest titles not finished yet, for the hero.
+    /// The ten most recent history titles, for the top carousel.
     private var upNext: [PlaybackHistoryEntry] {
         guard sections.contains(.upNext) else { return [] }
-        return Array(store.playbackHistory.entries.filter { !$0.completed }.prefix(5))
+        return Array(store.playbackHistory.entries.prefix(10))
     }
 
     var body: some View {

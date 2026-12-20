@@ -13,10 +13,10 @@ struct WatchNowPhonePage: View {
     /// Scrolled past the hero: the bar is over the app's own background again.
     @State private var pastHero = false
 
-    /// The newest titles not finished yet, for the hero.
+    /// The ten most recent history titles, for the top carousel.
     private var upNext: [PlaybackHistoryEntry] {
         guard sections.contains(.upNext) else { return [] }
-        return Array(store.playbackHistory.entries.filter { !$0.completed }.prefix(5))
+        return Array(store.playbackHistory.entries.prefix(10))
     }
 
     var body: some View {
