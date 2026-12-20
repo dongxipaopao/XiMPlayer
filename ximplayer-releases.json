@@ -2,6 +2,28 @@
   "releases": [
     {
       "version": "1.8.34",
+      "build": 135,
+      "date": "2026-12-20",
+      "links": {
+        "ios": "https://github.com/dongxipaopao/xiplayer_ipa_back/releases/download/ximplayer-v1.8.34-r15/XiMPlayer-iOS-1.0.34R15.ipa",
+        "tvos": "https://github.com/dongxipaopao/xiplayer_ipa_back/releases/download/ximplayer-v1.8.34-r15/XiMPlayer-tvOS-1.0.34R15.ipa"
+      },
+      "features": [
+        {
+          "symbol": "antenna.radiowaves.left.and.right",
+          "title": {
+            "en": "Fourth Telegram proxy",
+            "zh-Hans": "TG 代理加到四个"
+          },
+          "detail": {
+            "en": "tg.gendago.cc joins the Telegram proxy race in second place: tg.beipao, tg.gendago.cc, tg1.beipao, tg0.beipao race together, then t.me. An old saved list gains it automatically; proxies you added yourself stay.",
+            "zh-Hans": "tg.gendago.cc 加入 TG 代理竞速，排第二：tg.beipao、tg.gendago.cc、tg1.beipao、tg0.beipao 四个一起竞速，最后才用 t.me。旧配置自动补齐，自己加的代理保留。"
+          }
+        }
+      ]
+    },
+    {
+      "version": "1.8.34",
       "build": 134,
       "date": "2026-12-20",
       "links": {

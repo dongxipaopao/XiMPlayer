@@ -131,14 +131,29 @@ private let telegramPreview = """
 
 @Test func telegramPagesTryProxiesBeforeTheOfficialSite() {
     let urls = TelegramSource.candidates("s/ucquark", host: "t.me", proxies: ["https://tg.example"]).map(\.absoluteString)
-    #expect(urls == ["https://tg.example/https://t.me/s/ucquark", "https://tg.example/s/ucquark", "https://t.me/s/ucquark"])
+    #expect(urls == ["https://tg.example/s/ucquark", "https://tg.example/https://t.me/s/ucquark", "https://t.me/s/ucquark"])
     let post = TelegramSource.candidates("ucquark/5", query: [URLQueryItem(name: "embed", value: "1")], host: "t.me", proxies: ["https://tg.example"]).map(\.absoluteString)
     #expect(post == ["https://tg.example/https://t.me/ucquark/5?embed=1", "https://t.me/ucquark/5?embed=1"])
     #expect(TelegramSource.candidates("s/ucquark", host: "mirror.example", proxies: ["https://tg.example"]).map(\.absoluteString) == ["https://mirror.example/s/ucquark"])
     #expect(TelegramSource.proxies("https://a.example/\nhttp://bad.example, https://b.example") == ["https://a.example", "https://b.example"])
+    // Four defaults race together, tg.gendago.cc second.
+    #expect(TelegramSource.defaultProxies == ["https://tg.beipao.dpdns.org", "https://tg.gendago.cc",
+                                              "https://tg1.beipao.dpdns.org", "https://tg0.beipao.dpdns.org"])
+    #expect(TelegramSource.proxies(TelegramSource.defaultProxy) == TelegramSource.defaultProxies)
+    // An old saved list (the three beipao entries) gains tg.gendago.cc in second place.
+    let oldDefault = "https://tg.beipao.dpdns.org\nhttps://tg1.beipao.dpdns.org\nhttps://tg0.beipao.dpdns.org"
+    #expect(TelegramSource.migrated(oldDefault) == TelegramSource.defaultProxy)
+    #expect(TelegramSource.proxies(oldDefault) == TelegramSource.defaultProxies)
+    // tg.gendago.cc alone (the original default) completes to the four, itself second.
     #expect(TelegramSource.migrated("https://tg.gendago.cc") == TelegramSource.defaultProxy)
     #expect(TelegramSource.migrated("https://tg.gendago.cc/") == TelegramSource.defaultProxy)
-    #expect(TelegramSource.migrated("https://a.example\nhttps://tg.gendago.cc/") == "https://a.example\n" + TelegramSource.defaultProxy)
+    // The dead paobei default is dropped and replaced by the four.
+    #expect(TelegramSource.migrated("https://tg.paobei.dpdns.org") == TelegramSource.defaultProxy)
+    // Custom entries survive completion, after the defaults, in typed order.
+    #expect(TelegramSource.migrated("https://a.example\nhttps://tg.gendago.cc/") == TelegramSource.defaultProxy + "\nhttps://a.example")
+    #expect(TelegramSource.migrated(oldDefault + "\nhttps://a.example\nhttps://b.example")
+            == TelegramSource.defaultProxy + "\nhttps://a.example\nhttps://b.example")
+    // A purely custom list is left exactly as typed; a lookalike host is custom, not a default.
     #expect(TelegramSource.migrated("https://tg.gendago.cc.evil.example") == "https://tg.gendago.cc.evil.example")
     #expect(TelegramSource.migrated("https://a.example") == "https://a.example")
     #expect(TelegramSource.migrated("") == "")

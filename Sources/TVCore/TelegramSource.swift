@@ -532,30 +532,46 @@ public enum TelegramSource {
 
     /// The setting behind Settings' Telegram proxies: one address per line, tried in order before t.me itself.
     public static let proxiesKey = "telegram.proxies"
-    /// The working proxies, raced together. The old default tg.paobei.dpdns.org answers with an
-    /// empty reply (measured 2026-12-18), while tg/tg1/tg0.beipao.dpdns.org each serve the
-    /// channel page in ~1-2s; a saved old default gains these as fallbacks in `proxies()`.
-    public static let defaultProxy = "https://tg.beipao.dpdns.org\nhttps://tg1.beipao.dpdns.org\nhttps://tg0.beipao.dpdns.org"
+    /// The working proxies, raced together, in this order: tg.beipao first, tg.gendago.cc
+    /// second, then tg1/tg0.beipao. tg/tg1/tg0 each serve the channel page in ~1-2s
+    /// (measured 2026-12-18); tg.gendago.cc is the original mirror the app shipped with
+    /// (same `https://proxy/s/<channel>` preview shape, so covers, text, links and video
+    /// parse exactly as through the others) and joins the race as the second entry. From
+    /// some networks it answers 403 "Access denied" (measured 2026-12-20 from a datacenter
+    /// address); a refused candidate simply loses the race to the others. The old default
+    /// tg.paobei.dpdns.org answers with an empty reply and is dropped on migration.
+    public static let defaultProxies = ["https://tg.beipao.dpdns.org", "https://tg.gendago.cc",
+                                        "https://tg1.beipao.dpdns.org", "https://tg0.beipao.dpdns.org"]
+    public static let defaultProxy = defaultProxies.joined(separator: "\n")
     static let deadProxy = "https://tg.paobei.dpdns.org"
 
-    /// The retired default; a saved entry that is exactly this address (with or without trailing slashes) becomes the current default.
-    static let retiredDefaultProxy = "https://tg.gendago.cc"
-
-    /// `text` with every entry that equals the retired default replaced by the current one; other entries stay as typed.
+    /// `text` completed to the current default set: a saved list that names any default
+    /// proxy (the old three beipao entries, tg.gendago.cc alone, or the dead paobei
+    /// default) gains the missing ones in the canonical order above, so existing installs
+    /// pick up tg.gendago.cc second without a settings edit. Entries the viewer added
+    /// themselves stay, after the defaults, in their typed order; a purely custom list
+    /// (no default entry at all) is left exactly as typed.
     static func migrated(_ text: String) -> String {
-        var out = ""
-        var token = ""
-        func flush() {
-            var trimmed = token
-            while trimmed.hasSuffix("/") { trimmed.removeLast() }
-            out += trimmed.lowercased() == retiredDefaultProxy ? defaultProxy : token
-            token = ""
+        let entries = text.split(whereSeparator: { $0 == "\n" || $0 == "," || $0 == " " })
+            .map { String($0).trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+        func normalized(_ entry: String) -> String {
+            var value = entry
+            while value.hasSuffix("/") { value.removeLast() }
+            return value.lowercased()
         }
-        for ch in text {
-            if ch == "\n" || ch == "," || ch == " " { flush(); out.append(ch) } else { token.append(ch) }
+        let defaults = Set(defaultProxies.map(normalized))
+        guard entries.contains(where: { defaults.contains(normalized($0)) || normalized($0) == deadProxy }) else {
+            return text
         }
-        flush()
-        return out
+        var seen = defaults
+        var custom: [String] = []
+        for entry in entries {
+            let key = normalized(entry)
+            guard key != deadProxy, seen.insert(key).inserted else { continue }
+            custom.append(entry)
+        }
+        return (defaultProxies + custom).joined(separator: "\n")
     }
 
     /// The proxies the viewer set (the default one when they never did), as base addresses without a trailing slash.
@@ -564,20 +580,19 @@ public enum TelegramSource {
         // An empty saved value (a LiveContainer guest's defaults can hold one) means the default
         // proxy, not a direct t.me read that simply fails where Telegram is unreachable.
         if raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { raw = defaultProxy }
-        // A saved list naming only the dead old default (or naming it at all, without any working
-        // fallback) gains the working proxies, so existing installs heal without a settings edit.
-        if raw.contains(deadProxy), !raw.contains("beipao.dpdns.org") {
-            raw += "\n" + defaultProxy
+        // An old saved list is completed to the four defaults (see `migrated`); the saved
+        // setting is rewritten once so Settings shows the same list that races.
+        let moved = migrated(raw)
+        if moved != raw {
+            if text == nil { UserDefaults.standard.set(moved, forKey: proxiesKey) }
+            raw = moved
         }
-        if text == nil {
-            // The saved setting is rewritten once when it still names the retired default.
-            let moved = migrated(raw)
-            if moved != raw { UserDefaults.standard.set(moved, forKey: proxiesKey); raw = moved }
-        }
+        var seen = Set<String>()
         return raw.split(whereSeparator: { $0 == "\n" || $0 == "," || $0 == " " }).compactMap { piece in
             var value = String(piece).trimmingCharacters(in: .whitespacesAndNewlines)
             while value.hasSuffix("/") { value.removeLast() }
-            guard let url = URL(string: value), url.scheme?.lowercased() == "https", url.host() != nil else { return nil }
+            guard let url = URL(string: value), url.scheme?.lowercased() == "https", url.host() != nil,
+                  seen.insert(value.lowercased()).inserted else { return nil }
             return value
         }
     }
