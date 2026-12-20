@@ -52,6 +52,17 @@
             "en": "A Change Source button at the right of the episode header opens the playback source list; picking one reloads the episodes from that source.",
             "zh-Hans": "选集右边加「换源」按钮，点开播放源列表，点选后选集刷新为新源剧集。"
           }
+        },
+        {
+          "symbol": "square.and.arrow.up",
+          "title": {
+            "en": "Subscription upload feedback",
+            "zh-Hans": "订阅上传有进度"
+          },
+          "detail": {
+            "en": "Web upload shows progress and errors; the TV confirms what was added.",
+            "zh-Hans": "网页上传显示进度与失败原因，电视端汇总添加结果。"
+          }
         }
       ]
     },
