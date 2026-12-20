@@ -257,6 +257,11 @@ import IOKit.pwr_mgt
     var buffering = false
     /// Whether the picture has started moving: the waiting screen stays until then, so no black frame shows between.
     private(set) var showsPicture = false
+    /// The player layer reports a frame ready to display (`AVPlayerLayer.isReadyForDisplay`, fed by the
+    /// iOS player view). A first-frame signal of its own: the track's frame rate reads 0 while Picture
+    /// in Picture draws the picture and the main layer sits covered, which left the blurred cover and
+    /// the buffering words up over sound that was already playing with its progress moving.
+    var pictureLayerReady = false
     /// When this episode (or line) began to open: the waiting screen counts from here until the first frame.
     private(set) var openedAt = Date()
     /// The SF Symbol that names the latest failure for the error screen.
@@ -1147,7 +1152,7 @@ import IOKit.pwr_mgt
 
     private func open(_ channel: Channel) {
         savedDownload = channel.url.scheme == DownloadLibrary.scheme
-        stop(); error = nil; errorSymbol = "play.slash.fill"; loading = true; showsPicture = false; openedAt = .now; qualities = []; quality = nil; switchNotice = nil
+        stop(); error = nil; errorSymbol = "play.slash.fill"; loading = true; showsPicture = false; pictureLayerReady = false; openedAt = .now; qualities = []; quality = nil; switchNotice = nil
         clearDriveCopyNotice()
         // The previous stream's cache bar must not show for this one (a source that isn't read through the cache has none).
         StreamCacheProgress.active = nil
@@ -1471,16 +1476,41 @@ import IOKit.pwr_mgt
     /// buffer waits forever. A viewer's pause spends neither budget. A new episode, line or repackage ends the
     /// watch through the generation check.
     private func watchPicture(_ item: AVPlayerItem, channel: Channel, url: URL, generation active: UUID) {
-        // Sound alone: the timed reveal owns it.
-        guard item.tracks.contains(where: { $0.assetTrack?.mediaType == .video && $0.isEnabled }) else { return }
         Task { [weak self] in
             var budget = PictureWaitBudget()
+            var soundOnlyTicks = 0
+            var startPosition: Double?
+            var codecTrusted: Bool?
             while !Task.isCancelled {
                 try? await Task.sleep(for: .milliseconds(250))
                 guard let self, self.generation == active, !self.showsPicture, self.error == nil, self.item === item else { return }
                 let state = self.player.timeControlStatus
                 let video = item.tracks.filter { $0.assetTrack?.mediaType == .video && $0.isEnabled }
-                let drawn = video.contains(where: { $0.currentVideoFrameRate > 0 })
+                if video.isEmpty {
+                    // No enabled video track yet (it can arrive after readyToPlay, and the timed
+                    // sound-only reveal may already have passed): keep watching instead of giving
+                    // up, and reveal a truly sound-only item once it is playing.
+                    if state == .playing {
+                        soundOnlyTicks += 1
+                        if soundOnlyTicks >= 4 { self.revealPicture(); return }
+                    }
+                    continue
+                }
+                soundOnlyTicks = 0
+                let position = item.currentTime().seconds
+                if startPosition == nil, position.isFinite { startPosition = position }
+                // A frame is really being drawn: the track's frame rate, or the layer's own
+                // ready-for-display, or — for a codec known not to be the listed-but-undrawn
+                // HEVC kind — the clock advancing well past where the watch began with a real
+                // presentation size. The last two cover Picture in Picture drawing the picture
+                // while the covered main layer reports no frame rate: sound and progress moved,
+                // the small window showed the video, and the cover never came down.
+                var drawn = video.contains(where: { $0.currentVideoFrameRate > 0 }) || self.pictureLayerReady
+                if !drawn, state == .playing, let startPosition, position.isFinite,
+                   position - startPosition >= 1.5, item.presentationSize != .zero {
+                    if codecTrusted == nil { codecTrusted = await !Self.mayBeHEVC(video) }
+                    drawn = codecTrusted == true
+                }
                 // The HEVC check is async; answer it only when the play budget can trip this tick. HEVC can list
                 // without drawing on some devices (#585): trust it, as the segmented check does, rather than fail
                 // a picture that is actually there.
@@ -1518,6 +1548,7 @@ import IOKit.pwr_mgt
     private func revealPicture() {
         guard !showsPicture else { return }
         showsPicture = true
+        if player.timeControlStatus == .playing { buffering = false }
         showDriveCopyNoticeIfNeeded()
         // How long the viewer waited, and from where it plays: a slow resume shows up in a report (#1455).
         let seconds = player.currentTime().seconds

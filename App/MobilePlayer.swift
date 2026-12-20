@@ -115,7 +115,8 @@ struct MobilePlayerView: View {
 
     var body: some View {
         ZStack {
-            PlayerLayerView(player: session.player, gravity: videoFill.gravity, pip: pip).playerBleed(!inline)
+            PlayerLayerView(player: session.player, gravity: videoFill.gravity, pip: pip,
+                            onLayerReady: { ready in if ready { session.pictureLayerReady = true } }).playerBleed(!inline)
                 // Picture in Picture shows only the player's layer, so AVPlayer draws the subtitles there.
                 .onChange(of: pip.active) { _, active in session.subtitles.native = active }
                 // Playing in its window or on another device: the seek bar's preview opens no second reader (#1600).
@@ -1715,16 +1716,48 @@ private struct PlayerLayerView: UIViewRepresentable {
     let player: AVPlayer
     let gravity: AVLayerVideoGravity
     let pip: PictureInPicture
+    /// The layer's first frame is ready to display: fed to the session so the
+    /// waiting cover comes down even when the track's frame rate reads 0
+    /// (Picture in Picture drawing while the main layer sits covered).
+    var onLayerReady: ((Bool) -> Void)? = nil
+
+    final class Coordinator {
+        var observation: NSKeyValueObservation?
+        var itemObservation: NSKeyValueObservation?
+    }
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
     func makeUIView(context: Context) -> PlayerLayerUIView {
-        if let kept = pip.layerView, kept.superview == nil, kept.playerLayer.player === player { return kept }
-        let view = PlayerLayerUIView()
-        view.playerLayer.player = player
-        pip.attach(view)
+        let view: PlayerLayerUIView
+        if let kept = pip.layerView, kept.superview == nil, kept.playerLayer.player === player { view = kept }
+        else {
+            view = PlayerLayerUIView()
+            view.playerLayer.player = player
+            pip.attach(view)
+        }
+        watch(view, context: context)
         return view
     }
     func updateUIView(_ view: PlayerLayerUIView, context: Context) {
         if view.playerLayer.player !== player { view.playerLayer.player = player }
         view.playerLayer.videoGravity = gravity
+        watch(view, context: context)
+    }
+    private func watch(_ view: PlayerLayerUIView, context: Context) {
+        guard context.coordinator.observation == nil else { return }
+        context.coordinator.observation = view.playerLayer.observe(\.isReadyForDisplay, options: [.initial, .new]) { [onLayerReady] layer, _ in
+            let ready = layer.isReadyForDisplay
+            Task { @MainActor in onLayerReady?(ready) }
+        }
+        // A new item in the same layer may keep the ready flag up across the
+        // change with no transition to observe: report the layer's state
+        // again once the new item has had a beat to draw.
+        context.coordinator.itemObservation = player.observe(\.currentItem, options: [.new]) { [weak view, onLayerReady] _, _ in
+            Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(350))
+                if let view, view.playerLayer.isReadyForDisplay { onLayerReady?(true) }
+            }
+        }
     }
 }
 
