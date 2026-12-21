@@ -3806,7 +3806,9 @@ struct VideoDetailView: View {
             } else {
                 let items = activeEpisodes
                 VStack(alignment: .leading, spacing: 12) {
-                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    // Centre, not firstTextBaseline: the multi-source chip row is a scroll view with no
+                    // baseline, so baseline alignment sat it above/below the 选集/选季 pills on tvOS.
+                    HStack(alignment: .center, spacing: 8) {
                         #if os(tvOS)
                         if items.count > 1 {
                             episodeOrderButton(count: items.count)
@@ -3859,6 +3861,7 @@ struct VideoDetailView: View {
                     }
                 }
             }
+            .frame(height: 74)
             .accessibilityIdentifier("discover.sources.linePicker")
             #else
             Menu {
@@ -4606,7 +4609,7 @@ extension VideoDetailView {
     /// The lines, when there are several. Choosing one while an episode plays switches to it on that line.
     @ViewBuilder private var watchLines: some View {
         if flags.count > 1 {
-            HStack(spacing: 8) {
+            HStack(alignment: .center, spacing: 8) {
                 Text(L10n.text("Drive Source")).font(.subheadline).foregroundStyle(.secondary)
                 SourceStrip(items: flags.map { .init(id: $0, name: $0.isEmpty ? L10n.text("Play") : $0) }, selection: activeFlag) { flag in
                 selectedFlag = flag; episodePage = nil
@@ -4947,7 +4950,7 @@ extension VideoDetailView {
         let metadata = tmdb.episodes(items)
         let current = watchHistory?.context.episode(in: items)?.id
         return VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 16) {
+            HStack(alignment: .center, spacing: 16) {
                 if items.count > 1 {
                     episodeOrderButton(count: items.count)
                 } else {
