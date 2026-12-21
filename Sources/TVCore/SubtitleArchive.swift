@@ -135,6 +135,23 @@ public enum SubtitleArchive {
         return output
     }
 
+    /// A gzip member's bytes: header (with optional extra/name/comment) skipped, raw DEFLATE inflated.
+    static func gunzip(_ data: Data, limit: Int = SubtitleFile.largest) throws -> Data {
+        let bytes = [UInt8](data)
+        guard bytes.count > 18, bytes[0] == 0x1F, bytes[1] == 0x8B, bytes[2] == 8 else { throw Failure.damaged }
+        let flags = bytes[3]
+        var at = 10
+        if flags & 0x04 != 0 { // FEXTRA
+            guard at + 2 <= bytes.count else { throw Failure.damaged }
+            at += 2 + Int(u16(bytes, at))
+        }
+        if flags & 0x08 != 0 { while at < bytes.count, bytes[at] != 0 { at += 1 }; at += 1 } // FNAME
+        if flags & 0x10 != 0 { while at < bytes.count, bytes[at] != 0 { at += 1 }; at += 1 } // FCOMMENT
+        if flags & 0x02 != 0 { at += 2 } // FHCRC
+        guard at < bytes.count - 8 else { throw Failure.damaged }
+        return try inflate(Data(bytes[at..<(bytes.count - 8)]), limit: limit)
+    }
+
     /// Raw DEFLATE (ZIP's method 8), refusing more than `limit` bytes of output.
     static func inflate(_ input: Data, limit: Int) throws -> Data {
         guard !input.isEmpty else { return Data() }
@@ -224,6 +241,11 @@ extension SubtitleDocument {
     /// best first (`SubtitleMatch`), at most `limit`. Each archived file's id is the archive's with its path after `#`.
     public static func documents(id: String, name: String, language: String = "", data: Data, format: String = "", video: String? = nil,
                                  limit: Int = 8) throws -> [SubtitleDocument] {
+        // A single gzipped subtitle file (OpenSubtitles' legacy download): inflate it first.
+        if data.starts(with: [0x1F, 0x8B]) {
+            let plain = try SubtitleArchive.gunzip(data)
+            return [try SubtitleDocument(id: id, name: name, language: language, data: plain, format: format)]
+        }
         guard SubtitleArchive.isArchive(data) else {
             return [try SubtitleDocument(id: id, name: name, language: language, data: data, format: format)]
         }

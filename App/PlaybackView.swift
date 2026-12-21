@@ -885,6 +885,7 @@ import IOKit.pwr_mgt
                 guard let self, let jumped, let item = self.player.currentItem, ObjectIdentifier(item) == jumped else { return }
                 let seconds = self.player.currentTime().seconds
                 if self.clockMark?.jumped(to: seconds, at: ProcessInfo.processInfo.systemUptime) == true { self.resumeAfterJump() }
+                self.reassertSubtitle()
                 self.markClock()
             }
         }
@@ -911,7 +912,7 @@ import IOKit.pwr_mgt
         externalSubtitles.cues = subtitles
         externalSubtitles.player = player
         externalSubtitles.changed = { [weak self] in self?.followSubtitleDelay() }
-        externalSubtitles.fileChosen = { [weak self] in self?.subtitleChoice = nil }
+        externalSubtitles.fileChosen = { [weak self] in self?.subtitleChoice = nil; self?.desiredSubtitle = nil }
         subtitles.nativeChosen = { [weak self] in self?.externalSubtitles.nativePickedAutomatically() }
         subtitles.clockChanged = { [weak self] in self?.followSubtitleDelay() }
         followSubtitleDelay()
@@ -995,8 +996,27 @@ import IOKit.pwr_mgt
 
     /// The viewer picked one of the item's own subtitle tracks, or Off (nil), in the player's menu.
     func choseSubtitle(_ option: AVMediaSelectionOption?) {
+        // Explicit Off is saved as an empty name, so it is told apart from "no choice yet":
+        // with no choice, an embedded track comes on by default (Chinese first).
         subtitleChoice = option.map { SubtitleChoice(scope: subtitleScope ?? "", name: $0.displayName, language: $0.extendedLanguageTag) }
+            ?? SubtitleChoice(scope: subtitleScope ?? "", name: "", language: nil)
+        desiredSubtitle = option
         SubtitleChoice.save(subtitleChoice)
+    }
+    /// The embedded track that should stay selected on the current item, re-asserted after seeks and
+    /// pauses: AVKit/system media-selection could otherwise reset it to Off mid-playback.
+    @ObservationIgnored private var desiredSubtitle: AVMediaSelectionOption?
+    @ObservationIgnored private var desiredSubtitleItem: AVPlayerItem?
+    private func reassertSubtitle() {
+        guard let item = player.currentItem, item === desiredSubtitleItem, let wanted = desiredSubtitle else { return }
+        Task { @MainActor [weak self] in
+            guard let self, self.player.currentItem === item, self.desiredSubtitle === wanted,
+                  let group = try? await item.asset.loadMediaSelectionGroup(for: .legible),
+                  group.options.contains(wanted),
+                  item.currentMediaSelection.selectedMediaOption(in: group) != wanted else { return }
+            item.select(wanted, in: group)
+            self.subtitles.refreshOutput()
+        }
     }
 
     /// AVKit's own Subtitles menu (tvOS) reported a pick: a subtitle track or Off is remembered and an external file steps aside;
@@ -1015,10 +1035,30 @@ import IOKit.pwr_mgt
     @discardableResult
     private func restoreSubtitleChoice(_ item: AVPlayerItem, channel: Channel) async -> Bool {
         // A downloaded subtitle the viewer chose outranks the track remembered from an earlier episode.
-        guard !(externalSubtitles.pinned && ExternalSubtitles.priority), let choice = subtitleChoice, choice.scope == channel.skipScope || choice.language != nil,
-              let group = try? await item.asset.loadMediaSelectionGroup(for: .legible), subtitleChoice == choice else { return false }
+        guard !(externalSubtitles.pinned && ExternalSubtitles.priority),
+              let group = try? await item.asset.loadMediaSelectionGroup(for: .legible) else { return false }
         let options = group.options.filter { !$0.hasMediaCharacteristic(.containsOnlyForcedSubtitles) }
-        guard let index = choice.index(among: options.map { ($0.displayName, $0.extendedLanguageTag) }, in: channel.skipScope) else { return false }
+        guard !options.isEmpty else { return false }
+        let choice = subtitleChoice
+        // Explicit Off (empty name) stays off.
+        if let choice, choice.name.isEmpty { desiredSubtitle = nil; desiredSubtitleItem = item; return true }
+        var index: Int?
+        if let choice, choice.scope == channel.skipScope || choice.language != nil {
+            index = choice.index(among: options.map { ($0.displayName, $0.extendedLanguageTag) }, in: channel.skipScope)
+        }
+        // No (matching) saved choice: embedded subtitles default ON, Chinese first, then the
+        // system-selected track, then the first track.
+        if index == nil {
+            let chinese = ["zh-hans", "zh-cn", "zh", "chi", "zho", "zh-hant", "zh-tw"]
+            index = options.firstIndex { option in
+                let tag = (option.extendedLanguageTag ?? "").lowercased()
+                return chinese.contains(tag) || tag.hasPrefix("zh")
+            } ?? options.firstIndex { $0.displayName.contains("中文") || $0.displayName.contains("简体") || $0.displayName.contains("繁体") }
+            ?? item.currentMediaSelection.selectedMediaOption(in: group).flatMap { options.firstIndex(of: $0) }
+            ?? 0
+        }
+        guard let index else { return false }
+        desiredSubtitle = options[index]; desiredSubtitleItem = item
         if item.currentMediaSelection.selectedMediaOption(in: group) != options[index] { item.select(options[index], in: group) }
         return true
     }
@@ -1313,6 +1353,9 @@ import IOKit.pwr_mgt
         // A subscription `hosts` redirect names where the stream really comes from.
         let asset = CloudStreams.asset(for: url) ?? CENCStreams.asset(for: url) ?? DashStreams.asset(for: url) ?? LiveRepair.asset(for: url)
             ?? AVURLAsset(url: HostRedirects.shared.rewrite(url), options: Self.assetOptions(headers: channel.headers))
+        // We choose embedded subtitles ourselves (default on); the system's automatic
+        // media-selection criteria must not reset them to Off on seek/pause/reload.
+        player.appliesMediaSelectionCriteriaAutomatically = false
         let item = AVPlayerItem(asset: asset)
         if url.scheme == CloudStreams.scheme {
             // The duration sets how far ahead the file is read, on this device and for this bitrate (#702).
@@ -1738,6 +1781,7 @@ import IOKit.pwr_mgt
                 guard let self, self.generation == activeGeneration else { return }
                 self.buffering = waiting
                 self.paused = paused
+                self.reassertSubtitle()
                 // No plugin conversion ahead of time while a video plays or loads: it ran a core flat out (#1428).
                 PluginConversionAhead.playbackChanged(!paused)
                 #if os(macOS)

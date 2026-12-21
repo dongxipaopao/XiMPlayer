@@ -47,20 +47,50 @@ function sorted(query) {
     return out;
 }
 
+// No API key: the legacy REST interface needs none (TemporaryUserAgent). Parameters go in
+// alphabetical order in the path; one language at a time, Chinese first.
+const legacyLang = { 'zh-Hans': 'chi', 'zh-Hant': 'zht', zh: 'chi', en: 'eng', ja: 'jpn', ko: 'kor', es: 'spa', fr: 'fre', de: 'ger', 'pt-BR': 'pob', pt: 'por' };
+const legacyBack = { chi: 'zh-Hans', zht: 'zh-Hant', eng: 'en', jpn: 'ja', kor: 'ko', spa: 'es', fre: 'fr', ger: 'de', pob: 'pt-BR', por: 'pt' };
+async function legacySearch(hint) {
+    const params = {};
+    const langs = (hint.languages || []).map(code => legacyLang[code] || legacyLang[String(code).split('-')[0]]).filter(Boolean);
+    params.sublanguageid = langs[0] || 'chi';
+    if (hint.episode != null) { params.episode = hint.episode; params.season = hint.season ?? 1; }
+    if (hint.imdbID) params.imdbid = String(hint.imdbID).replace(/^tt/, '');
+    else if (hint.title) params.query = String(hint.title).toLowerCase();
+    if (hint.movieHash && /^[0-9a-f]{16}$/.test(hint.movieHash)) params.moviehash = hint.movieHash;
+    const path = Object.keys(params).sort().map(k => `${k}-${encodeURIComponent(params[k])}`).join('/');
+    const response = await $http.get('https://rest.opensubtitles.org/search/' + path,
+        { headers: { 'User-Agent': 'TemporaryUserAgent', Accept: 'application/json' } });
+    if (!response.ok) throw failure(response, 'OpenSubtitles search');
+    let rows; try { rows = response.json(); } catch { return []; }
+    if (!Array.isArray(rows)) return [];
+    return rows.filter(r => r.IDSubtitleFile && r.SubDownloadLink).slice(0, 40).map(r => ({
+        id: String(r.IDSubtitleFile), title: r.SubFileName || r.MovieReleaseName || '',
+        language: legacyBack[String(r.SubLanguageID || '').toLowerCase()] || String(r.ISO639 || ''),
+        format: String(r.SubFormat || 'srt').toLowerCase(),
+        forced: r.SubForeignPartsOnly === '1', hearingImpaired: r.SubHearingImpaired === '1',
+        season: Number(r.SeriesSeason) || undefined, episode: Number(r.SeriesEpisode) || undefined,
+        fileMatch: r.MatchedBy === 'moviehash', downloads: Number(r.SubDownloadsCnt) || 0,
+        token: r.SubDownloadLink,
+    }));
+}
+
 const subtitleSource = {
     manifest: {
-        schema: 1, id: 'opensubtitles', name: 'OpenSubtitles', version: '1', minimumHost: 1,
+        schema: 1, id: 'opensubtitles', name: 'OpenSubtitles', version: '2', minimumHost: 1,
         domains: ['opensubtitles.com', 'opensubtitles.org'],
         languages: ['en', 'zh-Hans', 'zh-Hant', 'es', 'fr', 'de', 'ja', 'ko', 'pt-BR'],
         homepage: 'https://www.opensubtitles.com/en/consumers',
         credentials: [
-            { key: 'apiKey', title: 'API Key', secret: true, required: true, note: 'opensubtitles.com › API Consumers' },
+            { key: 'apiKey', title: 'API Key', secret: true, required: false, note: '可选：不填也能搜（旧接口）；填了走新接口。opensubtitles.com › API Consumers' },
             { key: 'username', title: 'User Name', secret: false, required: false },
             { key: 'password', title: 'Password', secret: true, required: false },
         ],
     },
 
     async search(hint, context) {
+        if (!context?.credentials?.apiKey) return legacySearch(hint);
         const episode = hint.episode != null;
         const languages = [...new Set((hint.languages || []).map(code => toSite[code] || String(code).toLowerCase()))].sort().join(',');
         const query = { languages };
@@ -94,6 +124,10 @@ const subtitleSource = {
     },
 
     async resolve(candidate, context) {
+        if (!context?.credentials?.apiKey) {
+            if (!candidate.token) throw new SubtitleError('downloadFailed', 'No download link');
+            return { url: candidate.token, name: candidate.title, format: candidate.format || 'srt' };
+        }
         const session = await signIn(context);
         const response = await $http.post((session?.base || api) + '/download', { file_id: Number(candidate.key) },
             { headers: headers(context, session?.token) });
