@@ -4,8 +4,10 @@ import Testing
 
 /// Work that ignores cancellation for `seconds`, as a plugin call that only stops at its next wait does: the
 /// deadline and cancellation must still release the caller promptly, or switching line/source queues behind it.
+private func block(_ seconds: Double) { Thread.sleep(forTimeInterval: seconds) }
+
 private func stubborn(_ seconds: Double) async -> Int {
-    await Task.detached { Thread.sleep(forTimeInterval: seconds) }.value
+    await Task.detached { block(seconds) }.value
     return 1
 }
 
