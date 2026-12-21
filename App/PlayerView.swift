@@ -130,7 +130,7 @@ struct PlaybackView: View {
                                  next: episodeAction(store.step(back: false, from: channel, session: session)), waiting: waitContent,
                                  enhancer: session.enhancer, hdr: $convertsToHDR, info: $showsControlInfo,
                                  speed: playbackSpeed, setSpeed: { playbackSpeed = $0; session.setSpeed($0) }, fills: $fillsScreen, fillsValue: fillsScreen,
-                                 external: session.externalSubtitles, ownSubtitles: session.hasOwnSubtitles, chooseSubtitle: { session.chooseNativeSubtitle($0, in: $1) }, skip: session.skipOffer, skipSource: { session.skipSourceSegment() },
+                                 external: session.externalSubtitles, ownSubtitles: session.hasOwnSubtitles, chooseSubtitle: { session.chooseNativeSubtitle($0, in: $1) }, controlsChanged: { session.noteControls(visible: $0) }, skip: session.skipOffer, skipSource: { session.skipSourceSegment() },
                                  skipping: session.canSkip ? session.skipSettings : nil, setSkipping: { session.applySkipSettings($0) },
                                  markSkip: { session.markSkip(intro: $0) },
                                  chapters: [],
@@ -1086,6 +1086,8 @@ private struct NativePlayerView: UIViewControllerRepresentable {
     var ownSubtitles = false
     /// The viewer picked a track (or Off) in AVKit's own Subtitles menu: an external file stops and the choice is remembered.
     var chooseSubtitle: ((AVMediaSelectionOption?, AVMediaSelectionGroup) -> Void)?
+    /// AVKit's transport bar appeared or went away (summoning the controls must not close subtitles).
+    var controlsChanged: ((Bool) -> Void)?
     /// The source's opening or ending credits playing now, offered as AVKit's Skip button (#256).
     var skip: PlaybackSkip? = nil
     var skipSource: @MainActor () -> Void = {}
@@ -1138,6 +1140,7 @@ private struct NativePlayerView: UIViewControllerRepresentable {
         var exit: (() -> Void)?
         var subtitles: SubtitleCues?
         var chooseSubtitle: ((AVMediaSelectionOption?, AVMediaSelectionGroup) -> Void)?
+        var controlsChanged: ((Bool) -> Void)?
         var transportBar: TransportBarVisibility?
         weak var controller: TitleSafePlayerController?
         #if os(tvOS)
@@ -1149,6 +1152,7 @@ private struct NativePlayerView: UIViewControllerRepresentable {
         func playerViewController(_ controller: AVPlayerViewController, willTransitionToVisibilityOfTransportBar visible: Bool,
                                   with coordinator: AVPlayerViewControllerAnimationCoordinator) {
             transportBar?.visible = visible
+            controlsChanged?(visible)
             #if DEBUG
             if UserDefaults.standard.bool(forKey: "qaBilibiliTransport") { qaPlayerPost("bilibili bar visible=\(visible)") }
             #endif
@@ -1372,6 +1376,7 @@ private struct NativePlayerView: UIViewControllerRepresentable {
         context.coordinator.host?.rootView = overlay
         context.coordinator.exit = exitWhileWaiting
         context.coordinator.chooseSubtitle = chooseSubtitle
+        context.coordinator.controlsChanged = controlsChanged
         context.coordinator.player = player
         context.coordinator.swipeRight.isEnabled = !live || liveSelect != nil; context.coordinator.swipeLeft.isEnabled = !live
         if controller.showsPlaybackControls == hidesControls {
