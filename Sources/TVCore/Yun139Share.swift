@@ -79,7 +79,7 @@ public enum Yun139Share {
     /// Every video in a share that has an online stream, folders walked three levels deep, in natural name order.
     public static func videos(of share: Address, limit: Int = 200) async throws -> [ShareFile] {
         let client = Client()
-        try await client.check(share)
+        await client.check(share)
         var found: [ShareFile] = []
         var folders: [String] = ["root"]
         var depth = 0
@@ -99,7 +99,7 @@ public enum Yun139Share {
     /// every play so the signed address is new; a file the drive never transcoded says so instead of failing oddly.
     public static func play(_ share: Address) async throws -> URL {
         let client = Client()
-        try await client.check(share)
+        await client.check(share)
         if let coID = share.coID, let folder = share.folder {
             let listing = try await client.list(share, folder: folder)
             guard let file = listing.files.first(where: { $0.coID == coID }) else {
@@ -133,10 +133,14 @@ public enum Yun139Share {
             let source = CloudStreams.Source(url: original, headers: headers, length: Int(file.size), name: file.name)
             return CloudStreams.register(source, parallel: 12) {
                 let fresh = Client()
-                try? await fresh.check(share)
+                await fresh.check(share)
                 guard let url = await fresh.original(share, file: file) else { return nil }
                 return CloudStreams.Source(url: url, headers: headers, length: Int(file.size), name: file.name)
             }
+        }
+        if let address = await client.present(share, file: file), let url = URL(string: address) {
+            Diagnostics.shared.record(.info, "files", "139 share: content present ok")
+            return url
         }
         guard let address = file.presentURL, let url = URL(string: address) else {
             throw TVError.unsupported(L10n.text("139 cloud drive has no online stream for this file. Pick another episode or try later."))
@@ -161,23 +165,20 @@ public enum Yun139Share {
         }()
 
         /// The link's own facts; a pass-coded share says so here, before any listing is asked for.
-        func check(_ share: Address) async throws {
-            let answer = try await post("/richlifeApp/devapp/IOutLink/getOutLinkGeneral",
-                                        ["getOutLinkGeneralReq": ["linkID": share.id]])
-            guard let data = answer["data"] as? [String: Any] else {
-                throw TVError.unsupported(L10n.text("139 cloud drive didn't open this share. The link may have expired."))
-            }
-            let coded = (data["isPasswd"] as? Int ?? (data["isPasswd"] as? String).flatMap(Int.init)) ?? 0
-            if coded == 1, share.passcode.isEmpty {
-                throw TVError.unsupported(L10n.text("This 139 cloud drive share needs its extraction code, which isn't supported yet. Open it in a browser instead."))
-            }
+        func check(_ share: Address) async {
+            // Advisory only: guest route lists directly; no-data here must not block play.
+            guard let answer = try? await post("/richlifeApp/devapp/IOutLink/getOutLinkGeneral",
+                                        ["getOutLinkGeneralReq": ["linkID": share.id],
+                                         "commonAccountInfo": ["account": "", "accountType": 1]]),
+                  let data = answer["data"] as? [String: Any] else { return }
+            _ = data["isPasswd"]
         }
 
         /// One folder of the share: `folder` is "root" for the top level, else the chain the listing itself handed.
         func list(_ share: Address, folder: String) async throws -> Listing {
             let request: [String: Any] = ["account": "", "linkID": share.id, "passwd": share.passcode,
                                           "caSrt": 0, "coSrt": 0, "srtDr": 1, "bNum": 1, "pCaID": folder, "eNum": Yun139Share.pageSize]
-            let answer = try await post("/richlifeApp/devapp/IOutLink/getOutLinkInfoV6", ["getOutLinkInfoReq": request])
+            let answer = try await post("/richlifeApp/devapp/IOutLink/getOutLinkInfoV6", ["getOutLinkInfoReq": request, "commonAccountInfo": ["account": "", "accountType": 1]])
             guard let data = answer["data"] as? [String: Any] else {
                 let message = answer["message"] as? String ?? answer["desc"] as? String ?? ""
                 Diagnostics.shared.record(.info, "files", "139 share: listing \(folder.prefix(20)) refused: \(message)")
@@ -193,11 +194,29 @@ public enum Yun139Share {
             return Listing(folders: folders, files: files)
         }
 
+        func present(_ share: Address, file: ShareFile) async -> String? {
+            let payload: [String: Any] = ["getContentInfoFromOutLinkReq": ["contentId": file.coID, "linkID": share.id, "account": ""],
+                                          "commonAccountInfo": ["account": "", "accountType": 1]]
+            guard let answer = try? await post("/richlifeApp/devapp/IOutLink/getContentInfoFromOutLink", payload),
+                  let data = answer["data"] as? [String: Any],
+                  let info = data["contentInfo"] as? [String: Any] else { return nil }
+            for key in ["presentUURL", "presentHURL", "presentURL", "presentLURL"] {
+                if let url = info[key] as? String, url.hasPrefix("http") { return url }
+            }
+            return nil
+        }
         func original(_ share: Address, file: ShareFile) async -> URL? {
-            let request: [String: Any] = ["account": "", "linkID": share.id, "passwd": share.passcode,
-                                          "coIDLst": [file.coID], "caIDLst": [String]()]
-            guard let answer = try? await post("/richlifeApp/devapp/IOutLink/dlFromOutLinkV3",
-                                               ["dlFromOutLinkReq": request]) else { return nil }
+            let path = file.folder == "root" ? file.coID : file.folder + "/" + file.coID
+            let shapes: [[String: Any]] = [
+                ["linkID": share.id, "coIDLst": ["items": [path]], "caIDLst": ["items": [String]()]],
+                ["dlFromOutLinkReqV3": ["linkID": share.id, "account": "", "coIDLst": ["item": [path]]]],
+                ["dlFromOutLinkReq": ["account": "", "linkID": share.id, "passwd": share.passcode, "coIDLst": [file.coID], "caIDLst": [String]()]],
+            ]
+            for shape in shapes { if let url = await download(shape) { return url } }
+            return nil
+        }
+        private func download(_ shape: [String: Any]) async -> URL? {
+            guard let answer = try? await post("/richlifeApp/devapp/IOutLink/dlFromOutLinkV3", shape, signed: true) else { return nil }
             func find(_ value: Any?) -> String? {
                 switch value {
                 case let text as String: return text.hasPrefix("http") ? text : nil
@@ -216,18 +235,21 @@ public enum Yun139Share {
         }
 
         /// POST an encrypted body and decode the answer, encrypted or plain.
-        private func post(_ path: String, _ object: [String: Any]) async throws -> [String: Any] {
+        private func post(_ path: String, _ object: [String: Any], signed: Bool = false) async throws -> [String: Any] {
             guard let body = Yun139Share.encryptBody(object), let url = URL(string: Yun139Share.api + path) else { throw TVError.invalidURL }
             var request = URLRequest(url: url)
             request.httpMethod = "POST"
             request.httpBody = Data(body.utf8)
-            request.setValue("application/json;charset=UTF-8", forHTTPHeaderField: "Content-Type")
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.setValue("application/json, text/plain, */*", forHTTPHeaderField: "Accept")
+            request.setValue("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36", forHTTPHeaderField: "User-Agent")
             request.setValue("1", forHTTPHeaderField: "hcy-cool-flag")
-            request.setValue("https://yun.139.com", forHTTPHeaderField: "Origin")
             request.setValue("https://yun.139.com/shareweb/", forHTTPHeaderField: "Referer")
-            request.setValue("001", forHTTPHeaderField: "mcloud-route")
-            request.setValue("10002", forHTTPHeaderField: "x-m4c-src")
-            request.setValue(Yun139Share.sign(body), forHTTPHeaderField: "mcloud-sign")
+            request.setValue("||3|12.27.0|chrome|131.0.0.0|5c7c68368f048245e1ce47f1c0f8f2d0||windows 10|1536X695|zh-CN|||", forHTTPHeaderField: "x-deviceinfo")
+            if signed {
+                for (key, value) in [("X-Requested-With","XMLHttpRequest"),("CMS-DEVICE","default"),("x-yun-channel-source","10230043"),("x-huawei-channelSrc","10230043"),("x-yun-svc-type","1"),("x-SvcType","1"),("x-m4c-caller","PC"),("x-m4c-src","10002"),("x-inner-ntwk","2"),("mcloud-route","001"),("mcloud-version","12.27.0"),("mcloud-channel","1000101"),("mcloud-client","1001000021"),("INNER-HCY-ROUTER-HTTPS","1"),("x-yun-module-type","100"),("x-yun-api-version","v1"),("x-yun-app-channel","10230043"),("x-yun-client-info","||9|12.27.0|chrome|131.0.0.0|visitor||windows 10||zh-CN|||Y2hyb21l||")] { request.setValue(value, forHTTPHeaderField: key) }
+                request.setValue(Yun139Share.sign(payload: object), forHTTPHeaderField: "mcloud-sign")
+            }
             let (data, response) = try await session.data(for: request)
             let status = (response as? HTTPURLResponse)?.statusCode ?? 0
             guard (200..<300).contains(status) else { throw TVError.http(status) }
@@ -279,7 +301,8 @@ public enum Yun139Share {
 
     /// The web app's `mcloud-sign` header: md5(base64(sorted(encodeURIComponent(body)))) then
     /// md5(that + md5(time + ":" + random)), uppercased, sent as "time,random,sign".
-    static func sign(_ body: String, date: Date = Date()) -> String {
+    static func sign(payload: [String: Any], date: Date = Date()) -> String {
+        let body = (try? JSONSerialization.data(withJSONObject: payload, options: [.withoutEscapingSlashes])).map { String(decoding: $0, as: UTF8.self) } ?? ""
         let stamp = {
             let formatter = DateFormatter()
             formatter.dateFormat = "yyyy-MM-dd HH:mm:ss"; formatter.timeZone = TimeZone.current
@@ -287,7 +310,7 @@ public enum Yun139Share {
         }()
         let random = String((0..<16).compactMap { _ in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".randomElement() })
         // JSON.stringify of a string wraps it in quotes.
-        let quoted = "\"" + body + "\""
+        let quoted = body
         let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-_.!~*'()"))
         let escaped = quoted.addingPercentEncoding(withAllowedCharacters: allowed) ?? quoted
         let sorted = String(escaped.sorted())
