@@ -12,7 +12,7 @@ public struct PlaybackDropRecovery: Sendable {
     public static let recovered: Double = 60
 
     public private(set) var attempts = 0
-    private var reopenedAt: Double?
+    public private(set) var reopenedAt: Double?
 
     public init() {}
 

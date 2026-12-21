@@ -21,13 +21,13 @@ public struct SilentStall: Sendable, Equatable {
     /// Whether the player has waited `limit` seconds for data with almost no bytes arriving: `waiting` while it waits to play
     /// (not paused, not seeking), `received` the bytes the stream has received so far, `now` a monotonic clock in
     /// seconds. True once per stall: the count starts again after it.
-    public mutating func update(waiting: Bool, received: Int64, now: TimeInterval) -> Bool {
+    public mutating func update(waiting: Bool, received: Int64, now: TimeInterval, limit: TimeInterval = Self.limit) -> Bool {
         guard waiting else { since = nil; bytes = received; return false }
         guard let start = since, received - bytes < Self.progress else {
             since = now; bytes = received
             return false
         }
-        guard now - start >= Self.limit else { return false }
+        guard now - start >= limit else { return false }
         since = nil
         return true
     }

@@ -596,13 +596,17 @@ import IOKit.pwr_mgt
     /// with no error never reaches the error path that switches lines, so once the reopenings are used up the next
     /// line is tried instead (#2803). Single-line streams are untouched.
     private func reopenIfSilent(_ item: AVPlayerItem, received: Int64, channel: Channel, url: URL, generation active: UUID) -> Bool {
-        guard url.scheme == CloudStreams.scheme || lines.count > 1, !isLive, !savedDownload else { return false }
+        // Every on-demand stream is watched, catalog lines included: a 夸克高速 line that stalls mid-episode
+        // with no error used to sit buffering for ever, because only drive files and multi-address channels
+        // were watched. With another line or source to fall back on the wait is shorter.
+        guard !isLive, !savedDownload, hasTimeline else { return false }
+        let limit: TimeInterval = lines.count > 1 || onSourceExhausted != nil ? 12 : SilentStall.limit
         let waiting = item.status == .readyToPlay && player.timeControlStatus == .waitingToPlayAtSpecifiedRate
             && player.reasonForWaitingToPlay == .toMinimizeStalls && pendingResume == nil && !restoringPosition && !seekingSegment
-        guard silentStall.update(waiting: waiting, received: received, now: ProcessInfo.processInfo.systemUptime) else { return false }
+        guard silentStall.update(waiting: waiting, received: received, now: ProcessInfo.processInfo.systemUptime, limit: limit) else { return false }
         let current = player.currentTime().seconds
         return reopenAfterStall(at: current, channel: channel, url: url, generation: active,
-                                reason: "next to no bytes for \(Int(SilentStall.limit))s")
+                                reason: "next to no bytes for \(Int(limit))s")
     }
 
     /// The same rescue from the picture's side instead of the bytes' (T490): a stream can keep the bytes coming,
@@ -610,8 +614,9 @@ import IOKit.pwr_mgt
     /// forever. After `ProgressStallLimit` seconds at one position the episode opens again where it was, counted
     /// with the dropped-connection reopenings; once those are used up the next line or source is tried.
     private func reopenIfFrozen(_ item: AVPlayerItem, channel: Channel, url: URL, generation active: UUID) -> Bool {
-        guard url.scheme == CloudStreams.scheme || lines.count > 1, !isLive, !savedDownload else { return false }
-        let limit = ProgressStallLimit.seconds(UserDefaults.standard.double(forKey: ProgressStallLimit.key))
+        guard !isLive, !savedDownload, hasTimeline else { return false }
+        let chosen = ProgressStallLimit.seconds(UserDefaults.standard.double(forKey: ProgressStallLimit.key))
+        let limit = lines.count > 1 || onSourceExhausted != nil ? min(chosen, 15) : chosen
         let waiting = item.status == .readyToPlay && player.timeControlStatus != .paused && !loading
             && pendingResume == nil && !restoringPosition && !seekingSegment
         let current = player.currentTime().seconds
@@ -624,6 +629,13 @@ import IOKit.pwr_mgt
     /// then the title's other sources, and the error only when nothing is left.
     private func reopenAfterStall(at current: Double, channel: Channel, url: URL, generation active: UUID, reason: String) -> Bool {
         let host = transfer.host ?? "-"
+        // One reopening of the same line is enough when another line or source can play the episode:
+        // a second stall at about the same place goes straight there instead of reopening twice more.
+        if lines.count > 1 || onSourceExhausted != nil, dropRecovery.attempts >= 1,
+           let reopenedAt = dropRecovery.reopenedAt, abs(current - reopenedAt) < PlaybackDropRecovery.recovered {
+            Diagnostics.shared.record(.warning, "player", "stalled again host=\(host) at=\(Int(current))s \(reason); trying the next line")
+            if tryNextLine(after: nil) { return true }
+        }
         guard current.isFinite, let delay = dropRecovery.delayAfterStall(position: current) else {
             Diagnostics.shared.record(.warning, "player", "stalled host=\(host) \(reason); reopened \(dropRecovery.attempts) times already")
             // The reopenings are used up: if another line exists, try it rather than sitting on the slow one.
@@ -1562,7 +1574,7 @@ import IOKit.pwr_mgt
                 // is a black picture. It gets ten seconds of play (not six) for a slow start.
                 let repackaged = Remux.isRemuxed(url)
                 if state == .playing, !drawn, !repackaged, budget.played + 1 >= PictureWaitBudget.playTicks { trusted = await Self.mayBeHEVC(video) }
-                switch budget.tick(playing: state == .playing, waiting: state == .waitingToPlayAtSpecifiedRate, frameDrawn: drawn, trustedWithoutFrames: trusted) {
+                switch budget.tick(playing: state == .playing, waiting: state == .waitingToPlayAtSpecifiedRate, frameDrawn: drawn, trustedWithoutFrames: trusted, stallTicks: self.lines.count > 1 || self.onSourceExhausted != nil ? 48 : PictureWaitBudget.stallTicks) {
                 case .waiting: continue
                 case .reveal: self.revealPicture(); return
                 case .failNoDrawnFrame where repackaged && budget.played < 40: continue
@@ -1570,7 +1582,7 @@ import IOKit.pwr_mgt
                     self.noPicture(channel: channel, url: url, item: item, generation: active, why: "no drawn frame after 6s of playback")
                     return
                 case .failStalled:
-                    self.noPicture(channel: channel, url: url, item: item, generation: active, why: "no picture after 20s of buffering")
+                    self.noPicture(channel: channel, url: url, item: item, generation: active, why: "no picture after \(budget.stalled / 4)s of buffering")
                     return
                 }
             }
