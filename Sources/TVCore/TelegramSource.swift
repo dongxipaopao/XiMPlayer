@@ -9,7 +9,7 @@ import Foundation
 /// page carries one, and otherwise hands the page to the usual web detection. Private
 /// channels and invite links have no public preview and are not accepted.
 public enum TelegramSource {
-    static let keyPrefix = "builtin.telegram."
+    public static let keyPrefix = "builtin.telegram."
     static let api = "csp_YingxiaTelegram"
     static let officialHosts: Set<String> = ["t.me", "telegram.me", "telegram.dog", "www.t.me"]
     /// A complete browser user agent for preview pages and their video. The shared
@@ -41,18 +41,66 @@ public enum TelegramSource {
         let parts = url.pathComponents.filter { $0 != "/" }
         if !officialHosts.contains(host) {
             // A web mirror of the public preview (`https://tg.example.com/s/<channel>`): only the preview's own address shape.
-            guard url.scheme?.lowercased() == "https", parts.count == 2, parts[0] == "s", isUsername(parts[1]) else { return nil }
-            return parts[1]
+            guard url.scheme?.lowercased() == "https", parts.count == 2, parts[0].lowercased() == "s" else { return nil }
+            let candidate = parts[1].hasPrefix("@") ? String(parts[1].dropFirst()) : parts[1]
+            return isUsername(candidate) ? candidate : nil
         }
         guard let first = parts.first else { return nil }
-        let candidate: String
-        if first == "s" {
+        let rawCandidate: String
+        if first.lowercased() == "s" {
             guard parts.count >= 2 else { return nil }
-            candidate = parts[1]
+            rawCandidate = parts[1]
         } else {
-            candidate = first
+            rawCandidate = first
         }
+        let candidate = rawCandidate.hasPrefix("@") ? String(rawCandidate.dropFirst()) : rawCandidate
         return isUsername(candidate) ? candidate : nil
+    }
+
+    /// The channel one written form names, in the spelling it was written with: a bare id,
+    /// `@name`, `t.me/name`, `https://telegram.me/s/name/`, a post address, or a mirror's
+    /// `https://host/s/name`. Trailing slashes and a query/fragment do not change the channel.
+    /// Nil for anything else (invite/private links included), so callers never guess.
+    public static func channelName(_ text: String) -> String? {
+        var value = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        while value.hasSuffix("/") { value.removeLast() }
+        if value.hasPrefix("@") {
+            let name = String(value.dropFirst())
+            return isUsername(name) ? name : nil
+        }
+        if isUsername(value) { return value }
+        // A bare official address (`t.me/name`) has no scheme for `channel(_:)` to read.
+        if let url = try? WebAddress.resolve(typed: value), let name = channel(url) { return name }
+        return nil
+    }
+
+    /// The identity two spellings of one channel share: the username lowercased
+    /// (Telegram usernames are case-insensitive). Nil when `text` names no channel.
+    /// An address only counts on Telegram's own hosts, as `@name`/a bare id, or on a
+    /// known preview mirror: an ordinary subscription that happens to live at
+    /// `https://example.com/s/SomeName` is a configuration, not this channel, and
+    /// must never be deduplicated away against it.
+    public static func identity(ofAddress text: String) -> String? {
+        let value = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if value.hasPrefix("@") || isUsername(value) { return channelName(value)?.lowercased() }
+        guard let url = try? WebAddress.resolve(typed: value), let host = url.host()?.lowercased() else { return nil }
+        let mirrors = Set(defaultProxies.compactMap { URL(string: $0)?.host()?.lowercased() })
+        guard officialHosts.contains(host) || mirrors.contains(host) else { return nil }
+        return channel(url)?.lowercased()
+    }
+
+    /// Channel names with repeats dropped, first spelling and order kept: `Foo`, `@foo`
+    /// and `https://t.me/FOO/` are one channel. A name that names no channel is kept
+    /// as written (exact repeats still dropped), so saved lists lose nothing unrecognised.
+    public static func deduplicatedChannels(_ names: [String]) -> [String] {
+        var seen = Set<String>()
+        return names.compactMap { name in
+            let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return nil }
+            let shown = channelName(trimmed) ?? trimmed
+            let identity = channelName(trimmed)?.lowercased() ?? "raw:" + trimmed
+            return seen.insert(identity).inserted ? shown : nil
+        }
     }
 
     /// The channels a typed entry names when it lists channels the quick way (T540): ids or addresses split by commas, spaces or
@@ -65,15 +113,12 @@ public enum TelegramSource {
         guard !tokens.isEmpty else { return nil }
         var found: [String] = []
         for token in tokens {
-            let name: String
-            if isUsername(token) { name = token }
-            else if token.hasPrefix("@"), isUsername(String(token.dropFirst())) { name = String(token.dropFirst()) }
-            else if let url = try? WebAddress.resolve(typed: token), let channel = channel(url) { name = channel }
-            else { return nil }
+            guard let name = channelName(token) else { return nil }
             if !found.contains(where: { $0.caseInsensitiveCompare(name) == .orderedSame }) { found.append(name) }
         }
-        // One full address is the ordinary path (it keeps the address as typed); a lone id or @name is new here.
-        if tokens.count == 1, tokens[0].contains("/") || tokens[0].contains(".") { return nil }
+        // One full address is the ordinary path (it keeps the address as typed, mirror host
+        // included); a lone id or @name (a trailing slash aside) is new here.
+        if tokens.count == 1, tokens[0].contains(".") { return nil }
         return found
     }
 
@@ -132,12 +177,53 @@ public enum TelegramSource {
         return Site(key: key, name: name, type: 3, api: api, raw: raw)
     }
 
-    /// The channel a Telegram source browses.
+    /// The channel a Telegram source browses, however its entry spells it: the ext's
+    /// `channel` (`Foo`, `@foo`, a t.me address), a string ext naming the channel, the
+    /// `builtin.telegram.<channel>` key (any case, a merge's `@tag` suffix aside), or —
+    /// for an entry running this source's own api — an `@name`/`t.me/name` title.
+    /// A source with none of that evidence is not claimed as a channel.
     public static func channel(of site: Site) -> String? {
-        if let channel = site.raw["ext"]?.object?["channel"]?.string, isUsername(channel) { return channel }
-        guard site.key.hasPrefix(keyPrefix) else { return nil }
-        let channel = String(site.key.dropFirst(keyPrefix.count))
-        return isUsername(channel) ? channel : nil
+        if let channel = site.raw["ext"]?.object?["channel"]?.string, let name = channelName(channel),
+           site.key.lowercased().hasPrefix(keyPrefix) || site.api == api
+            || channel.hasPrefix("@") || channel.lowercased().contains("t.me/") {
+            return name
+        }
+        if site.key.lowercased().hasPrefix(keyPrefix) {
+            // A merged repeat may carry the merge's rename (`builtin.telegram.foo@a1b2c3`).
+            let suffix = String(site.key.dropFirst(keyPrefix.count))
+            if let name = channelName(String(suffix.split(separator: "@").first ?? "")) { return name }
+        }
+        if let ext = site.raw["ext"]?.string, ext.lowercased().contains("t.me/"),
+           let name = channelName(ext) { return name }
+        guard site.api == api else { return nil }
+        if let ext = site.raw["ext"]?.string, let name = channelName(ext) { return name }
+        let title = site.name.hasPrefix("Telegram ") ? String(site.name.dropFirst("Telegram ".count)) : site.name
+        if title.hasPrefix("@") || title.lowercased().contains("t.me/") { return channelName(title) }
+        return nil
+    }
+
+    /// What makes two entries the same Telegram-group channel, for deduplication:
+    /// one public channel however spelled, the one 「盘搜」, or the one 「频道搜索」.
+    /// Nil for every other source, which deduplication never touches.
+    public static func identity(of site: Site) -> String? {
+        if site.isPanSou { return PanSouSource.key }
+        if site.isTelegramSearch { return searchKey }
+        if let channel = channel(of: site) { return keyPrefix + channel.lowercased() }
+        // This source's own api with no channel named is a copy of 「频道搜索」.
+        if site.api == api { return searchKey }
+        return nil
+    }
+
+    /// `sites` with each Telegram-group channel once: the first spelling, in its
+    /// first place, with its own name/host/ext; later spellings of the same channel
+    /// (and repeat 「盘搜」/「频道搜索」 entries) drop. Other sources pass through
+    /// untouched, repeats included, and the order of what stays is the order given.
+    public static func deduplicated(_ sites: [Site]) -> [Site] {
+        var seen = Set<String>()
+        return sites.filter { site in
+            guard let identity = identity(of: site) else { return true }
+            return seen.insert(identity).inserted
+        }
     }
 
     /// The host a Telegram source reads its preview from.
@@ -1384,8 +1470,14 @@ public enum TelegramSource {
 }
 
 extension Site {
-    /// A public Telegram channel, browsed from its public preview.
-    public var isTelegram: Bool { key.hasPrefix(TelegramSource.keyPrefix) }
+    /// A public Telegram channel, browsed from its public preview. The key's case
+    /// is a spelling, not a different source (`builtin.telegram.Foo` in a kept copy),
+    /// and a configuration's copy running this source's api for a named channel is
+    /// the same channel source under another key.
+    public var isTelegram: Bool {
+        key.lowercased().hasPrefix(TelegramSource.keyPrefix)
+            || (api == TelegramSource.api && TelegramSource.channel(of: self) != nil)
+    }
 
     /// Older kept copies carried a "Telegram " prefix on the channel name; lists show just the @name (T569).
     public var telegramDisplayNamed: Site {
@@ -1405,5 +1497,15 @@ extension Subscription {
     public func withTelegramDisplayNames() -> Subscription {
         guard sites.contains(where: { $0.isTelegram && $0.name.hasPrefix("Telegram @") }) else { return self }
         return Subscription(origin: origin, importedAt: importedAt, sites: sites.map { $0.telegramDisplayNamed }, lives: lives, raw: raw)
+    }
+
+    /// Each Telegram-group channel once, first spelling and order kept. Applied to a
+    /// kept copy as it loads (decoding bypasses `Subscription.parse`) and as it is
+    /// kept, so a saved configuration that listed one channel several ways — case,
+    /// `@name`, t.me address, trailing slash — shows and searches it once.
+    public func deduplicatingTelegramChannels() -> Subscription {
+        let deduped = TelegramSource.deduplicated(sites)
+        guard deduped.count != sites.count else { return self }
+        return Subscription(origin: origin, importedAt: importedAt, sites: deduped, lives: lives, raw: raw)
     }
 }

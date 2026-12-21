@@ -56,12 +56,13 @@ import Observation
     }
 
     /// The sources of `group` among `all`, each once, in the order of `all`.
+    /// A Telegram channel the group holds under several spellings lists once.
     public func sites(in group: Group, among all: [Site], origin: URL) -> [Site] {
         let wanted = Set(group.keys)
         var seen = Set<String>()
-        return all.filter { site in
+        return TelegramSource.deduplicated(all.filter { site in
             let key = Self.key(site, origin: origin)
             return wanted.contains(key) && seen.insert(key).inserted
-        }
+        })
     }
 }

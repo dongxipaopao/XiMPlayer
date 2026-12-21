@@ -50,12 +50,15 @@ extension Subscription {
     ///
     /// Each source keeps its own subscription (`provenance`), so it resolves and runs as it did
     /// alone. A source an earlier subscription already offers, the same once resolved, appears
-    /// once; repeats inside one subscription stay, as they always have. Unrelated sources often
+    /// once; repeats inside one subscription stay, as they always have — except a Telegram
+    /// channel (and 「盘搜」/「频道搜索」), which is one channel however each subscription
+    /// spells it (case, `@name`, t.me address, mirror), so its first spelling stands and
+    /// later ones neither list nor get searched again. Unrelated sources often
     /// share a key across subscriptions, so a later one gets its subscription's tag on the key and
     /// keeps the original as `sourceKey`. Live playlists and parse services are joined without repeats.
     public static func merge(_ parts: [Subscription]) -> Subscription? {
         guard let first = parts.first else { return nil }
-        var sites: [Site] = [], keys = Set<String>(), offered = Set<String>()
+        var sites: [Site] = [], keys = Set<String>(), offered = Set<String>(), telegram = Set<String>()
         var lives: [LiveSource] = [], liveURLs = Set<String>()
         var parses: [JSONValue] = [], parseURLs = Set<String>()
         var hosts: [JSONValue] = [], hostEntries = Set<String>()
@@ -64,6 +67,7 @@ extension Subscription {
             let provenance = SourceProvenance(origin: part.origin, spider: part.spiderURL)
             var own = Set<String>()
             for var site in part.sites {
+                if let identity = TelegramSource.identity(of: site), !telegram.insert(identity).inserted { continue }
                 let fingerprint = site.fingerprint(origin: part.origin, spider: part.spiderURL, spiderChecksum: part.spiderChecksum)
                 guard !offered.contains(fingerprint) else { continue }
                 own.insert(fingerprint)
@@ -105,10 +109,13 @@ extension Subscription {
     /// [{sourceName, sourceUrl}]. Nil when the document is not a directory.
     public static func directory(_ data: Data, origin: URL) -> [SubscriptionEntry]? {
         guard let raw = try? SubscriptionDocument.decode(data), raw["sites"] == nil, raw["lives"] == nil else { return nil }
-        var seen = Set<String>()
+        var seen = Set<String>(), channels = Set<String>()
         let entries = ((raw["urls"]?.array ?? []) + (raw["storeHouse"]?.array ?? [])).compactMap { item -> SubscriptionEntry? in
             guard let fields = item.object, let text = (fields["url"] ?? fields["sourceUrl"])?.string,
                   let url = try? WebAddress.resolve(text, relativeTo: origin), seen.insert(url.absoluteString).inserted else { return nil }
+            // One Telegram channel listed under several spellings is listed once.
+            if let channel = TelegramSource.identity(ofAddress: url.absoluteString),
+               !channels.insert(channel).inserted { return nil }
             return SubscriptionEntry(address: url.absoluteString, name: (fields["name"] ?? fields["sourceName"])?.string ?? "", enabled: false)
         }
         return entries.isEmpty ? nil : entries

@@ -147,3 +147,31 @@ private func document(_ origin: String, sites: [(key: String, api: String)]) thr
     // The sites keep their own subscription, so what is remembered per source and its subscription page still find it.
     #expect(Set(groups[1].sites.compactMap { $0.provenance?.origin }) == [five.origin, other.origin])
 }
+
+@Test @MainActor func telegramChannelsListAndSearchOnceAcrossSpellings() {
+    func telegram(_ key: String, _ name: String, ext: JSONValue) -> Site {
+        Site(key: key, name: name, type: 3, api: "csp_YingxiaTelegram",
+             raw: ["key": .string(key), "name": .string(name), "type": .number(3),
+                   "api": .string("csp_YingxiaTelegram"), "searchable": .number(1), "ext": ext])
+    }
+    let first = telegram("builtin.telegram.Kuyupan", "@Kuyupan", ext: .object(["channel": .string("Kuyupan")]))
+    let again = telegram("tg_copy", "酷云盘", ext: .string("https://t.me/kuyupan/"))
+    let other = telegram("builtin.telegram.ucquark", "@ucquark", ext: .object(["channel": .string("ucquark")]))
+    let pansouCopy = Site(key: "pansou_copy", name: "盘搜", type: 3, api: "csp_YingxiaPanSou",
+                          raw: ["key": .string("pansou_copy"), "searchable": .number(1)])
+    let sites = [first, again, other, PanSouSource.site(), pansouCopy]
+    let origin = URL(string: "https://example.com/config.json")!
+    let groups = SourceGroups.make(entries: [], documents: [:], builtIns: sites,
+                                   builtInOrigin: origin, mergedSites: sites, pinOrder: [again],
+                                   userHidden: { _ in false }, includeHidden: false, jarURL: nil)
+    // The pinned spelling stands; the channel does not list again in Telegram, and
+    // 盘搜 lists once, first in its group.
+    #expect(groups.first { $0.kind == .pinned }?.sites.map(\.key) == ["tg_copy"])
+    #expect(groups.first { $0.kind == .telegram }?.sites.map(\.key)
+            == [PanSouSource.key, "builtin.telegram.ucquark"])
+    // Search asks each channel once, first eligible spelling.
+    #expect(SearchModel.eligible(sites, jarURL: nil) { _ in false }.map(\.key)
+            == ["builtin.telegram.Kuyupan", "builtin.telegram.ucquark", PanSouSource.key])
+    #expect(SourceLists.browsable(sites, jarURL: nil) { _ in false }.map(\.key).sorted()
+            == ["builtin.telegram.Kuyupan", "builtin.telegram.ucquark", PanSouSource.key].sorted())
+}

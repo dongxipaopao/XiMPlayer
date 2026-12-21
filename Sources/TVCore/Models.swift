@@ -293,11 +293,14 @@ public struct Subscription: Codable, Sendable {
             throw TVError.unsupported(L10n.text("This URL is a subscription directory. Import an individual subscription URL from it."))
         }
         var seen = Set<String>()
-        let sites = (raw["sites"]?.array ?? []).compactMap { entry -> Site? in
+        let listed = (raw["sites"]?.array ?? []).compactMap { entry -> Site? in
             guard let v = entry.object, let key = v["key"]?.string, !key.isEmpty,
                   let api = v["api"]?.string, let type = v["type"]?.int, seen.insert(key).inserted else { return nil }
             return Site(key: key, name: Site.localizedName(v) ?? v["name"]?.string ?? key, type: type, api: api, raw: v)
         }
+        // One Telegram channel listed several ways (case, @name, t.me address) is one
+        // source; the first listing stands. Other repeats keep their existing meaning.
+        let sites = TelegramSource.deduplicated(listed)
         let lives = (raw["lives"]?.array ?? []).compactMap { entry -> LiveSource? in
             if let v = entry.object, (v["url"]?.string ?? "").trimmingCharacters(in: .whitespaces).isEmpty, let text = inlineChannels(v) {
                 let group = v["group"]?.string ?? ""

@@ -227,6 +227,61 @@ private let telegramPreview = """
     #expect(TelegramSource.channels(typed: "  ") == nil)
 }
 
+@Test func telegramChannelSpellingsShareOneIdentity() {
+    // Case, @ prefix, t.me/telegram.me address, preview form, post address, trailing slash.
+    for spelling in ["RMDJ33", "@rmdj33", "@RMDJ33/", "t.me/RMDJ33", "https://t.me/rmdj33/",
+                     "https://telegram.me/s/RMDJ33", "https://www.t.me/@RMDJ33/1175?comment=1",
+                     "https://tg.gendago.cc/s/rmdj33"] {
+        #expect(TelegramSource.channelName(spelling)?.lowercased() == "rmdj33", "\(spelling)")
+    }
+    #expect(TelegramSource.identity(ofAddress: "https://t.me/RMDJ33/") == "rmdj33")
+    #expect(TelegramSource.identity(ofAddress: "@Rmdj33") == "rmdj33")
+    #expect(TelegramSource.identity(ofAddress: "https://tg.beipao.dpdns.org/s/RMDJ33") == "rmdj33")
+    // An ordinary configuration at a /s/ address is not a channel and never dedups away.
+    #expect(TelegramSource.identity(ofAddress: "https://example.com/s/RMDJ33") == nil)
+    #expect(TelegramSource.identity(ofAddress: "https://example.com/config.json") == nil)
+    #expect(TelegramSource.identity(ofAddress: "https://t.me/+AbCdEfGh") == nil)
+    // Typed lists drop repeats across spellings, first spelling kept.
+    #expect(TelegramSource.channels(typed: "@Kuyupan, https://t.me/kuyupan/, t.me/s/KUYUPAN, ucquark")
+            == ["Kuyupan", "ucquark"])
+    #expect(TelegramSource.channels(typed: "@kuyupan/") == ["kuyupan"])
+    // Saved history likewise; an unrecognised entry is kept as written.
+    #expect(TelegramSource.deduplicatedChannels(["Kuyupan", "@kuyupan", "https://t.me/KUYUPAN/", "ucquark", "ucquark"])
+            == ["Kuyupan", "ucquark"])
+}
+
+@Test func telegramDeduplicationKeepsFirstSpellingAndOtherSources() {
+    func site(_ key: String, _ name: String, api: String, ext: JSONValue? = nil) -> Site {
+        var raw: [String: JSONValue] = ["key": .string(key), "name": .string(name), "type": .number(3),
+                                        "api": .string(api), "searchable": .number(1)]
+        if let ext { raw["ext"] = ext }
+        return Site(key: key, name: name, type: 3, api: api, raw: raw)
+    }
+    let first = TelegramSource.site("Kuyupan")
+    let sites = [
+        first,
+        site("builtin.telegram.KUYUPAN", "@KUYUPAN", api: "csp_YingxiaTelegram",
+             ext: .object(["channel": .string("@kuyupan")])),
+        site("tg_copy", "酷云盘", api: "csp_YingxiaTelegram", ext: .string("https://t.me/kuyupan/")),
+        site("other_tg", "@ucquark", api: "csp_YingxiaTelegram", ext: .object(["channel": .string("UCQuark")])),
+        // Not a Telegram channel: an ext channel word alone, and a plain repeat, both stay.
+        site("plain", "Plain", api: "csp_Plain", ext: .object(["channel": .string("kuyupan")])),
+        site("plain2", "Plain", api: "csp_Plain", ext: .object(["channel": .string("kuyupan")])),
+        PanSouSource.site(),
+        site("pansou_copy", "盘搜", api: "csp_YingxiaPanSou"),
+        TelegramSource.searchSite(),
+        site("search_copy", "频道搜索", api: "csp_YingxiaTelegram"),
+    ]
+    let deduped = TelegramSource.deduplicated(sites)
+    #expect(deduped.map(\.key) == [first.key, "other_tg", "plain", "plain2",
+                                   PanSouSource.key, TelegramSource.searchKey])
+    #expect(deduped.first?.name == "@Kuyupan")
+    #expect(TelegramSource.channel(of: sites[2]) == "kuyupan")
+    #expect(sites[2].isTelegram)
+    #expect(sites[7].isPanSou)
+    #expect(sites[9].isTelegramSearch)
+}
+
 @Test func mirrorWrappedTelegramLinksAreUnwrapped() {
     #expect(TelegramSource.unwrapMirror("https://tg.paobei.dpdns.org/https://t.me/djya5") == "https://t.me/djya5")
     #expect(TelegramSource.unwrapMirror("https://tg.paobei.dpdns.org/https://t.me/RMDJ33/5?comment=1") == "https://t.me/RMDJ33/5?comment=1")

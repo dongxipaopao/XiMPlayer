@@ -101,3 +101,49 @@ private func site(_ key: String, _ name: String, type: Int, api: String) -> [Str
     #expect(SubscriptionEntry(address: address, name: " 饭太硬 ").title == "饭太硬")
     #expect(SubscriptionEntry(address: address, name: "  ").title == "qist/tvbox · fty.json")
 }
+
+@Test func telegramChannelsMergeOnceAcrossSpellings() throws {
+    // One configuration lists the channel twice, another lists it again (and 盘搜/频道搜索
+    // copies): the merged list keeps the first spelling of each, in place, and a
+    // different channel and an ordinary source are untouched.
+    let a = try Subscription.parse(Data(#"""
+    {"sites":[
+      {"key":"builtin.telegram.Kuyupan","name":"@Kuyupan","type":3,"api":"csp_YingxiaTelegram",
+       "ext":{"channel":"Kuyupan"},"searchable":1},
+      {"key":"tg_again","name":"酷云盘","type":3,"api":"csp_YingxiaTelegram",
+       "ext":"https://t.me/kuyupan/","searchable":1},
+      {"key":"vod","name":"V","type":1,"api":"https://api.example/vod"}]}
+    """#.utf8), origin: first)
+    #expect(a.sites.map(\.key) == ["builtin.telegram.Kuyupan", "vod"]) // parsed once already
+    let b = try Subscription.parse(Data(#"""
+    {"sites":[
+      {"key":"builtin.telegram.kuyupan","name":"@kuyupan","type":3,"api":"csp_YingxiaTelegram",
+       "ext":{"channel":"@KUYUPAN","host":"tg.gendago.cc"},"searchable":1},
+      {"key":"builtin.telegram.ucquark","name":"@ucquark","type":3,"api":"csp_YingxiaTelegram",
+       "ext":{"channel":"ucquark"},"searchable":1},
+      {"key":"pansou_copy","name":"盘搜","type":3,"api":"csp_YingxiaPanSou","searchable":1},
+      {"key":"search_copy","name":"频道搜索","type":3,"api":"csp_YingxiaTelegram","searchable":0}]}
+    """#.utf8), origin: second)
+    let merged = try #require(Subscription.merge([a, b])).withCloudFiles()
+    #expect(merged.sites.map(\.key).filter { !$0.hasPrefix(CloudFilesSource.keyPrefix) }
+            == ["builtin.telegram.Kuyupan", "vod",
+                "builtin.telegram.ucquark", "pansou_copy", "search_copy"])
+    #expect(merged.sites.filter(\.isPanSou).count == 1)
+    #expect(merged.sites.filter(\.isTelegramSearch).count == 1)
+    #expect(merged.sites.first { $0.isTelegram }?.name == "@Kuyupan")
+    // A saved copy decoded without parsing deduplicates the same way, order kept.
+    let saved = Subscription(origin: first, importedAt: Date(), sites: b.sites + a.sites, lives: [], raw: [:])
+    #expect(saved.deduplicatingTelegramChannels().sites.map(\.key)
+            == ["builtin.telegram.kuyupan", "builtin.telegram.ucquark", "pansou_copy", "search_copy", "vod"])
+}
+
+@Test func directoriesListATelegramChannelOnce() throws {
+    let urls = try JSONSerialization.data(withJSONObject: ["urls": [
+        ["name": "First", "url": "https://t.me/Kuyupan"],
+        ["name": "Again", "url": "https://telegram.me/s/kuyupan/"],
+        ["name": "Other", "url": "https://t.me/ucquark"],
+        ["name": "Config", "url": "https://example.com/s/Kuyupan"],
+    ]])
+    let entries = try #require(Subscription.directory(urls, origin: first))
+    #expect(entries.map(\.name) == ["First", "Other", "Config"])
+}

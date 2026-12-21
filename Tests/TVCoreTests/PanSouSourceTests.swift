@@ -74,5 +74,23 @@ struct PanSouSourceTests {
         let once = base.withCloudFiles()
         #expect(once.sites.first?.isPanSou == true)
         #expect(once.withCloudFiles().sites.filter(\.isPanSou).count == 1)
+        #expect(once.withCloudFiles().sites.filter(\.isTelegramSearch).count == 1)
+    }
+
+    @Test func withCloudFilesKeepsAConfigurationsOwnPanSouAndSearch() {
+        let origin = URL(string: "https://example.com/config.json")!
+        func copy(_ key: String, _ name: String, _ api: String) -> Site {
+            Site(key: key, name: name, type: 3, api: api,
+                 raw: ["key": .string(key), "name": .string(name), "type": .number(3),
+                       "api": .string(api), "searchable": .number(1)])
+        }
+        let base = Subscription(origin: origin, importedAt: Date(), sites: [
+            copy("my_pansou", "盘搜", "csp_YingxiaPanSou"),
+            copy("BUILTIN.PANSOU", "盘搜", "csp_YingxiaPanSou"),
+            copy("my_search", "频道搜索", "csp_YingxiaTelegram"),
+        ], lives: [], raw: [:])
+        let shown = base.withCloudFiles()
+        #expect(shown.sites.filter(\.isPanSou).map(\.key) == ["my_pansou"])
+        #expect(shown.sites.filter(\.isTelegramSearch).map(\.key) == ["my_search"])
     }
 }

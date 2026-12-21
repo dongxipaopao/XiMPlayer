@@ -90,3 +90,14 @@ private func backupEntry(_ address: String, _ name: String = "", enabled: Bool =
     #expect(decoded?.cloudDriveAccounts?.quarkCookie == "__pus=q")
     #expect(decoded?.importedFiles.isEmpty == true)
 }
+
+@Test func mergeDeduplicatesTelegramChannelsAcrossSpellings() {
+    let current = [SubscriptionEntry(address: "https://t.me/Kuyupan/", name: "Mine", enabled: true)]
+    let backup = [backupEntry("https://telegram.me/s/kuyupan", "Copy", rank: 0),
+                  backupEntry("@UcQuark", "First", rank: 1),
+                  backupEntry("https://t.me/ucquark/", "Again", rank: 2),
+                  backupEntry("https://example.com/s/Kuyupan", "Config", rank: 3)]
+    let merged = SubscriptionBackup.merged(current: current, with: backup)
+    #expect(merged.map(\.name) == ["Mine", "First", "Config"])
+    #expect(merged.first?.address == "https://t.me/Kuyupan/")
+}

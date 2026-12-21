@@ -391,7 +391,13 @@ public enum PanSouSource {
 }
 
 extension Site {
-    /// The built-in 「盘搜」 channel.
-    public var isPanSou: Bool { key == PanSouSource.key }
-    public var isTelegramSearch: Bool { key == TelegramSource.searchKey }
+    /// The built-in 「盘搜」 channel, however a configuration spells its entry:
+    /// its key in any case, or its own api under another key.
+    public var isPanSou: Bool { key.lowercased() == PanSouSource.key || api == PanSouSource.api }
+    /// The built-in 「频道搜索」 entry: its key in any case, or a copy running the
+    /// Telegram api while naming no channel.
+    public var isTelegramSearch: Bool {
+        key.lowercased() == TelegramSource.searchKey
+            || (api == TelegramSource.api && TelegramSource.channel(of: self) == nil)
+    }
 }

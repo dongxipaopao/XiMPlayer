@@ -55,9 +55,13 @@ extension Subscription {
     /// Injected on every rebuild, so an upgrade shows 盘搜 without touching subscriptions.
     public func withCloudFiles() -> Subscription {
         let extra = CloudFilesSource.sites().filter { site in !sites.contains { $0.key == site.key } }
-        let pansou = sites.contains { $0.isPanSou } ? [] : [PanSouSource.site()]
-        let tgSearch = sites.contains { $0.isTelegramSearch } ? [] : [TelegramSource.searchSite()]
-        return Subscription(origin: origin, importedAt: importedAt, sites: pansou + tgSearch + sites + extra, lives: lives, raw: raw)
+        // A configuration's own 「盘搜」/「频道搜索」 entry (any key spelling, or the
+        // api under another key) is that channel: injecting the built-in beside it
+        // listed and searched it twice. Channels likewise appear once, first kept.
+        let listed = TelegramSource.deduplicated(sites)
+        let pansou = listed.contains { $0.isPanSou } ? [] : [PanSouSource.site()]
+        let tgSearch = listed.contains { $0.isTelegramSearch } ? [] : [TelegramSource.searchSite()]
+        return Subscription(origin: origin, importedAt: importedAt, sites: pansou + tgSearch + listed + extra, lives: lives, raw: raw)
     }
 }
 

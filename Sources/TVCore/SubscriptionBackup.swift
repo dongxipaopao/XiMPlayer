@@ -99,8 +99,16 @@ public struct SubscriptionBackup: Codable, Sendable {
 
     private static func newEntries(current: [SubscriptionEntry], backup: [Entry]) -> [Entry] {
         var seen = Set(current.map(\.address))
+        // A Telegram channel already here under another spelling (case, @name, t.me
+        // address, trailing slash) is already here; within the backup, its first
+        // ranked spelling stands. Nothing current is removed or reordered.
+        var channels = Set(current.compactMap { TelegramSource.identity(ofAddress: $0.address) })
         return backup.sorted { ($0.rank, $0.address) < ($1.rank, $1.address) }
-            .filter { seen.insert($0.address).inserted }
+            .filter { entry in
+                guard seen.insert(entry.address).inserted else { return false }
+                guard let channel = TelegramSource.identity(ofAddress: entry.address) else { return true }
+                return channels.insert(channel).inserted
+            }
     }
 
     /// Whether any sign-in travels in the file: the export and restore screens lead with this.

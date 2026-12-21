@@ -1632,7 +1632,9 @@ struct TelegramChannelSearchView: View {
     @State private var searched = false
     @State private var busy = false
     @State private var error: String?
-    @State private var history: [String] = UserDefaults.standard.stringArray(forKey: "telegram.channelHistory") ?? []
+    // Saved history may hold one channel under several spellings; it lists once.
+    @State private var history: [String] = TelegramSource.deduplicatedChannels(
+        UserDefaults.standard.stringArray(forKey: "telegram.channelHistory") ?? [])
     @Environment(\.openURL) private var openURL
     #if os(tvOS)
     @FocusState private var queryFocused: Bool
@@ -1716,25 +1718,28 @@ struct TelegramChannelSearchView: View {
     private func search() {
         let typed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !typed.isEmpty, !busy else { return }
-        let names = TelegramSource.channels(typed: typed)
-            ?? URL(string: typed).flatMap(TelegramSource.channel).map { [$0] }
-            ?? [typed.trimmingCharacters(in: CharacterSet(charactersIn: "@ "))]
+        let names = TelegramSource.deduplicatedChannels(
+            TelegramSource.channels(typed: typed)
+                ?? TelegramSource.channelName(typed).map { [$0] }
+                ?? [typed.trimmingCharacters(in: CharacterSet(charactersIn: "@ "))])
         busy = true; error = nil
         Task { @MainActor in
             defer { busy = false }
             var found: [TelegramSource.ChannelInfo] = []
             var failure: String?
             for name in names {
-                do { found.append(try await TelegramSource.lookup(name)) }
-                catch { failure = error.localizedDescription }
+                do {
+                    let info = try await TelegramSource.lookup(name)
+                    if !found.contains(where: { $0.channel.lowercased() == info.channel.lowercased() }) {
+                        found.append(info)
+                    }
+                } catch { failure = error.localizedDescription }
             }
             results = found
             searched = true
             if found.isEmpty { error = failure ?? "没找到这个公开频道，检查频道名。" }
             else {
-                history = Array((found.map(\.channel) + history).reduce(into: [String]()) { out, name in
-                    if !out.contains(name) { out.append(name) }
-                }.prefix(12))
+                history = Array(TelegramSource.deduplicatedChannels(found.map(\.channel) + history).prefix(12))
                 UserDefaults.standard.set(history, forKey: "telegram.channelHistory")
             }
         }

@@ -1,9 +1,11 @@
 import Foundation
 
 public enum SourceLists {
-    /// Sources the home row, the home picker, and the More count may use.
+    /// Sources the home row, the home picker, and the More count may use. A Telegram
+    /// channel spelled several ways lists once, under its first spelling.
     public static func browsable(_ sites: [Site], jarURL: URL?, userHidden: (Site) -> Bool) -> [Site] {
-        SourceStrategy.arrange(sites) { !$0.hidden && $0.canBrowse(jarURL: jarURL) && !userHidden($0) }
+        let eligible = sites.filter { !$0.hidden && $0.canBrowse(jarURL: jarURL) && !userHidden($0) }
+        return SourceStrategy.arrange(TelegramSource.deduplicated(eligible)) { _ in true }
     }
 }
 
@@ -35,9 +37,13 @@ public enum SourceGroups {
     public static let telegramGroupTitle = "Telegram"
     public static func make(entries: [SubscriptionEntry], documents: [String: Subscription], builtIns: [Site], builtInOrigin: URL, mergedSites: [Site], pinOrder: [Site], userHidden: (Site) -> Bool, includeHidden: Bool, jarURL: URL?) -> [SourceGroup] {
         let pinKeys = Set(pinOrder.map { $0.origin(or: builtInOrigin).absoluteString + "|" + $0.sourceKey })
+        // A pinned Telegram channel is pinned under any spelling: its other spellings
+        // do not also list in the Telegram group beside the pinned one.
+        let pinChannels = Set(pinOrder.compactMap { TelegramSource.identity(of: $0) })
         func isPinned(_ site: Site, fallback: URL) -> Bool {
             pinKeys.contains(site.origin(or: fallback).absoluteString + "|" + site.sourceKey)
                 || pinOrder.contains { $0.sourceKey == site.sourceKey && $0.origin(or: fallback) == site.origin(or: fallback) }
+                || TelegramSource.identity(of: site).map { pinChannels.contains($0) } == true
         }
         // Index merged sites by subscription once: filtering the whole merged list
         // per subscription was O(subscriptions x sites) with many sources added.
@@ -49,9 +55,10 @@ public enum SourceGroups {
             !site.hidden && site.canBrowse(jarURL: jarURL) && (includeHidden || !userHidden(site))
         }
         var groups: [SourceGroup] = []
-        let pinnedSites = pinOrder.filter(eligible)
+        let pinnedSites = TelegramSource.deduplicated(pinOrder.filter(eligible))
         if !pinnedSites.isEmpty { groups.append(SourceGroup(kind: .pinned, title: "Pinned Group", sites: pinnedSites)) }
-        let builtInSites = builtIns.filter { eligible($0) && !$0.isTelegram && !$0.isPanSou && !isPinned($0, fallback: builtInOrigin) }
+        let builtInSites = TelegramSource.deduplicated(
+            builtIns.filter { eligible($0) && !$0.isTelegram && !$0.isPanSou && !isPinned($0, fallback: builtInOrigin) })
         // 「盘搜」 is the Telegram group's first channel by default; no subscription order moves it.
         var telegramSites = builtIns.filter { eligible($0) && $0.isPanSou && !isPinned($0, fallback: builtInOrigin) }
             + builtIns.filter { eligible($0) && $0.isTelegram && !isPinned($0, fallback: builtInOrigin) }
@@ -75,15 +82,17 @@ public enum SourceGroups {
                 groups.append(SourceGroup(kind: .subscription(entry.address), title: entry.title, sites: arranged))
             }
         }
-        var seenTelegram = Set<String>()
-        telegramSites = telegramSites.filter { seenTelegram.insert($0.key).inserted }
+        // By channel, not by key: `builtin.telegram.Foo`, `@foo` and a t.me-address
+        // entry are one channel, listed under whichever spelling came first.
+        telegramSites = TelegramSource.deduplicated(telegramSites)
         if !telegramSites.isEmpty {
             let index = min(telegramIndex, groups.count)
             groups.insert(SourceGroup(kind: .telegram, title: telegramGroupTitle, sites: telegramSites), at: index)
         }
         // Hidden sources leave their groups and wait in one group at the end, where they can be unhidden.
         if !includeHidden {
-            let hidden = (builtIns + mergedSites.filter { !$0.isBuiltIn }).filter { !$0.hidden && $0.canBrowse(jarURL: jarURL) && userHidden($0) }
+            let hidden = TelegramSource.deduplicated(
+                (builtIns + mergedSites.filter { !$0.isBuiltIn }).filter { !$0.hidden && $0.canBrowse(jarURL: jarURL) && userHidden($0) })
             if !hidden.isEmpty { groups.append(SourceGroup(kind: .hidden, title: "Hidden Sources", sites: hidden)) }
         }
         return groups

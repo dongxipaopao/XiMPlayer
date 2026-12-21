@@ -658,7 +658,7 @@ import TVCore
         DispatchQueue.concurrentPerform(iterations: entries.count) { index in
             if let data = try? Data(contentsOf: files[index]),
                let value = try? JSONDecoder().decode(Subscription.self, from: data) {
-                decoded[index] = value.withTelegramDisplayNames()
+                decoded[index] = value.withTelegramDisplayNames().deduplicatingTelegramChannels()
             }
         }
         for (index, entry) in entries.enumerated() { if let value = decoded[index] { copies[entry.address] = value } }
@@ -668,7 +668,8 @@ import TVCore
         let legacy = legacyAddress == nil ? nil : (try? Data(contentsOf: Self.legacyFile)) ?? defaults.data(forKey: "subscription")
         if let legacyAddress {
             entries = [SubscriptionEntry(address: legacyAddress)]
-            copies[legacyAddress] = legacy.flatMap { try? JSONDecoder().decode(Subscription.self, from: $0) }
+            copies[legacyAddress] = legacy.flatMap { try? JSONDecoder().decode(Subscription.self, from: $0) }?
+                .withTelegramDisplayNames().deduplicatingTelegramChannels()
         }
         subscriptions = entries
         documents = copies
@@ -908,9 +909,15 @@ import TVCore
             else {
                 var added = 0, skipped = 0
                 for name in names {
-                    let known = subscriptions.contains { entry in
-                        URL(string: entry.address).flatMap(TelegramSource.channel)?.caseInsensitiveCompare(name) == .orderedSame
-                    }
+                    // Already here under any spelling — its own entry, or a channel an
+                    // enabled configuration already lists — is not added a second time.
+                    let identity = name.lowercased()
+                    let known = subscriptions.contains { TelegramSource.identity(ofAddress: $0.address) == identity }
+                        || subscriptions.filter(\.enabled).contains { entry in
+                            documents[entry.address]?.sites.contains {
+                                TelegramSource.identity(of: $0) == TelegramSource.keyPrefix + identity
+                            } == true
+                        }
                     if known { skipped += 1; continue }
                     guard let url = URL(string: "https://t.me/" + name) else { continue }
                     let entry = SubscriptionEntry(address: url.absoluteString, name: "")
@@ -923,6 +930,36 @@ import TVCore
                 if address == nil { subscriptionAddress = ""; subscriptionName = "" }
                 saveSubscriptionList()
                 rebuildSubscription()
+                return
+            }
+        }
+        // One channel that is already here under another spelling (`@Foo` after
+        // `https://t.me/foo/`) keeps its first entry, place and name: it is switched
+        // back on, never added again beside itself. A channel an enabled
+        // configuration already lists likewise needs no entry of its own.
+        if let identity = TelegramSource.identity(ofAddress: typed) {
+            let shown = "@" + (TelegramSource.channelName(typed) ?? identity)
+            if let index = subscriptions.firstIndex(where: { TelegramSource.identity(ofAddress: $0.address) == identity }) {
+                subscriptions[index].enabled = true
+                if documents[subscriptions[index].address] == nil,
+                   let url = URL(string: subscriptions[index].address),
+                   let channel = TelegramSource.channelName(subscriptions[index].address) {
+                    keep(TelegramSource.subscription(channel, origin: url), for: subscriptions[index])
+                }
+                notice = L10n.text("“%@” is already added.", shown)
+                if address == nil { subscriptionAddress = ""; subscriptionName = "" }
+                saveSubscriptionList()
+                rebuildSubscription()
+                return
+            }
+            let listed = subscriptions.filter(\.enabled).contains { entry in
+                documents[entry.address]?.sites.contains {
+                    TelegramSource.identity(of: $0) == TelegramSource.keyPrefix + identity
+                } == true
+            }
+            if listed {
+                notice = L10n.text("“%@” is already added.", shown)
+                if address == nil { subscriptionAddress = ""; subscriptionName = "" }
                 return
             }
         }
@@ -940,7 +977,12 @@ import TVCore
                 if persistsChanges { defaults.set(url.absoluteString, forKey: "subscriptionAddress") }
                 notice = L10n.text("Imported sources: %lld · Live playlists: %lld", value.sites.count, value.lives.count)
             case .directory(let entries):
-                let added = entries.filter { entry in !subscriptions.contains { $0.address == entry.address } }
+                let added = entries.filter { entry in
+                    !subscriptions.contains { $0.address == entry.address }
+                        && !(TelegramSource.identity(ofAddress: entry.address).map { channel in
+                            subscriptions.contains { TelegramSource.identity(ofAddress: $0.address) == channel }
+                        } ?? false)
+                }
                 subscriptions += added
                 notice = L10n.text("This address lists %lld subscriptions. They were added switched off; turn on the ones you want.", added.count)
             case .lxMusicSource(let script):
@@ -1161,7 +1203,7 @@ import TVCore
         rebuildSubscription()
     }
     private func keep(_ value: Subscription, for entry: SubscriptionEntry) {
-        let value = value.withTelegramDisplayNames()
+        let value = value.withTelegramDisplayNames().deduplicatingTelegramChannels()
         documents[entry.address] = value
         subscriptionErrors[entry.address] = nil
         if persistsChanges {

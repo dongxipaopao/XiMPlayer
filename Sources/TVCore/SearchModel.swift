@@ -161,7 +161,9 @@ import Observation
     }
 
     public static func eligible(_ sites: [Site], jarURL: URL?, excluding hidden: (Site) -> Bool) -> [Site] {
-        sites.filter { $0.searchable && $0.canBrowse(jarURL: jarURL) && !hidden($0) }
+        // One Telegram channel is asked once, under its first spelling, even when a
+        // configuration that bypassed the merge listed it several ways.
+        TelegramSource.deduplicated(sites.filter { $0.searchable && $0.canBrowse(jarURL: jarURL) && !hidden($0) })
     }
 
     public static func visible(_ results: [SearchSourceResult], excluding hidden: (Site) -> Bool) -> [SearchSourceResult] {
