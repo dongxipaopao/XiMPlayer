@@ -327,6 +327,27 @@ private let telegramPreview = """
     #expect(parsed?.coID == "co1")
     #expect(parsed?.folder == "root")
     #expect(parsed?.passcode == "abc1")
+    // The catalog path rides the file address: it is the name the original-download
+    // request wants, and a bare coID does not answer for it.
+    let named = Yun139Share.fileAddress(share, file: .init(coID: "co1", name: "e1.mp4", size: 1, folder: "ca9", presentURL: nil, path: "ca9/co1"))
+    #expect(Yun139Share.address(named)?.path == "ca9/co1")
+}
+
+@Test func yun139ListingPagesFoldersAndMarkedVideos() {
+    let data: [String: Any] = [
+        "caLst": [["caID": "ca9", "caName": "第一季", "path": "root/ca9"]],
+        "coLst": [
+            ["coID": "co1", "coName": "第1集", "coType": 3, "coSize": 10, "path": "root/co1"],
+            ["coID": "co2", "coName": "第2集.mp4", "coType": 1, "coSize": 20, "path": "root/co2"],
+            ["coID": "co3", "coName": "说明.txt", "coType": 1, "coSize": 1, "path": "root/co3"],
+        ],
+    ]
+    let parsed = Yun139Share.parseListing(data, folder: "root", folderName: "")
+    #expect(parsed.folders.map(\.id) == ["ca9"])
+    #expect(parsed.folders.first?.name == "第一季")
+    #expect(parsed.files.map(\.coID) == ["co1", "co2"])
+    #expect(parsed.files.first?.path == "root/co1")
+    #expect(parsed.rawCount == 4)
 }
 
 @Test func telegramDetailsStoreYun139LinksWithoutAFragment() throws {

@@ -520,9 +520,19 @@ public enum TelegramSource {
                         })
                     } else { placeholder(label, (name.isEmpty ? titled(label) : name, address)) }
                 case .yun139(let share):
-                    if let videos = try? await Yun139Share.videos(of: share), !videos.isEmpty {
-                        add(label, videos.map { (titled(episodeName($0.name)),
-                                                  Yun139Share.fileAddress(share, file: $0)) })
+                    var listed = try? await Yun139Share.videos(of: share)
+                    if listed?.isEmpty != false {
+                        try? await Task.sleep(for: .milliseconds(400))
+                        listed = try? await Yun139Share.videos(of: share)
+                    }
+                    if let videos = listed, !videos.isEmpty {
+                        let titles = title == nil
+                            ? collectionTitles(videos.map { (folder: $0.folderName, name: $0.name) }) : [:]
+                        add(label, videos.map { video in
+                            let episode = episodeName(video.name)
+                            let grouped = titles[video.folderName].map { lineName($0) + titleSeparator + episode }
+                            return (grouped ?? titled(episode), Yun139Share.fileAddress(share, file: video))
+                        })
                     } else { placeholder(label, (name.isEmpty ? titled(label) : name, address)) }
                 case .xunlei:
                     break // Xunlei hidden at the viewer's request: no source line

@@ -22,6 +22,9 @@ public enum Yun139Share {
         /// The picked file's content id and its folder chain (`pCaID`), in our own file addresses.
         public var coID: String?
         public var folder: String?
+        /// The file's full catalog path (`path` in the listing); the original-download
+        /// request names the file by this path, not by its bare content id.
+        public var path: String?
     }
 
     /// A video inside a share.
@@ -33,6 +36,10 @@ public enum Yun139Share {
         public let folder: String
         /// The transcoded HLS address, when the drive has made one for this file (it can be missing on huge files).
         public let presentURL: String?
+        /// The listing's own catalog path for this file (`caID/coID` chain); empty when it handed none.
+        public var path: String = ""
+        /// The folder's display name, for grouping a multi-folder share's episodes.
+        public var folderName: String = ""
     }
 
     /// Two spellings: the share's own address carries the id in the fragment (`…/shareweb/#/w/i/<linkID>`), and our
@@ -52,7 +59,8 @@ public enum Yun139Share {
             id = parts[2]
         }
         return Address(id: id, passcode: items.first { $0.name == "pwd" }?.value ?? "",
-                       coID: items.first { $0.name == "coID" }?.value, folder: items.first { $0.name == "pCaID" }?.value)
+                       coID: items.first { $0.name == "coID" }?.value, folder: items.first { $0.name == "pCaID" }?.value,
+                       path: items.first { $0.name == "path" }?.value)
     }
 
     /// A share address with the id in the query, safe to store in an episode list; nil when the text is not a 139 share.
@@ -72,28 +80,39 @@ public enum Yun139Share {
         components.scheme = "https"; components.host = host; components.path = "/shareweb/"
         var items = [URLQueryItem(name: "link", value: share.id),
                      URLQueryItem(name: "coID", value: file.coID), URLQueryItem(name: "pCaID", value: file.folder)]
+        if !file.path.isEmpty { items.append(URLQueryItem(name: "path", value: file.path)) }
         if !share.passcode.isEmpty { items.append(URLQueryItem(name: "pwd", value: share.passcode)) }
         components.queryItems = items
         return components.url?.absoluteString ?? ""
     }
 
-    /// Every video in a share that has an online stream, folders walked three levels deep, in natural name order.
-    public static func videos(of share: Address, limit: Int = 200) async throws -> [ShareFile] {
+    /// Every video in a share, folders walked six levels deep, grouped by folder then in
+    /// natural name order. A folder listing pages 200 entries at a time (folders and files
+    /// together), so a share holding more than one page of episodes lists them all.
+    public static func videos(of share: Address, limit: Int = 1000) async throws -> [ShareFile] {
         let client = Client()
         await client.check(share)
         var found: [ShareFile] = []
-        var folders: [String] = ["root"]
+        var seenFiles: Set<String> = []
+        var visited: Set<String> = ["root"]
+        var folders: [(id: String, name: String)] = [("root", "")]
         var depth = 0
-        while !folders.isEmpty, depth < 3, found.count < limit {
-            var next: [String] = []
+        while !folders.isEmpty, depth < 6, found.count < limit {
+            var next: [(id: String, name: String)] = []
             for folder in folders {
-                let listing = try await client.list(share, folder: folder)
-                next += listing.folders
-                found += listing.files
+                let listing = try await client.list(share, folder: folder.id, folderName: folder.name)
+                for child in listing.folders where visited.insert(child.id).inserted { next.append(child) }
+                for file in listing.files where seenFiles.insert(file.coID).inserted { found.append(file) }
             }
             folders = next; depth += 1
         }
-        return Array(found.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }.prefix(limit))
+        let sorted = found.sorted {
+            let byFolder = $0.folderName.localizedStandardCompare($1.folderName)
+            return byFolder == .orderedSame
+                ? $0.name.localizedStandardCompare($1.name) == .orderedAscending
+                : byFolder == .orderedAscending
+        }
+        return Array(sorted.prefix(limit))
     }
 
     /// A fresh HLS address for the share's video (the picked one, or the first). The listing is asked again on
@@ -103,21 +122,23 @@ public enum Yun139Share {
         await client.check(share)
         if let coID = share.coID, let folder = share.folder {
             let listing = try await client.list(share, folder: folder)
-            guard let file = listing.files.first(where: { $0.coID == coID }) else {
+            guard var file = listing.files.first(where: { $0.coID == coID }) else {
                 throw TVError.unsupported(L10n.text("This 139 cloud drive share no longer has this file. Pick another episode."))
             }
+            if file.path.isEmpty, let path = share.path { file.path = path }
             return try await stream(of: file, share: share, client: client)
         }
-        var folders: [String] = ["root"]
+        var visited: Set<String> = ["root"]
+        var folders: [(id: String, name: String)] = [("root", "")]
         var depth = 0
         var untranscoded: ShareFile?
-        while !folders.isEmpty, depth < 3 {
-            var next: [String] = []
+        while !folders.isEmpty, depth < 6 {
+            var next: [(id: String, name: String)] = []
             for folder in folders {
-                let listing = try await client.list(share, folder: folder)
+                let listing = try await client.list(share, folder: folder.id, folderName: folder.name)
                 if let file = listing.files.first { return try await stream(of: file, share: share, client: client) }
                 if untranscoded == nil { untranscoded = listing.files.first }
-                next += listing.folders
+                for child in listing.folders where visited.insert(child.id).inserted { next.append(child) }
             }
             folders = next; depth += 1
         }
@@ -127,16 +148,17 @@ public enum Yun139Share {
     }
 
     private static func stream(of file: ShareFile, share: Address, client: Client) async throws -> URL {
+        // Original quality first: the signed download of the file itself, named by its
+        // catalog path. The transcoded present stream below is only the fallback.
         if file.size > 0, CloudFile.playsOriginal(file.name),
            let original = await client.original(share, file: file) {
-            Diagnostics.shared.record(.info, "files", "139 share: guest original ok")
-            let headers = ["Referer": "https://" + host + "/shareweb/"]
-            let source = CloudStreams.Source(url: original, headers: headers, length: Int(file.size), name: file.name)
-            return CloudStreams.register(source, parallel: 12) {
-                let fresh = Client()
-                await fresh.check(share)
-                guard let url = await fresh.original(share, file: file) else { return nil }
-                return CloudStreams.Source(url: url, headers: headers, length: Int(file.size), name: file.name)
+            return register(original, file: file, share: share)
+        }
+        let info = await client.contentInfo(share, file: file)
+        if file.size > 0, CloudFile.playsOriginal(file.name), let path = info.path, path != file.path {
+            var named = file; named.path = path
+            if let original = await client.original(share, file: named) {
+                return register(original, file: named, share: share)
             }
         }
         // A song plays only as the file itself (the original above); the present/transcoded
@@ -144,7 +166,7 @@ public enum Yun139Share {
         if CloudFile.isAudioTrack(file.name) {
             throw TVError.unsupported(L10n.text("139 cloud drive has no online stream for this file. Pick another episode or try later."))
         }
-        if let address = await client.present(share, file: file), let url = URL(string: address) {
+        if let address = info.present, let url = URL(string: address) {
             Diagnostics.shared.record(.info, "files", "139 share: content present ok")
             return url
         }
@@ -155,9 +177,21 @@ public enum Yun139Share {
         return url
     }
 
+    private static func register(_ original: URL, file: ShareFile, share: Address) -> URL {
+        Diagnostics.shared.record(.info, "files", "139 share: guest original ok")
+        let headers = ["Referer": "https://" + host + "/shareweb/"]
+        let source = CloudStreams.Source(url: original, headers: headers, length: Int(file.size), name: file.name)
+        return CloudStreams.register(source, parallel: 12) {
+            let fresh = Client()
+            await fresh.check(share)
+            guard let url = await fresh.original(share, file: file) else { return nil }
+            return CloudStreams.Source(url: url, headers: headers, length: Int(file.size), name: file.name)
+        }
+    }
+
     /// One folder's listing: the folder chains below it (`pCaID` values) and its videos.
     struct Listing {
-        let folders: [String]
+        let folders: [(id: String, name: String)]
         let files: [ShareFile]
     }
 
@@ -179,49 +213,77 @@ public enum Yun139Share {
             _ = data["isPasswd"]
         }
 
-        /// One folder of the share: `folder` is "root" for the top level, else the chain the listing itself handed.
-        func list(_ share: Address, folder: String) async throws -> Listing {
-            let request: [String: Any] = ["account": "", "linkID": share.id, "passwd": share.passcode,
-                                          "caSrt": 0, "coSrt": 0, "srtDr": 1, "bNum": 1, "pCaID": folder, "eNum": Yun139Share.pageSize]
-            let answer = try await post("/richlifeApp/devapp/IOutLink/getOutLinkInfoV6", ["getOutLinkInfoReq": request, "commonAccountInfo": ["account": "", "accountType": 1]])
-            guard let data = answer["data"] as? [String: Any] else {
-                let message = answer["message"] as? String ?? answer["desc"] as? String ?? ""
-                Diagnostics.shared.record(.info, "files", "139 share: listing \(folder.prefix(20)) refused: \(message)")
-                throw TVError.unsupported(L10n.text("139 cloud drive didn't return this share's files. The link may have expired."))
-            }
-            let folders = (data["caLst"] as? [[String: Any]] ?? []).compactMap { ($0["path"] as? String) ?? ($0["caID"] as? String) ?? ($0["pCaID"] as? String) }.filter { !$0.isEmpty }
-            let files = (data["coLst"] as? [[String: Any]] ?? []).compactMap { item -> ShareFile? in
-                guard let coID = item["coID"] as? String, let name = item["coName"] as? String,
-                      CloudFile.kind(of: name) == .video || CloudFile.isAudioTrack(name) else { return nil }
-                let size = (item["coSize"] as? Int64) ?? (item["coSize"] as? Int).map(Int64.init) ?? 0
-                return ShareFile(coID: coID, name: name, size: size, folder: folder, presentURL: item["presentURL"] as? String)
+        /// One folder of the share, every page of it: `folder` is "root" for the top level,
+        /// else the catalog id the listing itself handed (`caID`). Pages hold 200 entries,
+        /// folders and files together; a full page means another follows.
+        func list(_ share: Address, folder: String, folderName: String = "") async throws -> Listing {
+            var folders: [(id: String, name: String)] = []
+            var files: [ShareFile] = []
+            for page in 1...50 {
+                let request: [String: Any] = ["account": "", "linkID": share.id, "passwd": share.passcode,
+                                              "caSrt": 0, "coSrt": 0, "srtDr": 1, "bNum": page, "pCaID": folder, "eNum": Yun139Share.pageSize]
+                let answer = try await post("/richlifeApp/devapp/IOutLink/getOutLinkInfoV6", ["getOutLinkInfoReq": request, "commonAccountInfo": ["account": "", "accountType": 1]])
+                guard let data = answer["data"] as? [String: Any] else {
+                    let message = answer["message"] as? String ?? answer["desc"] as? String ?? ""
+                    Diagnostics.shared.record(.info, "files", "139 share: listing \(folder.prefix(20)) refused: \(message)")
+                    throw TVError.unsupported(L10n.text("139 cloud drive didn't return this share's files. The link may have expired."))
+                }
+                let parsed = Yun139Share.parseListing(data, folder: folder, folderName: folderName)
+                folders += parsed.folders
+                files += parsed.files
+                if parsed.rawCount < Yun139Share.pageSize { break }
             }
             return Listing(folders: folders, files: files)
         }
 
-        func present(_ share: Address, file: ShareFile) async -> String? {
-            let payload: [String: Any] = ["getContentInfoFromOutLinkReq": ["contentId": file.coID, "linkID": share.id, "account": "", "passwd": share.passcode],
+        /// The file's own facts: its best transcoded address and its catalog path
+        /// (`parentCatalogId/coID`), the name the original-download request wants.
+        func contentInfo(_ share: Address, file: ShareFile) async -> (present: String?, path: String?) {
+            let payload: [String: Any] = ["getContentInfoFromOutLinkReq": ["contentId": file.coID, "linkID": share.id, "account": ""],
                                           "commonAccountInfo": ["account": "", "accountType": 1]]
             guard let answer = try? await post("/richlifeApp/devapp/IOutLink/getContentInfoFromOutLink", payload),
                   let data = answer["data"] as? [String: Any],
-                  let info = data["contentInfo"] as? [String: Any] else { return nil }
+                  let info = data["contentInfo"] as? [String: Any] else { return (nil, nil) }
+            var present: String?
             for key in ["presentUURL", "presentHURL", "presentURL", "presentLURL"] {
-                if let url = info[key] as? String, url.hasPrefix("http") { return url }
+                if let url = info[key] as? String, url.hasPrefix("http") { present = url; break }
             }
-            return nil
+            let parent = info["parentCatalogId"] as? String ?? info["parentCatalogID"] as? String
+            let id = info["contentID"] as? String ?? info["contentId"] as? String
+            let path = parent.flatMap { parent in id == file.coID && !parent.isEmpty ? parent + "/" + file.coID : nil }
+            return (present, path)
         }
         func original(_ share: Address, file: ShareFile) async -> URL? {
-            let path = file.folder == "root" ? file.coID : file.folder + "/" + file.coID
-            let shapes: [[String: Any]] = [
-                ["linkID": share.id, "coIDLst": ["items": [path]], "caIDLst": ["items": [String]()]],
-                ["dlFromOutLinkReqV3": ["linkID": share.id, "account": "", "coIDLst": ["item": [path]]]],
-                ["dlFromOutLinkReq": ["account": "", "linkID": share.id, "passwd": share.passcode, "coIDLst": [file.coID], "caIDLst": [String]()]],
-            ]
-            for shape in shapes { if let url = await download(shape) { return url } }
-            return nil
+            // The download request names the file by catalog path. The listing's own
+            // `path` is that name; the folder chain is the fallback spelling.
+            var paths: [String] = []
+            for candidate in [file.path, file.folder + "/" + file.coID] where !candidate.isEmpty && !paths.contains(candidate) {
+                paths.append(candidate)
+            }
+            for path in paths {
+                let shapes: [[String: Any]] = [
+                    ["linkID": share.id, "coIDLst": ["items": [path]], "caIDLst": ["items": [String]()]],
+                    ["dlFromOutLinkReqV3": ["linkID": share.id, "account": "", "coIDLst": ["item": [path]]]],
+                ]
+                for shape in shapes { if let url = await download(shape) { return url } }
+            }
+            let bare: [String: Any] = ["dlFromOutLinkReq": ["account": "", "linkID": share.id, "passwd": share.passcode, "coIDLst": [file.coID], "caIDLst": [String]()]]
+            return await download(bare)
         }
         private func download(_ shape: [String: Any]) async -> URL? {
             guard let answer = try? await post("/richlifeApp/devapp/IOutLink/dlFromOutLinkV3", shape, signed: true) else { return nil }
+            // The signed original rides `extInfo.cdnDownloadUrl`; any other address in
+            // the answer (a thumbnail, a preview) must not win over it.
+            if let data = answer["data"] as? [String: Any] {
+                let ext = data["extInfo"] as? [String: Any]
+                let item = (ext?["item"] as? [[String: Any]])?.first { $0["key"] as? String == "cdnDownloadUrl" }?["value"] as? String
+                for candidate in [ext?["cdnDownloadUrl"] as? String, item,
+                                  data["downloadURL"] as? String, data["downloadUrl"] as? String,
+                                  data["redrUrl"] as? String, data["url"] as? String] {
+                    if let candidate, candidate.hasPrefix("http"), !candidate.contains(".m3u8"),
+                       let url = URL(string: candidate) { return url }
+                }
+            }
             func find(_ value: Any?) -> String? {
                 switch value {
                 case let text as String: return text.hasPrefix("http") ? text : nil
@@ -266,6 +328,31 @@ public enum Yun139Share {
             }
             return answer
         }
+    }
+
+    /// One listing page's folders and playable files. A folder is entered by its `caID`
+    /// (its `path` is a display chain, not the id the next listing wants); a file the
+    /// drive marks as video (`coType` 3) lists even when its name carries no extension
+    /// the player knows. `rawCount` is the page's whole entry count, folders included,
+    /// which is what tells whether another page follows.
+    static func parseListing(_ data: [String: Any], folder: String, folderName: String)
+        -> (folders: [(id: String, name: String)], files: [ShareFile], rawCount: Int) {
+        let rawFolders = data["caLst"] as? [[String: Any]] ?? []
+        let rawFiles = data["coLst"] as? [[String: Any]] ?? []
+        let folders = rawFolders.compactMap { item -> (id: String, name: String)? in
+            guard let id = item["caID"] as? String, !id.isEmpty else { return nil }
+            return (id, item["caName"] as? String ?? item["catalogName"] as? String ?? "")
+        }
+        let files = rawFiles.compactMap { item -> ShareFile? in
+            guard let coID = item["coID"] as? String, let name = item["coName"] as? String,
+                  (item["coType"] as? Int) == 3 || CloudFile.kind(of: name) == .video || CloudFile.isAudioTrack(name)
+            else { return nil }
+            let size = (item["coSize"] as? Int64) ?? (item["coSize"] as? Int).map(Int64.init) ?? 0
+            return ShareFile(coID: coID, name: name, size: size, folder: folder,
+                             presentURL: item["presentURL"] as? String,
+                             path: item["path"] as? String ?? "", folderName: folderName)
+        }
+        return (folders, files, rawFolders.count + rawFiles.count)
     }
 
     /// base64(iv + AES-128-CBC-PKCS7(JSON)) of the compact request body.
