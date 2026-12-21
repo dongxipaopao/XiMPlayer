@@ -1131,7 +1131,7 @@ import IOKit.pwr_mgt
         guard lines.indices.contains(index), index != line else { return }
         Diagnostics.shared.record(.info, "player", "line \(index + 1)/\(lines.count) chosen")
         line = index; triedLines = [index]
-        open(lines[index])
+        open(lines[index], keepingHooks: true)
     }
 
     /// The channel's next line not tried since it was chosen, when this one failed or hasn't started (#679); false when
@@ -1153,7 +1153,7 @@ import IOKit.pwr_mgt
         Diagnostics.shared.record(.warning, "player", "line \(line + 1)/\(lines.count) \(failure.map(Self.describe) ?? "not ready"); trying line \(next + 1)")
         let failed = line
         line = next; triedLines.insert(next)
-        open(lines[next])
+        open(lines[next], keepingHooks: true)
         note(L10n.text("Line %@ didn't play. Trying line %@.", "\(failed + 1)", "\(next + 1)"))
         return true
     }
@@ -1226,9 +1226,17 @@ import IOKit.pwr_mgt
         return true
     }
 
-    private func open(_ channel: Channel) {
+    /// `keepingHooks`: another line of the same channel. `stop` clears the store's callbacks, and nothing re-installs
+    /// them while the channel is unchanged, so a line switch used to lose source failover, link renewal and
+    /// auto-play-next for the rest of the episode: the next stall ended in an error instead of switching source.
+    private func open(_ channel: Channel, keepingHooks: Bool = false) {
         savedDownload = channel.url.scheme == DownloadLibrary.scheme
-        stop(); error = nil; errorSymbol = "play.slash.fill"; loading = true; showsPicture = false; pictureLayerReady = false; openedAt = .now; qualities = []; quality = nil; switchNotice = nil
+        let hooks = keepingHooks ? (onPlaybackEnded, onUnplayableFile, onSourceExhausted, renewLink, upcomingEpisode, playsOn, onAdvance) : nil
+        stop()
+        if let hooks {
+            (onPlaybackEnded, onUnplayableFile, onSourceExhausted, renewLink, upcomingEpisode, playsOn, onAdvance) = hooks
+        }
+        error = nil; errorSymbol = "play.slash.fill"; loading = true; showsPicture = false; pictureLayerReady = false; openedAt = .now; qualities = []; quality = nil; switchNotice = nil
         clearDriveCopyNotice()
         // The previous stream's cache bar must not show for this one (a source that isn't read through the cache has none).
         StreamCacheProgress.active = nil

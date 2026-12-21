@@ -2979,7 +2979,12 @@ struct VideoDetailView: View {
     @State private var lineTags: [String: MediaTags] = [:]
     @AppStorage(MediaBadgeSetting.key) private var showsMediaBadges = true
     @State private var error: String?
-    @State private var busy = false
+    /// Which request generation holds the page busy (`claimBusy`): a newer pick supersedes a cancelled older one
+    /// at once, and the older one's exit must not clear the newer one's spinner.
+    @State private var busyOwner: Int?
+    private var busy: Bool { busyOwner != nil }
+    @State private var requestGeneration = 0
+    @State private var requestKey: String?
     @State private var pendingPlan: PlaybackPlan?
     @State private var pendingEpisode: Episode?
     @State private var choosingQuality = false
@@ -3014,6 +3019,10 @@ struct VideoDetailView: View {
     @State private var topPlayCache: (episodeID: Episode.ID, plan: PlaybackPlan, choice: PlaybackChoice, channel: Channel)?
     /// The top Play retry tick already acted on.
     @State private var topPlayRetried = 0
+    /// The first episode the prefetch already resolved (or failed on) for a retry tick: re-running it on every
+    /// busy flip re-asked the source — after a failure, and again after the cache was spent playing — competing
+    /// with the viewer's own switch for the plugin's few interactive slots.
+    @State private var topPlayAttempt: (episodeID: Episode.ID, tick: Int, ready: Bool)?
     /// A failed or blocked playback attempt, shown as an inline banner beside the artwork.
     @State private var playbackIssue: PlaybackIssue?
     /// A drive sign-in the source's CatPawOpen bundle runs itself, with its own code (`CatPawSignIn`).
@@ -3074,15 +3083,29 @@ struct VideoDetailView: View {
         760
         #endif
     }
-    private func startRequest(_ operation: @escaping @MainActor () async -> Void) {
-        let previous = requestTask
-        previous?.cancel()
-        requestTask = Task {
-            await previous?.value
-            guard !Task.isCancelled else { return }
+    /// Starts a pick at once, cancelling the one before it. It used to wait for the cancelled request to finish
+    /// first, so switching line, episode or source while one resolved did nothing until that resolve ended (up to
+    /// its deadline, or a whole failover chain) — the switch read as frozen. The same pick again while it runs is
+    /// one pick (`key`), not a restart.
+    private func startRequest(key: String? = nil, _ operation: @escaping @MainActor () async -> Void) {
+        if let key, key == requestKey, requestTask != nil { return }
+        requestTask?.cancel()
+        requestGeneration += 1
+        requestKey = key
+        let generation = requestGeneration
+        requestTask = Task { @MainActor in
             await operation()
+            if requestGeneration == generation { requestTask = nil; requestKey = nil }
         }
     }
+    /// Claims the page for the current request generation; nil when this generation already holds it. A claim
+    /// left by an older, cancelled generation is taken over, so the new pick starts immediately.
+    private func claimBusy() -> Int? {
+        guard busyOwner != requestGeneration else { return nil }
+        busyOwner = requestGeneration
+        return requestGeneration
+    }
+    private func releaseBusy(_ owner: Int) { if busyOwner == owner { busyOwner = nil } }
 
     var body: some View {
         if let embed { embedded(embed) } else { fullPage }
@@ -3133,7 +3156,7 @@ struct VideoDetailView: View {
                let detail,
                let first = watchHistory?.continuation(in: detail.episodes) ?? activeEpisodes.first ?? detail.episodes.first {
                 autoPlayed = true
-                startRequest { await play(first) }
+                startRequest(key: "play:\(first.id)") { await play(first) }
             }
             #endif
             #if DEBUG
@@ -3170,7 +3193,7 @@ struct VideoDetailView: View {
         .confirmationDialog(L10n.text("Choose quality"), isPresented: $choosingQuality, titleVisibility: .visible) {
             if let plan = pendingPlan, let episode = pendingEpisode {
                 ForEach(plan.choices) { choice in
-                    Button(choice.name) { startRequest { await resolve(plan, choice: choice, episode: episode) } }
+                    Button(choice.name) { startRequest(key: "resolve:\(episode.id):\(choice.id)") { await resolve(plan, choice: choice, episode: episode) } }
                 }
             }
         }
@@ -3234,7 +3257,7 @@ struct VideoDetailView: View {
                     }
                     .padding(.top, 8)
                     HStack(spacing: 18) {
-                        Button { startRequest { await loadDetail() } } label: { Label(L10n.text("Try Again"), systemImage: "arrow.clockwise") }
+                        Button { startRequest(key: "detail") { await loadDetail() } } label: { Label(L10n.text("Try Again"), systemImage: "arrow.clockwise") }
                             .buttonStyle(DiscoverTVActionStyle(height: 82, font: 28))
                             .focused($playFocused)
                             .accessibilityIdentifier("detail.retry")
@@ -3352,7 +3375,7 @@ struct VideoDetailView: View {
                             .settingsButton(prominent: true)
                             .accessibilityIdentifier("playbackIssue.nextSource")
                         }
-                        Button(L10n.text("Retry")) { startRequest { await play(issue.episode) } }
+                        Button(L10n.text("Retry")) { startRequest(key: "play:\(issue.episode.id)") { await play(issue.episode) } }
                             .settingsButton(prominent: issue.signIn == nil && embed?.nextSource == nil)
                         #if os(tvOS)
                         // A focusable action instead of the small corner close button.
@@ -3385,7 +3408,7 @@ struct VideoDetailView: View {
                             ? L10n.text("Try again, or go back and choose another video.")
                             : L10n.text("Try another episode or playback source."),
                         details: error,
-                        retry: detail == nil ? { startRequest { await loadDetail() } } : nil,
+                        retry: detail == nil ? { startRequest(key: "detail") { await loadDetail() } } : nil,
                         goBack: { dismiss() },
                         busy: busy,
                         backTitle: L10n.text("Go back")
@@ -3418,18 +3441,24 @@ struct VideoDetailView: View {
         }
     }
     private func loadDetail() async {
-        guard !busy else { return }
-        busy = true; error = nil
-        defer { busy = false }
+        guard let owner = claimBusy() else { return }
+        error = nil
+        defer { releaseBusy(owner) }
         do {
             #if DEBUG
             // `-qaDetailDelay <seconds>`: holds the details back, to see the page while they load.
             let delay = UserDefaults.standard.double(forKey: "qaDetailDelay")
             if delay > 0 { try await Task.sleep(for: .seconds(delay)) }
             #endif
-            let value = try await client.detail(video.id, cached: client.site.type == 3 || client.site.type == 4)
+            // Bounded, so a source that never answers ends in the error card (with Change Source) instead of a
+            // skeleton with no end; twice the play step, as a detail can expand drive shares first.
+            let source = client, videoID = video.id, cached = client.site.type == 3 || client.site.type == 4
+            let value = try await PlayDeadline.run(seconds: PlayDeadline.seconds * 2) {
+                try await source.detail(videoID, cached: cached)
+            }
             try Task.checkCancellation()
-            await workOutEpisodeInfo(value.episodes)
+            // The episodes show as soon as they are in; their labels and badges follow, instead of holding the
+            // whole list behind working them out for every line.
             detail = value
             probeShareLines(value.episodes)
             // Start on the line watched last (#362), else on one that can play: not one from a drive the viewer has no
@@ -3438,8 +3467,9 @@ struct VideoDetailView: View {
             #if os(tvOS)
             Task { try? await Task.sleep(for: .milliseconds(100)); playFocused = true }
             #endif
+            await workOutEpisodeInfo(value.episodes)
         } catch {
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, busyOwner == owner else { return }
             Diagnostics.shared.failure("catalog", "detail \(client.reportContext)", error)
             self.error = error.localizedDescription
             #if os(tvOS)
@@ -3686,7 +3716,7 @@ struct VideoDetailView: View {
             // The details failed. The error card's buttons are below the full-screen hero, out of the remote's reach,
             // so the hero offers them too; they hold focus, and Back leaves the page again.
             HStack(spacing: 10) {
-                Button { startRequest { await loadDetail() } } label: { Label(L10n.text("Retry"), systemImage: "arrow.clockwise") }
+                Button { startRequest(key: "detail") { await loadDetail() } } label: { Label(L10n.text("Retry"), systemImage: "arrow.clockwise") }
                     .controlButton(prominent: true).tint(Brand.accent).appControlSize(.large)
                     .disabled(busy)
                     .focused($playFocused)
@@ -3704,7 +3734,7 @@ struct VideoDetailView: View {
     }
     #endif
     private func playButton(_ episode: Episode, continuation: Bool = false) -> some View {
-        Button { startRequest { await play(episode) } } label: {
+        Button { startRequest(key: "play:\(episode.id)") { await play(episode) } } label: {
             HStack(spacing: 8) {
                 if loadingEpisode == episode.id { ProgressView().appControlSize(.small) } else { Image(systemName: "play.fill") }
                 Text(L10n.text(continuation ? "Continue" : "Play"))
@@ -3955,7 +3985,7 @@ struct VideoDetailView: View {
                 let saved = download(episode)
                 Group {
                     if showsStills {
-                        Button { startRequest { await play(episode) } } label: {
+                        Button { startRequest(key: "play:\(episode.id)") { await play(episode) } } label: {
                             TMDBEpisodeTile(name: episodeTitle(episode), info: stills[episode.id], detail: episodeDetails[episode.id],
                                             loading: loadingEpisode == episode.id, width: nil, backdrops: tmdb.episodeBackdrops)
                         }
@@ -3965,11 +3995,11 @@ struct VideoDetailView: View {
                     } else if longNames {
                         EpisodeRow(name: episode.name, label: episodeLabels[episode.id], file: episodeDetails[episode.id],
                                    loading: loadingEpisode == episode.id, download: saved) {
-                            startRequest { await play(episode) }
+                            startRequest(key: "play:\(episode.id)") { await play(episode) }
                         }
                     } else {
                         Chip(title: episodeLabels[episode.id] ?? episode.name, selected: loadingEpisode == episode.id, fill: true,
-                             subtitle: episodeDetails[episode.id]) { startRequest { await play(episode) } }
+                             subtitle: episodeDetails[episode.id]) { startRequest(key: "play:\(episode.id)") { await play(episode) } }
                             .overlay(alignment: .topTrailing) { if saved?.status == .completed { DownloadedBadge() } }
                     }
                 }
@@ -4027,7 +4057,12 @@ struct VideoDetailView: View {
         DownloadLibrary.shared.item(for: DownloadSource(site: client.site, videoID: video.id, episode: episode))
     }
     private func play(_ episode: Episode) async {
-        guard !busy else { return }
+        guard let owner = claimBusy() else { return }
+        loadingEpisode = episode.id
+        defer {
+            releaseBusy(owner)
+            if !choosingQuality, loadingEpisode == episode.id { loadingEpisode = nil }
+        }
         // Picking the episode watched last picks it up where it stopped; any other starts at 0 (#593).
         let resume = resumePosition(for: episode)
         // A downloaded episode plays from the device: no link to fetch, and it works offline.
@@ -4040,23 +4075,19 @@ struct VideoDetailView: View {
         // The top Play's prefetch resolved this episode already: the tap starts from the cached result.
         if let cache = topPlayCache, cache.episodeID == episode.id {
             topPlayCache = nil
-            store.failoverToken = UUID()
+            store.cancelPlayerFailover()
             withAnimation(.smooth(duration: 0.2)) { playbackIssue = nil }
             if cache.plan.choices.count > 1 {
                 pendingPlan = cache.plan; pendingEpisode = episode; choosingQuality = true
                 return
             }
-            busy = true; loadingEpisode = episode.id
-            defer { busy = false; loadingEpisode = nil }
             store.playing = store.catalogChannel(cache.channel, video: currentVideo(), episode: episode,
                                                  client: store.subscription.map { client.applying($0) } ?? client, resumePosition: resume)
             installAlternateHooks()
             return
         }
-        busy = true; loadingEpisode = episode.id
-        store.failoverToken = UUID()
+        store.cancelPlayerFailover()
         withAnimation(.smooth(duration: 0.2)) { playbackIssue = nil }
-        defer { busy = false; if !choosingQuality { loadingEpisode = nil } }
         do {
             let source = client
             let plan = try await PlayDeadline.run { try await source.preparePlayback(episode) }
@@ -4110,8 +4141,13 @@ struct VideoDetailView: View {
     }
 
     private func resolve(_ plan: PlaybackPlan, choice: PlaybackChoice, episode: Episode) async {
-        busy = true; loadingEpisode = episode.id
-        defer { busy = false; pendingPlan = nil; pendingEpisode = nil; loadingEpisode = nil }
+        guard let owner = claimBusy() else { return }
+        loadingEpisode = episode.id
+        defer {
+            // A superseded resolve must not clear the newer pick's pending plan or spinner.
+            if busyOwner == owner { pendingPlan = nil; pendingEpisode = nil; loadingEpisode = nil }
+            releaseBusy(owner)
+        }
         do {
             let playback = store.subscription.map { client.applying($0) } ?? client
             let resolved = try await PlayDeadline.run { try await playback.resolvePlayback(plan, choice: choice) }
@@ -4122,7 +4158,7 @@ struct VideoDetailView: View {
         } catch { fail(episode, error) }
     }
     private func retryAfterSignIn() {
-        if let episode = playbackIssue?.episode { startRequest { await play(episode) } }
+        if let episode = playbackIssue?.episode { startRequest(key: "play:\(episode.id)") { await play(episode) } }
     }
     private func fail(_ episode: Episode, _ error: Error) {
         guard !Task.isCancelled, !(error is CancellationError) else { return }
@@ -4302,11 +4338,11 @@ struct VideoDetailView: View {
     /// first episode.
     private func playWatchCover() {
         if let watchHistory, watchHistory.completed, let next = detail.flatMap({ watchHistory.continuation(in: $0.episodes) }) {
-            startRequest { await play(next) }; return
+            startRequest(key: "play:\(next.id)") { await play(next) }; return
         }
         if let watchHistory { store.resume(watchHistory); return }
         guard let first = activeEpisodes.first ?? detail?.episodes.first else { return }
-        startRequest { await play(first) }
+        startRequest(key: "play:\(first.id)") { await play(first) }
     }
 
     /// Before the picture: the cover across the top, blurred, while an episode starts. Otherwise (a video of several
@@ -4622,7 +4658,7 @@ extension VideoDetailView {
                     .flatMap { EpisodePlaylist(episodes).alternates(for: $0).first { $0.flag == flag } }
                     ?? episodes.first { $0.flag == flag && $0.name == playing?.name }
                     ?? episodes.first { $0.flag == flag }
-                if let same, same.id != currentEpisodeID { startRequest { await play(same) } }
+                if let same, same.id != currentEpisodeID { startRequest(key: "play:\(same.id)") { await play(same) } }
             }
             // Edge to edge and unclipped, like the episodes, so the strip doesn't cut the chips' glass shadow (#293).
             .contentMargins(.horizontal, rowInset, for: .scrollContent).scrollClipDisabled()
@@ -4679,7 +4715,7 @@ extension VideoDetailView {
             chosen?()
             // The episode already playing keeps playing.
             guard !(current && watchChannel != nil) else { return }
-            startRequest { await play(episode) }
+            startRequest(key: "play:\(episode.id)") { await play(episode) }
         } label: {
             if let info {
                 TMDBEpisodeTile(name: episodeTitle(episode), info: info, detail: detail, current: current, loading: loadingEpisode == episode.id,
@@ -4819,7 +4855,7 @@ extension VideoDetailView {
         // SwiftUI cancel it, and play's Task.checkCancellation then dropped the tap silently (the top Play did
         // nothing while an episode tap, which runs in requestTask, worked). requestTask is not tied to the id.
         let target = list[min(max(asked.number, 1), list.count) - 1]
-        startRequest { await play(target) }
+        startRequest(key: "play:\(target.id)") { await play(target) }
     }
 
     /// The top Play is enabled only once the first episode's playable address actually exists: the source's play
@@ -4835,7 +4871,7 @@ extension VideoDetailView {
                 report(.failed)
                 if tick != topPlayRetried {
                     topPlayRetried = tick
-                    startRequest { await loadDetail() }
+                    startRequest(key: "detail") { await loadDetail() }
                 }
             } else {
                 report(.loading)
@@ -4846,6 +4882,12 @@ extension VideoDetailView {
         guard let first = activeEpisodes.first else { report(.failed); return }
         if download(first)?.status == .completed { report(.ready); return }
         if topPlayCache?.episodeID == first.id { report(.ready); return }
+        if let attempt = topPlayAttempt, attempt.episodeID == first.id, attempt.tick == tick {
+            report(attempt.ready ? .ready : .failed); return
+        }
+        // Something already plays: resolving the first episode again only competes with it (and with a switch
+        // away from it). The tap resolves in `play` as usual.
+        if store.playing != nil { report(.ready); return }
         report(.loading)
         do {
             let source = client
@@ -4856,11 +4898,13 @@ extension VideoDetailView {
             let resolved = try await PlayDeadline.run { try await playback.resolvePlayback(plan, choice: choice) }
             try Task.checkCancellation()
             topPlayCache = (first.id, plan, choice, resolved)
+            topPlayAttempt = (first.id, tick, true)
             report(.ready)
         } catch {
             guard !Task.isCancelled, !(error is CancellationError) else { return }
             topPlayCache = nil
             topPlayRetried = tick
+            topPlayAttempt = (first.id, tick, false)
             report(.failed)
         }
     }
@@ -4880,7 +4924,7 @@ extension VideoDetailView {
                 if let error, !busy {
                     ErrorState(title: L10n.text("Unable to load video details"),
                                message: L10n.text("Try again, or choose another source to keep watching."),
-                               details: error, retry: { startRequest { await loadDetail() } })
+                               details: error, retry: { startRequest(key: "detail") { await loadDetail() } })
                 } else {
                     HStack(spacing: 8) {
                         ForEach(0..<4, id: \.self) { _ in SkeletonBlock(cornerRadius: 10).frame(width: 150, height: 54) }
@@ -4911,7 +4955,7 @@ extension VideoDetailView {
         // The episode count re-runs an early request that found no list yet; the request id makes every tap one.
         .task(id: "\(detail?.id ?? "")|\(embed.playEpisode?.wrappedValue?.id.uuidString ?? "-")|\(busy)|\(activeEpisodes.count)") { await playRequested(embed) }
         // The top Play's readiness follows the details, the list, the busy flag and the area's retry.
-        .task(id: "\(detail?.id ?? "")|\(busy)|\(activeEpisodes.count)|\(embed.topPlayRetry?.wrappedValue ?? 0)|\(error == nil)") { await prefetchTopPlay(embed) }
+        .task(id: "\(detail?.id ?? "")|\(busy)|\(activeEpisodes.count)|\(activeEpisodes.first?.id ?? "")|\(embed.topPlayRetry?.wrappedValue ?? 0)|\(error == nil)") { await prefetchTopPlay(embed) }
         .onDisappear { requestTask?.cancel() }
         #if os(tvOS)
         .fullScreenCover(item: $bundleSignIn) { pending in
@@ -4929,7 +4973,7 @@ extension VideoDetailView {
         .confirmationDialog(L10n.text("Choose quality"), isPresented: $choosingQuality, titleVisibility: .visible) {
             if let plan = pendingPlan, let episode = pendingEpisode {
                 ForEach(plan.choices) { choice in
-                    Button(choice.name) { startRequest { await resolve(plan, choice: choice, episode: episode) } }
+                    Button(choice.name) { startRequest(key: "resolve:\(episode.id):\(choice.id)") { await resolve(plan, choice: choice, episode: episode) } }
                 }
             }
         }
@@ -4985,7 +5029,7 @@ extension VideoDetailView {
                 ScrollView(.horizontal) {
                     LazyHStack(alignment: .top, spacing: 36) {
                         ForEach(shownOrder(items)) { episode in
-                            Button { startRequest { await play(episode) } } label: {
+                            Button { startRequest(key: "play:\(episode.id)") { await play(episode) } } label: {
                                 TMDBEpisodeTile(name: episodeTitle(episode), info: metadata[episode.id], detail: episodeDetails[episode.id],
                                                 current: episode.id == current, loading: episode.id == loadingEpisode, width: 360,
                                                 backdrops: tmdb.episodeBackdrops, showsOverview: false)

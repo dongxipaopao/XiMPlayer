@@ -38,9 +38,11 @@ struct MusicAppleCredit: View {
     }
 }
 
-/// The artist's picture, genres and notes, under the artist page's title.
+/// The artist's picture, genres and notes, under the artist page's title. Off the Mac the page's
+/// header already shows the large round picture with the name under it, so only the words follow.
 struct MusicAppleArtistSummary: View {
     let artist: AppleMusicCatalog.Artist
+    var showsPicture = true
     #if os(tvOS)
     private let side: CGFloat = 180
     #else
@@ -49,8 +51,8 @@ struct MusicAppleArtistSummary: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 16) {
-                if let url = AppleMusicCatalog.artwork(artist.artwork, side: Int(side * 3)) {
-                    MusicArtwork(url: url, size: side, symbol: "music.mic").clipShape(Circle())
+                if showsPicture, let url = AppleMusicCatalog.artwork(artist.artwork, side: Int(side * 3)) {
+                    MusicArtwork(url: url, size: side, symbol: "music.mic", cornerRadius: side / 2)
                 }
                 if !artist.genres.isEmpty {
                     Text(artist.genres.prefix(3).joined(separator: " · ")).font(.subheadline).foregroundStyle(.secondary)

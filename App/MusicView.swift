@@ -456,7 +456,13 @@ struct MusicView: View {
             if search.artistHits.isEmpty {
                 if !search.busy { EmptyResults(symbol: "music.mic", title: L10n.text("No Matching Artists"), message: L10n.text("Try the artist's full name.")) }
             } else {
-                ForEach(search.artistHits) { hit in MusicArtistHitRow(hit: hit) }
+                // Artists are people, not covers: a large round picture with the name under it, as
+                // Discover lays out its people; albums and playlists below stay square.
+                MusicArtistGrid {
+                    ForEach(search.artistHits) { hit in MusicArtistCard(name: hit.name, artwork: hit.artwork) }
+                }
+                .tvFocusSection()
+                .padding(.top, 12)
             }
         } else if search.filteredOut {
             EmptyResults(symbol: "line.3.horizontal.decrease", title: L10n.text("No Matches"),
@@ -476,7 +482,13 @@ struct MusicView: View {
             } else if search.kind == .songs {
                 ForEach(search.results) { track in MusicTrackRow(track: track) { playResults(from: track) } }
             } else if search.kind != .artists {
-                ForEach(search.collections) { collection in MusicCollectionRow(collection: collection) }
+                // Albums and playlists are square covers with their words under them, as on the
+                // Music home's shelves and in Liked, not rows beside a small picture.
+                MusicSquareCoverGrid(items: search.collections) { collection, side in
+                    MusicCollectionTile(collection: collection, size: side)
+                }
+                .tvFocusSection()
+                .padding(.top, 12)
             }
         }
     }
@@ -506,9 +518,15 @@ struct MusicView: View {
 enum MusicLayout {
     #if os(tvOS)
     static let rowSpacing: CGFloat = 8, art: CGFloat = 76, gap: CGFloat = 22, header: CGFloat = 260
+    /// An artist's round picture: as wide as a Discover poster, a little under a square cover's side.
+    static let artistAvatar: CGFloat = 220
     #else
     static let rowSpacing: CGFloat = 2, art: CGFloat = 48, gap: CGFloat = 14, header: CGFloat = 150
+    /// An artist's round picture: a little under a square cover's side, well over a row's picture.
+    static let artistAvatar: CGFloat = 108
     #endif
+    /// A square cover's corner, the same however large the cover is: a frame, never a circle.
+    static let coverCorner: CGFloat = 12
 }
 
 /// The Music page with nothing searched: continue listening, shelves to browse, and what played recently.
@@ -729,36 +747,6 @@ struct MusicCollectionLikeButton: View {
     }
 }
 
-private struct MusicCollectionRow: View {
-    let collection: MusicCollection
-    /// In Recently Played: takes this album or playlist out of it, from the row's menu.
-    var removeFromHistory: (() -> Void)?
-
-    var body: some View {
-        RouteLink {
-            MusicCollectionView(collection: collection)
-        } label: {
-            HStack(spacing: MusicLayout.gap) {
-                MusicArtwork(url: collection.artwork, size: MusicLayout.art, symbol: collection.kind == .album ? "square.stack" : "music.note.list")
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(collection.title).font(.headline).lineLimit(1).foregroundStyle(.primary)
-                    Text(MusicCollectionView.details(collection)).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
-                }
-                Spacer(minLength: 8)
-                Image(systemName: "chevron.right").font(.subheadline.weight(.semibold)).foregroundStyle(.tertiary)
-            }
-            .padding(.vertical, 6)
-            .contentShape(Rectangle())
-        }
-        .glassRow()
-        // On Apple TV, a long press.
-        .contextMenu {
-            MusicCollectionLikeButton(collection: collection)
-            if let removeFromHistory { MusicRemoveFromHistoryButton(action: removeFromHistory) }
-        }
-    }
-}
-
 /// Likes the artist, or unlikes them: Liked Artists on the Music page keeps them.
 private struct MusicArtistLikeButton: View {
     @Environment(Store.self) private var store
@@ -777,48 +765,97 @@ private struct MusicArtistLikeButton: View {
     }
 }
 
-/// An artist the search found: picture and name; opens their page of songs and albums.
-private struct MusicArtistHitRow: View {
-    let hit: MusicArtistHit
+/// An artist's picture, always a large circle: the picture when there is one, else a filled
+/// circle with the name's first character (a microphone when the name has none). A picture that
+/// fails to load keeps `MusicArtwork`'s microphone placeholder, still round.
+struct MusicArtistAvatar: View {
+    let name: String
+    let artwork: URL?
+    var size: CGFloat = MusicLayout.artistAvatar
+
+    private var initial: String? {
+        name.trimmingCharacters(in: .whitespacesAndNewlines).first.map { String($0).uppercased() }
+    }
+
     var body: some View {
-        RouteLink {
-            MusicArtistView(name: hit.name)
-        } label: {
-            HStack(spacing: MusicLayout.gap) {
-                MusicArtwork(url: hit.artwork, size: MusicLayout.art, symbol: "music.mic", cornerRadius: MusicLayout.art / 2)
-                Text(hit.name).font(.headline).lineLimit(1).foregroundStyle(.primary)
-                Spacer(minLength: 8)
-                Image(systemName: "chevron.right").font(.subheadline.weight(.semibold)).foregroundStyle(.tertiary)
+        MusicArtwork(url: artwork, size: size, symbol: "music.mic", cornerRadius: size / 2)
+            // Painted into the cover on Apple TV, so the placeholder lifts and tilts with the
+            // focus rim instead of staying behind while the picture grows.
+            .coverOverlay {
+                if artwork == nil {
+                    ZStack {
+                        Circle().fill(Brand.indigo.gradient)
+                        if let initial {
+                            Text(initial).font(.system(size: size * 0.38, weight: .semibold)).foregroundStyle(.white)
+                        } else {
+                            Image(systemName: "music.mic").font(.system(size: size * 0.34, weight: .semibold)).foregroundStyle(.white)
+                        }
+                    }
+                    .frame(width: size, height: size)
+                    .accessibilityHidden(true)
+                }
             }
-            .padding(.vertical, 6)
-            .contentShape(Rectangle())
-        }
-        .glassRow()
     }
 }
 
-/// A liked artist's row: picture and name; opens their page. On Apple TV, a long press unlikes.
-private struct MusicLikedArtistRow: View {
-    @Environment(Store.self) private var store
-    let artist: FavoriteArtist
+/// Artists as cards in a grid: a large round picture with the name centred under it, two lines
+/// of name reserved so a long one wraps instead of pushing the next row or being cut to one
+/// line. Search's Artists kind and Liked Artists share it.
+private struct MusicArtistGrid<Content: View>: View {
+    @ViewBuilder let content: () -> Content
     var body: some View {
-        RouteLink {
-            MusicArtistView(name: artist.name)
-        } label: {
-            HStack(spacing: MusicLayout.gap) {
-                MusicArtwork(url: artist.artwork, size: MusicLayout.art, symbol: "music.mic", cornerRadius: MusicLayout.art / 2)
-                Text(artist.name).font(.headline).lineLimit(1).foregroundStyle(.primary)
-                Spacer(minLength: 8)
-                Image(systemName: "chevron.right").font(.subheadline.weight(.semibold)).foregroundStyle(.tertiary)
-            }
-            .padding(.vertical, 6)
-            .contentShape(Rectangle())
-        }
-        .glassRow()
-        .contextMenu {
-            Button(L10n.text("Unlike"), systemImage: "heart.slash") { store.favorites.toggle(artist: artist) }
-        }
+        #if os(tvOS)
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: MusicLayout.artistAvatar), spacing: 40, alignment: .top)],
+                  alignment: .leading, spacing: 40) { content() }
+        #else
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: MusicLayout.artistAvatar), spacing: 16, alignment: .top)],
+                  alignment: .leading, spacing: 20) { content() }
+        #endif
     }
+}
+
+/// One artist as a card: large round picture, name under it; opens their page of songs and
+/// albums. On Apple TV the focus rim is the circle itself (`cardButton(.circle)`, as Discover's
+/// people take it), and the name drops as the picture lifts. A liked artist's long press unlikes.
+private struct MusicArtistCard: View {
+    let name: String
+    let artwork: URL?
+    var unlike: (() -> Void)?
+
+    var body: some View {
+        if let unlike {
+            card.contextMenu {
+                Button(L10n.text("Unlike"), systemImage: "heart.slash", action: unlike)
+            }
+        } else { card }
+    }
+
+    private var card: some View {
+        RouteLink {
+            MusicArtistView(name: name)
+        } label: {
+            VStack(spacing: Self.gap) {
+                MusicArtistAvatar(name: name, artwork: artwork)
+                Text(name)
+                    .font(Self.nameFont).foregroundStyle(.primary)
+                    .multilineTextAlignment(.center).lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, minHeight: Self.nameHeight, alignment: .top)
+                    .cardCaption(drop: 0.09)
+            }
+            .frame(width: MusicLayout.artistAvatar)
+        }
+        .cardButton(.circle)
+        .accessibilityLabel(name)
+    }
+
+    #if os(tvOS)
+    private static let gap: CGFloat = 16, nameHeight: CGFloat = 64
+    private static let nameFont = Font.system(size: 26, weight: .medium)
+    #else
+    private static let gap: CGFloat = 8, nameHeight: CGFloat = 40
+    private static let nameFont = Font.subheadline.weight(.medium)
+    #endif
 }
 
 /// An artist's songs (#1755): what searching the catalogs by the artist's name finds, the best known first.
@@ -836,6 +873,13 @@ struct MusicArtistView: View {
     private var albums: [MusicCollection] {
         let singer = MusicMatching.normalize(name)
         return (albumSearch?.collections ?? []).filter { MusicMatching.normalize($0.subtitle ?? "").contains(singer) }
+    }
+    /// The header's round picture: Apple's, else the one search found for this artist, else a
+    /// liked artist's saved one; nil leaves the placeholder circle.
+    private var headerArtwork: URL? {
+        AppleMusicCatalog.artwork(apple?.artwork, side: Int(MusicLayout.artistAvatar * 3))
+            ?? search?.artistHits.first { MusicMatching.normalize($0.name) == MusicMatching.normalize(name) }?.artwork
+            ?? store.favorites.favoriteArtists.first { $0.name == name }?.artwork
     }
 
     var body: some View {
@@ -899,8 +943,19 @@ struct MusicArtistView: View {
             Text(L10n.text("Artist")).font(.caption.weight(.semibold)).foregroundStyle(Brand.accent)
             #if os(macOS)
             Text(name).font(.largeTitle.weight(.bold))
-            #endif
             if let apple { MusicAppleArtistSummary(artist: apple) }
+            #else
+            // The large round picture with the name centred under it, as on the artist cards;
+            // Apple's notes follow without repeating the picture. With no picture anywhere the
+            // placeholder circle carries the name's first character.
+            VStack(alignment: .center, spacing: 10) {
+                MusicArtistAvatar(name: name, artwork: headerArtwork)
+                Text(name).font(.title2.weight(.bold)).multilineTextAlignment(.center).lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(minWidth: MusicLayout.artistAvatar, alignment: .center)
+            }
+            if let apple { MusicAppleArtistSummary(artist: apple, showsPicture: false) }
+            #endif
             Picker("", selection: $showsAlbums) {
                 Text(L10n.text("Songs")).tag(false)
                 Text(L10n.text("Albums")).tag(true)
@@ -1053,7 +1108,7 @@ struct MusicCollectionView: View {
     private func header(playing: Int?, locate: @escaping () -> Void) -> some View {
         VStack(alignment: .leading, spacing: 18) {
             HStack(alignment: .center, spacing: MusicLayout.gap * 1.4) {
-                MusicArtwork(url: collection.artwork, size: MusicLayout.header, symbol: collection.kind == .album ? "square.stack" : "music.note.list")
+                MusicArtwork(url: collection.artwork, size: MusicLayout.header, symbol: collection.kind == .album ? "square.stack" : "music.note.list", cornerRadius: MusicLayout.coverCorner)
                 VStack(alignment: .leading, spacing: 8) {
                     Text(L10n.text(collection.kind == .album ? "Album" : "Playlist")).font(.caption.weight(.semibold)).foregroundStyle(Brand.accent)
                     Text(collection.title).font(.title2.weight(.bold)).lineLimit(2)
@@ -1230,7 +1285,13 @@ struct MusicLikedView: View {
         } else if shown.isEmpty {
             EmptyResults(symbol: "magnifyingglass", title: L10n.text("No Matches"))
         }
-        ForEach(shown) { artist in MusicLikedArtistRow(artist: artist) }
+        // Round pictures with the name under each, as in search's Artists kind.
+        MusicArtistGrid {
+            ForEach(shown) { artist in
+                MusicArtistCard(name: artist.name, artwork: artist.artwork) { store.favorites.toggle(artist: artist) }
+            }
+        }
+        .tvFocusSection()
     }
 
     @ViewBuilder private func lists(saved: [MusicCollection], shown: [MusicCollection]) -> some View {
@@ -1418,10 +1479,13 @@ struct MusicRecentView: View {
         } else if shown.isEmpty {
             EmptyResults(symbol: "magnifyingglass", title: L10n.text("No Matches"))
         }
-        ForEach(shown) { entry in
+        // Square covers, as everywhere an album or playlist is listed; the long-press menu
+        // still takes one out of Recently Played.
+        MusicSquareCoverGrid(items: shown) { entry, side in
             if let collection = entry.collection {
-                MusicCollectionRow(collection: collection) { store.music.library.remove(entry) }
+                MusicCollectionTile(collection: collection, size: side, removeFromHistory: { store.music.library.remove(entry) })
             }
         }
+        .tvFocusSection()
     }
 }

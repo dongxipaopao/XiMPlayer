@@ -268,7 +268,7 @@ struct MusicDownloadedCollectionView: View {
     private func header(_ collection: MusicCollection, _ tracks: [MusicTrack]) -> some View {
         VStack(alignment: .leading, spacing: 18) {
             HStack(alignment: .center, spacing: MusicLayout.gap * 1.4) {
-                MusicArtwork(url: collection.artwork, size: MusicLayout.header, symbol: collection.kind == .album ? "square.stack" : "music.note.list")
+                MusicArtwork(url: collection.artwork, size: MusicLayout.header, symbol: collection.kind == .album ? "square.stack" : "music.note.list", cornerRadius: MusicLayout.coverCorner)
                 VStack(alignment: .leading, spacing: 8) {
                     Text(L10n.text(collection.kind == .album ? "Album" : "Playlist")).font(.caption.weight(.semibold)).foregroundStyle(Brand.accent)
                     Text(collection.title).font(.title2.weight(.bold)).lineLimit(2)
@@ -314,19 +314,22 @@ private struct MusicDownloadedTile: View {
         #if os(tvOS)
         RouteLink { MusicDownloadedCollectionView(id: entry.id) } label: {
             WatchNowTVCover(title: collection.title, detail: L10n.text("%lld songs", saved), poster: collection.artwork,
-                            square: true, symbol: collection.kind == .album ? "square.stack" : "music.note.list")
+                            square: true, symbol: collection.kind == .album ? "square.stack" : "music.note.list",
+                            titleLines: 2)
         }
-        .cardButton()
+        .cardButton(.roundedRectangle(radius: MusicLayout.coverCorner))
         .contextMenu { removeButton }
         .confirmationDialog(collection.title, isPresented: $confirmsRemove, titleVisibility: .visible) { confirmButton }
         #else
         let link = RouteLink { MusicDownloadedCollectionView(id: entry.id) } label: {
             VStack(alignment: .leading, spacing: 7) {
-                MusicArtwork(url: collection.artwork, size: size, symbol: collection.kind == .album ? "square.stack" : "music.note.list")
-                    .overlay { RoundedRectangle(cornerRadius: 12, style: .continuous).fill(.black.opacity(hovering ? 0.12 : 0)) }
+                MusicArtwork(url: collection.artwork, size: size, symbol: collection.kind == .album ? "square.stack" : "music.note.list", cornerRadius: MusicLayout.coverCorner)
+                    .overlay { RoundedRectangle(cornerRadius: MusicLayout.coverCorner, style: .continuous).fill(.black.opacity(hovering ? 0.12 : 0)) }
                     .shadow(color: .black.opacity(0.12), radius: 6, y: 3)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(collection.title).font(Self.titleFont).foregroundStyle(.primary).lineLimit(1)
+                    Text(collection.title).font(Self.titleFont).foregroundStyle(.primary).lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(minHeight: Self.titleHeight, alignment: .topLeading)
                     Text(L10n.text("%lld songs", saved)).font(Self.subtitleFont).monospacedDigit().foregroundStyle(.secondary).lineLimit(1)
                 }
             }
@@ -352,6 +355,7 @@ private struct MusicDownloadedTile: View {
 
     #if !os(tvOS)
     private static let titleFont = Font.subheadline.weight(.medium), subtitleFont = Font.caption
+    private static let titleHeight: CGFloat = 40
     #endif
 }
 

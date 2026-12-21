@@ -399,6 +399,9 @@ struct WatchNowTVCover: View {
     var side: CGFloat? = nil
     /// Shown until the cover loads, and when there is none.
     var symbol = "film"
+    /// Lines the title may take, reserved in full so neighbours line up: Music's square covers
+    /// give an album's or playlist's name two, posters keep one.
+    var titleLines = 1
     private var width: CGFloat { landscape ? Self.landscapeWidth : square ? (side ?? Self.width) : Self.width }
     private var height: CGFloat { landscape ? Self.landscapeHeight : square ? (side ?? Self.width) : Self.height }
     var body: some View {
@@ -412,10 +415,12 @@ struct WatchNowTVCover: View {
                     }
                 }
             VStack(spacing: 0) {
-                Text(title).font(.system(size: 26))
-                Text(detail.isEmpty ? " " : detail).font(.system(size: 22, weight: .medium)).foregroundStyle(.white.opacity(0.5))
+                Text(title).font(.system(size: 26)).lineLimit(titleLines)
+                    .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, minHeight: titleLines > 1 ? 64 : nil, alignment: .top)
+                Text(detail.isEmpty ? " " : detail).font(.system(size: 22, weight: .medium)).foregroundStyle(.white.opacity(0.5)).lineLimit(1)
             }
-            .lineLimit(1).cardCaption(drop: square ? 0.09 : 0.06)
+            .cardCaption(drop: square ? 0.09 : 0.06)
         }
         .frame(width: width)
     }

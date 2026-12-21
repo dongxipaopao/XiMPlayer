@@ -391,6 +391,14 @@ import TVCore
     /// of starting a competing one. Cleared when the switch finishes, so a later failure fails over again; the
     /// chain stops only when every source for the episode has been tried (SourceFailoverRunner marks each failed).
     @ObservationIgnored private var playerFailoverActive = false
+    /// The automatic source switch under way, so the viewer's own pick cancels it at once instead of racing it:
+    /// left running, it could land after the pick was asked for and take the player from it.
+    @ObservationIgnored private var playerFailoverTask: Task<Void, Never>?
+    @ObservationIgnored private var playerFailoverID: UUID?
+    func cancelPlayerFailover() {
+        failoverToken = UUID()
+        playerFailoverTask?.cancel(); playerFailoverTask = nil; playerFailoverID = nil; playerFailoverActive = false
+    }
 
     /// The stream of `channel` never played on any of its lines: the same episode of the title's other sources, one
     /// after another, when its number is found there for sure. A switched-to source that also fails to play starts the search
@@ -421,9 +429,17 @@ import TVCore
         PlaybackSession.current?.saveHistory()
         let position = PlaybackSession.current?.livePosition ?? channel.resumePosition
         let token = failoverToken
-        Task { @MainActor [weak self] in
+        let failoverID = UUID()
+        playerFailoverID = failoverID
+        playerFailoverTask = Task { @MainActor [weak self] in
             guard let self else { return }
-            defer { self.playerFailoverActive = false }
+            // Only this switch clears the flag: a cancelled one's late exit must not clear its successor's, and a
+            // successful one's must clear its own even though starting the stand-in changed the token.
+            defer {
+                if self.playerFailoverID == failoverID {
+                    self.playerFailoverActive = false; self.playerFailoverTask = nil; self.playerFailoverID = nil
+                }
+            }
             let found = await SourceFailoverRunner.run(hooks: hooks, current: episode, currentID: currentID,
                                                        currentCount: list.filter { !SourceFailover.isExtra($0.name) }.count, token: token, store: self)
             guard self.failoverToken == token, self.playing == channel else { return }
@@ -439,8 +455,11 @@ import TVCore
     /// The viewer's own switch to the video's next line (double-click Right on Apple TV): the same episode on the next
     /// line that has it for sure (`SourceFailover.place`), wrapping round to the first. False when there is no other line.
     @discardableResult func switchToNextLine(from channel: Channel) -> Bool {
-        guard playing == channel, resolvingEpisode == nil, let context = channel.historyContext, let catalog = catalog(for: channel),
-              let episode = catalog.video.episodes.first(where: { $0.id == context.episodeID }) else { return false }
+        guard playing == channel, let context = channel.historyContext, let catalog = catalog(for: channel),
+              let playingEpisode = catalog.video.episodes.first(where: { $0.id == context.episodeID }) else { return false }
+        // A switch still resolving doesn't swallow the next press: it cycles on from the line being resolved, and
+        // `selectEpisode` cancels the earlier resolve. Waiting for it first read as the remote doing nothing.
+        let episode = resolvingEpisode.flatMap { catalog.video.episodes.contains($0) ? $0 : nil } ?? playingEpisode
         var flags: [String] = []
         for other in catalog.video.episodes where !flags.contains(other.flag) { flags.append(other.flag) }
         guard let at = flags.firstIndex(of: episode.flag), flags.count > 1 else { return false }
@@ -1476,7 +1495,8 @@ import TVCore
         guard autoPlayNext, let catalog = catalog(for: channel), let next = nextEpisode(after: channel) else { return nil }
         do {
             let resolved: Channel
-            if let ahead = await nextAhead(for: next) { resolved = ahead } else { resolved = try await catalog.client.playback(next) }
+            if let ahead = await nextAhead(for: next) { resolved = ahead }
+            else { resolved = try await PlayDeadline.run(seconds: PlayDeadline.seconds * 2) { [client = catalog.client] in try await client.playback(next) } }
             guard !Task.isCancelled, isCurrent(channel) else { return nil }
             return episodeChannel(resolved, video: catalog.video, episode: next, client: catalog.client)
         } catch {
@@ -1494,7 +1514,7 @@ import TVCore
         nextAheadTask?.task.cancel()
         let task = Task { [weak self] in
             do {
-                let resolved = try await catalog.client.playback(next)
+                let resolved = try await PlayDeadline.run(seconds: PlayDeadline.seconds * 2) { [client = catalog.client] in try await client.playback(next) }
                 guard !Task.isCancelled, let self else { return }
                 self.nextAhead = (next, resolved, Date())
                 Diagnostics.shared.record(.info, "catalog", "next episode resolved ahead flag=\(next.flag)")
@@ -1512,7 +1532,12 @@ import TVCore
     /// old to trust. It is handed out once: when its address then fails (a video server refusing it with HTTP 403),
     /// the end of the episode, Next or the episode list asks the source again instead of getting the same address (#1413).
     private func nextAhead(for episode: Episode) async -> Channel? {
-        if let pending = nextAheadTask, pending.episode == episode { await pending.task.value }
+        // Waiting on the prefetch must not pin the pick: `await task.value` ignores cancellation, so choosing the
+        // next episode while its prefetch hung waited on the prefetch instead of resolving (or being cancelled).
+        if let pending = nextAheadTask, pending.episode == episode {
+            _ = try? await PlayDeadline.run(seconds: PlayDeadline.seconds * 2) { await pending.task.value }
+            guard !Task.isCancelled else { return nil }
+        }
         guard let ahead = nextAhead, ahead.episode == episode, Date().timeIntervalSince(ahead.at) < Self.nextAheadLifetime else { return nil }
         nextAhead = nil
         return ahead.resolved
@@ -1543,7 +1568,7 @@ import TVCore
         guard let context = channel.historyContext, let catalog = catalog(for: channel),
               let episode = catalog.video.episodes.first(where: { $0.id == context.episodeID && $0.flag == context.episodeFlag })
                 ?? catalog.video.episodes.first(where: { $0.id == context.episodeID }) else { return nil }
-        do { return try await catalog.client.playback(episode) }
+        do { return try await PlayDeadline.run { [client = catalog.client] in try await client.playback(episode) } }
         catch {
             if !(error is CancellationError) { Diagnostics.shared.failure("catalog", "renew episode \(catalog.client.reportContext) flag=\(episode.flag)", error) }
             return nil
@@ -1580,6 +1605,10 @@ import TVCore
     func selectEpisode(_ episode: Episode, from channel: Channel, failed: ((String) -> Void)? = nil) {
         guard playing == channel, let catalog = catalog(for: channel),
               catalog.video.episodes.contains(episode) else { return }
+        // The same pick again while it resolves is one pick: restarting it only re-asks the source.
+        if failed == nil, resolvingEpisode == episode { return }
+        // The viewer's pick supersedes an automatic source switch still resolving another source.
+        cancelPlayerFailover()
         cancelEpisodeSelection()
         let request = episodeRequest
         resolvingEpisode = episode; episodeError = nil; episodeErrorFlag = nil
@@ -1593,7 +1622,10 @@ import TVCore
             do {
                 // Resolved ahead while a short episode played, Next starts it at once.
                 let resolved: Channel
-                if let ahead = await self.nextAhead(for: episode) { resolved = ahead } else { resolved = try await catalog.client.playback(episode) }
+                if let ahead = await self.nextAhead(for: episode) { resolved = ahead }
+                // Bounded like the detail page's play (prepare and resolve together): a line that never answers
+                // fails into the next line/source instead of spinning with no end.
+                else { resolved = try await PlayDeadline.run(seconds: PlayDeadline.seconds * 2) { [client = catalog.client] in try await client.playback(episode) } }
                 guard !Task.isCancelled, self.episodeRequest == request, self.playing == channel else { return }
                 self.playing = self.catalogChannel(resolved, video: catalog.video, episode: episode, client: catalog.client, resumePosition: resume)
             } catch {

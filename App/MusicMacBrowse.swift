@@ -146,6 +146,8 @@ private struct MusicSectionLink<Destination: View>: View {
 struct MusicCollectionTile: View {
     let collection: MusicCollection
     var size: CGFloat?
+    /// In Recently Played: takes this album or playlist out of it, from the card's menu.
+    var removeFromHistory: (() -> Void)?
     /// Apple TV: the focus scope this cover is the preferred first focus of, if any.
     var firstFocusIn: Namespace.ID?
     #if os(tvOS)
@@ -159,10 +161,12 @@ struct MusicCollectionTile: View {
         // Watch Now's and Discover's card: the cover lifts and the captions move down from under it.
         let card = RouteLink { MusicCollectionView(collection: collection) } label: {
             WatchNowTVCover(title: collection.title, detail: collection.subtitle ?? collection.platform.name, poster: collection.artwork,
-                            square: true, side: size ?? WatchNowTVCover.musicSide, symbol: collection.kind == .album ? "square.stack" : "music.note.list")
+                            square: true, side: size ?? WatchNowTVCover.musicSide, symbol: collection.kind == .album ? "square.stack" : "music.note.list",
+                            titleLines: 2)
         }
-        .cardButton()
-        .contextMenu { MusicCollectionLikeButton(collection: collection) }
+        // The focus rim follows the square cover's small corner, never a circle.
+        .cardButton(.roundedRectangle(radius: MusicLayout.coverCorner))
+        .contextMenu { menu }
         if let firstFocusIn {
             if let pageFocus {
                 // Every cover registers its own focus value and lifts only while it holds it: the focus environment can
@@ -180,11 +184,13 @@ struct MusicCollectionTile: View {
         #else
         let link = RouteLink { MusicCollectionView(collection: collection) } label: {
             VStack(alignment: .leading, spacing: 7) {
-                MusicArtwork(url: collection.artwork, size: size, symbol: collection.kind == .album ? "square.stack" : "music.note.list")
-                    .overlay { RoundedRectangle(cornerRadius: 12, style: .continuous).fill(.black.opacity(hovering ? 0.12 : 0)) }
+                MusicArtwork(url: collection.artwork, size: size, symbol: collection.kind == .album ? "square.stack" : "music.note.list", cornerRadius: MusicLayout.coverCorner)
+                    .overlay { RoundedRectangle(cornerRadius: MusicLayout.coverCorner, style: .continuous).fill(.black.opacity(hovering ? 0.12 : 0)) }
                     .shadow(color: .black.opacity(0.12), radius: 6, y: 3)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(collection.title).font(Self.titleFont).foregroundStyle(.primary).lineLimit(1)
+                    Text(collection.title).font(Self.titleFont).foregroundStyle(.primary).lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(minHeight: Self.titleHeight, alignment: .topLeading)
                     Text(collection.subtitle ?? collection.platform.name).font(Self.subtitleFont).foregroundStyle(.secondary).lineLimit(1)
                 }
             }
@@ -195,14 +201,25 @@ struct MusicCollectionTile: View {
             .onHover { hovering = $0 }
             .animation(.easeOut(duration: 0.15), value: hovering)
             // A right click (a long press on iPhone) likes the whole album or playlist (#720).
-            .contextMenu { MusicCollectionLikeButton(collection: collection) }
+            .contextMenu { menu }
         #endif
+    }
+
+    @ViewBuilder private var menu: some View {
+        MusicCollectionLikeButton(collection: collection)
+        if let removeFromHistory {
+            Divider()
+            Button(role: .destructive, action: removeFromHistory) { Label(L10n.text("Remove from Recently Played"), systemImage: "minus.circle") }
+        }
     }
 
     #if os(iOS)
     private static let titleFont = Font.subheadline.weight(.medium), subtitleFont = Font.caption
+    /// Two lines of title, reserved so cards in a row line up however long a name is.
+    private static let titleHeight: CGFloat = 40
     #elseif os(macOS)
     private static let titleFont = Font.system(size: 12, weight: .medium), subtitleFont = Font.system(size: 11)
+    private static let titleHeight: CGFloat = 30
     #endif
 }
 
@@ -366,9 +383,10 @@ struct MusicPlaylistTile: View {
         #if os(tvOS)
         let card = RouteLink { MusicPlaylistView(id: playlist.id) } label: {
             WatchNowTVCover(title: playlist.name, detail: L10n.text("%lld songs", playlist.tracks.count),
-                            poster: artwork, square: true, side: WatchNowTVCover.musicSide, symbol: "music.note.list")
+                            poster: artwork, square: true, side: WatchNowTVCover.musicSide, symbol: "music.note.list",
+                            titleLines: 2)
         }
-        .cardButton()
+        .cardButton(.roundedRectangle(radius: MusicLayout.coverCorner))
         if let firstFocusIn {
             if let pageFocus {
                 card.prefersDefaultFocus(true, in: firstFocusIn).focused(pageFocus, equals: "music.firstCover")
@@ -384,11 +402,13 @@ struct MusicPlaylistTile: View {
         #else
         RouteLink { MusicPlaylistView(id: playlist.id) } label: {
             VStack(alignment: .leading, spacing: 7) {
-                MusicArtwork(url: artwork, size: size, symbol: "music.note.list")
-                    .overlay { RoundedRectangle(cornerRadius: 12, style: .continuous).fill(.black.opacity(hovering ? 0.12 : 0)) }
+                MusicArtwork(url: artwork, size: size, symbol: "music.note.list", cornerRadius: MusicLayout.coverCorner)
+                    .overlay { RoundedRectangle(cornerRadius: MusicLayout.coverCorner, style: .continuous).fill(.black.opacity(hovering ? 0.12 : 0)) }
                     .shadow(color: .black.opacity(0.12), radius: 6, y: 3)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(playlist.name).font(Self.titleFont).foregroundStyle(.primary).lineLimit(1)
+                    Text(playlist.name).font(Self.titleFont).foregroundStyle(.primary).lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(minHeight: Self.titleHeight, alignment: .topLeading)
                     Text(L10n.text("%lld songs", playlist.tracks.count)).font(Self.subtitleFont).foregroundStyle(.secondary).lineLimit(1)
                 }
             }
@@ -403,8 +423,10 @@ struct MusicPlaylistTile: View {
 
     #if os(iOS)
     private static let titleFont = Font.subheadline.weight(.medium), subtitleFont = Font.caption
+    private static let titleHeight: CGFloat = 40
     #elseif os(macOS)
     private static let titleFont = Font.system(size: 12, weight: .medium), subtitleFont = Font.system(size: 11)
+    private static let titleHeight: CGFloat = 30
     #endif
 }
 
@@ -708,7 +730,7 @@ struct MusicCollectionHeader: View {
 
     var body: some View {
         HStack(alignment: .bottom, spacing: 28) {
-            MusicArtwork(url: collection.artwork, size: 236, symbol: collection.kind == .album ? "square.stack" : "music.note.list")
+            MusicArtwork(url: collection.artwork, size: 236, symbol: collection.kind == .album ? "square.stack" : "music.note.list", cornerRadius: MusicLayout.coverCorner)
                 .shadow(color: .black.opacity(0.18), radius: 16, y: 8)
             VStack(alignment: .leading, spacing: 4) {
                 Text(collection.title).font(.system(size: 26, weight: .bold)).lineLimit(2)
@@ -797,7 +819,8 @@ private struct MusicImmersiveGrid<Tile: View>: View {
 
 /// A fixed number of square covers a row, sharing the page width evenly: six on the TV and three on a
 /// phone (user 12-12), each cover stretching to its column so no gap is left on the right. On the Mac
-/// as many columns as 180-point covers allow. Liked albums, liked playlists and My Playlists use it.
+/// as many columns as 180-point covers allow. Search's albums and playlists, Liked albums and
+/// playlists, Recently Played and My Playlists use it.
 struct MusicSquareCoverGrid<Item: Identifiable, Tile: View>: View {
     let items: [Item]
     @ViewBuilder let tile: (Item, CGFloat) -> Tile

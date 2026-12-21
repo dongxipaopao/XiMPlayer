@@ -54,27 +54,29 @@ enum SourceFailoverRunner {
 
     private static func resolve(_ alternate: AlternateSource, applied: CatalogClient, currentName: String,
                                 currentCount: Int) async -> AlternateResolution? {
-        await withTaskGroup(of: AlternateResolution?.self) { group in
-            group.addTask {
-                do {
-                    let detail = try await alternate.client.detail(alternate.video.id)
-                    let flag = detail.episodes.first?.flag
+        // `PlayDeadline`, not a task-group race: a group waits for every child even after `cancelAll`, so a source
+        // whose detail or play call ignores cancellation held the whole switch past `attemptSeconds` (and a viewer
+        // picking something else waited with it). The deadline releases the switch on time and drops the late answer.
+        do {
+            return try await PlayDeadline.run(seconds: Double(attemptSeconds)) {
+                // The applied client for the detail too, reusing the cached detail a plugin/HTTP source already
+                // gave the page instead of asking it again on every switch.
+                let detail = try await applied.detail(alternate.video.id, cached: applied.site.type == 3 || applied.site.type == 4)
+                // The first line first, as before; a source whose first line lacks the episode may still have it
+                // on another line, which is better than skipping the source outright.
+                var flags: [String] = []
+                for episode in detail.episodes where !flags.contains(episode.flag) { flags.append(episode.flag) }
+                for flag in flags {
                     let list = detail.episodes.filter { $0.flag == flag }
-                    guard let place = SourceFailover.place(current: currentName, currentCount: currentCount, other: list.map(\.name)) else { return nil }
+                    guard let place = SourceFailover.place(current: currentName, currentCount: currentCount, other: list.map(\.name)) else { continue }
                     let episode = list[place]
                     let plan = try await applied.preparePlayback(episode)
-                    guard let choice = plan.choices.first else { return nil }
+                    guard let choice = plan.choices.first else { continue }
                     let channel = try await applied.resolvePlayback(plan, choice: choice)
                     return AlternateResolution(sourceID: alternate.id, channel: channel, detail: detail, episode: episode, client: applied)
-                } catch { return nil }
-            }
-            group.addTask {
-                try? await Task.sleep(for: .seconds(attemptSeconds))
+                }
                 return nil
             }
-            let first = await group.next() ?? nil
-            group.cancelAll()
-            return first
-        }
+        } catch { return nil }
     }
 }

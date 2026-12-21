@@ -151,18 +151,21 @@ private struct MusicMyPlaylistTile: View {
         #if os(tvOS)
         RouteLink { MusicPlaylistView(id: playlist.id) } label: {
             WatchNowTVCover(title: playlist.name, detail: L10n.text("%lld songs", playlist.tracks.count),
-                            poster: playlist.tracks.first?.artwork, square: true, side: side, symbol: "music.note.list")
+                            poster: playlist.tracks.first?.artwork, square: true, side: side, symbol: "music.note.list",
+                            titleLines: 2)
         }
-        .cardButton()
+        .cardButton(.roundedRectangle(radius: MusicLayout.coverCorner))
         .accessibilityIdentifier("music.myPlaylist.cover." + (playlist.source?.collectionID ?? playlist.id))
         .contextMenu { menu }
         #else
         RouteLink { MusicPlaylistView(id: playlist.id) } label: {
             VStack(alignment: .leading, spacing: 7) {
-                MusicArtwork(url: playlist.tracks.first?.artwork, size: side, symbol: "music.note.list")
+                MusicArtwork(url: playlist.tracks.first?.artwork, size: side, symbol: "music.note.list", cornerRadius: MusicLayout.coverCorner)
                     .shadow(color: .black.opacity(0.12), radius: 6, y: 3)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(playlist.name).font(Self.titleFont).foregroundStyle(.primary).lineLimit(1)
+                    Text(playlist.name).font(Self.titleFont).foregroundStyle(.primary).lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(minHeight: Self.titleHeight, alignment: .topLeading)
                     Text(L10n.text("%lld songs", playlist.tracks.count)).font(Self.subtitleFont).foregroundStyle(.secondary).lineLimit(1)
                 }
             }
@@ -192,8 +195,10 @@ private struct MusicMyPlaylistTile: View {
 
     #if os(iOS)
     private static let titleFont = Font.subheadline.weight(.medium), subtitleFont = Font.caption
+    private static let titleHeight: CGFloat = 40
     #elseif os(macOS)
     private static let titleFont = Font.system(size: 12, weight: .medium), subtitleFont = Font.system(size: 11)
+    private static let titleHeight: CGFloat = 30
     #endif
 }
 
