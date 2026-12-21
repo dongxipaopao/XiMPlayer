@@ -79,7 +79,7 @@ public enum CloudStreams {
     /// loopback accelerator (`LocalAccelProxy`) is capped there whatever its drive's thread count says.
     public static func register(_ source: Source, parallel: Int? = nil, refresh: @escaping @Sendable () async -> Source?) -> URL {
         let wanted = parallel ?? DriveThreads.drive(for: source.url)?.count ?? CloudByteStream.parallel
-        register(source, session: CloudByteStream.session, parallel: LocalAccelProxy.cappedParallel(wanted, for: source.url), refresh: refresh)
+        return register(source, session: CloudByteStream.session, parallel: LocalAccelProxy.cappedParallel(wanted, for: source.url), refresh: refresh)
     }
     static func register(_ source: Source, session: URLSession, parallel: Int = CloudByteStream.parallel,
                          refresh: @escaping @Sendable () async -> Source?) -> URL {
