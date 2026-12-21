@@ -55,14 +55,46 @@ public enum AudioSources {
         return audioClasses.contains { spider.contains($0) }
     }
 
+    /// A title tagged music (a Telegram music channel's album post, `vod_tag: 音乐`), or
+    /// one whose chosen episode is itself a song file: it plays in the music player
+    /// whatever the source is called.
+    public static func isMusic(video: Video, episode: Episode) -> Bool {
+        if video.category?.split(separator: ",").contains(where: { $0 == "音乐" || $0.lowercased() == "music" }) == true { return true }
+        return CloudFile.isAudioTrack(episode.name)
+            || CloudFile.isAudioTrack(URL(string: episode.address)?.lastPathComponent ?? "")
+    }
+
     /// `episode` and the episodes around it on its line, in the source's order, starting at `episode`.
     public static func queue(video: Video, from episode: Episode, site: Site, origin: URL) -> MusicQueue {
         var line = video.episodes.filter { $0.flag == episode.flag }
+        // An album share can also hold an MV or a booklet video: a music queue keeps
+        // only its songs, so the next track never hands off to the video player.
+        if isMusic(video: video, episode: episode) {
+            let songs = line.filter {
+                CloudFile.isAudioTrack($0.name) || CloudFile.isAudioTrack(URL(string: $0.address)?.lastPathComponent ?? "")
+            }
+            if songs.contains(where: { $0.id == episode.id }) { line = songs }
+        }
         var start = line.firstIndex { $0.id == episode.id } ?? -1
         if start < 0 { line = [episode]; start = 0 }
         let first = max(0, min(start - queueLimit / 10, line.count - queueLimit))
         let window = line[first..<min(line.count, first + queueLimit)]
-        let tracks = window.map { MusicTrack(source: PlaybackHistoryContext(origin: origin, site: site, video: video, episode: $0), address: $0.address) }
+        let tracks = window.map { episode -> MusicTrack in
+            var track = MusicTrack(source: PlaybackHistoryContext(origin: origin, site: site, video: video, episode: episode), address: episode.address)
+            // A song file's name keeps its format in the episode list; the track title doesn't.
+            if CloudFile.isAudioTrack(track.title) {
+                track.title = ((track.title as NSString).lastPathComponent as NSString).deletingPathExtension
+            }
+            // 「U2 - 2026 - Carnaval De Luz (Deluxe) (FLAC…)」: artist first, the rest the album.
+            if isMusic(video: video, episode: episode) {
+                let parts = video.name.components(separatedBy: " - ").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+                if parts.count >= 2 {
+                    track.artists = [parts[0]]
+                    track.album = parts.dropFirst().joined(separator: " - ")
+                }
+            }
+            return track
+        }
         return MusicQueue(tracks: tracks, start: start - first)
     }
 }

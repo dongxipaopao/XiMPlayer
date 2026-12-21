@@ -147,6 +147,14 @@ import Testing
         #expect(channel.url.absoluteString == "https://pan.quark.cn/s/abc123")
     }
 
+    @Test func ucShareListsSongTracks() async throws {
+        // A music album share: its FLAC tracks list as episodes, as videos do.
+        UCShareStub.reset(fileName: "01. Vertigo.flac", downloadSucceeds: true)
+        let share = try #require(QuarkShare.address("https://drive.uc.cn/s/abc123"))
+        let tracks = try await QuarkShare.videos(of: share, drive: ucGuest())
+        #expect(tracks.map(\.name) == ["01. Vertigo.flac"])
+    }
+
     @Test func zipShareAddressNamesThePackedEntry() {
         let share = QuarkShare.address("https://pan.quark.cn/s/942b8f2fbaf7?fid=zipfid&zip=179")
         #expect(share?.fid == "zipfid")

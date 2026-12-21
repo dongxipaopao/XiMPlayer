@@ -171,6 +171,30 @@ public enum TelegramSource {
         return post.video == nil && post.links.isEmpty && (text.contains("http://") || text.contains("https://"))
     }
 
+    /// The tag a music post carries (`vod_tag`), so its detail page and the music player know it.
+    public static let musicTag = "音乐"
+
+    /// A music channel's post: an album or single shared as audio files, not a film. Music
+    /// channels write it plainly — 「名称：U2 - 2026 - Carnaval De Luz (FLAC 24bit 48kHz)」,
+    /// 「标签：#无损音乐 #音乐」 — so a music hashtag, a 标签 line naming music, an audio
+    /// format beside an album word, or a direct audio link marks it. A post carrying its
+    /// own video and no drive link is a video post whatever its text says (an MV, a concert
+    /// clip), and film wording without a format stays a film.
+    static func isMusicPost(_ post: Post) -> Bool {
+        if post.audio { return true }
+        if post.video != nil, post.links.isEmpty { return false }
+        let text = (post.title + "\n" + post.text).lowercased()
+        if post.links.contains(where: { CloudFile.isAudioTrack(URL(string: $0.url)?.lastPathComponent ?? $0.url) }) { return true }
+        let tags = ["#无损音乐", "#音乐", "#music", "#flac", "#专辑", "#单曲", "#lossless"]
+        if tags.contains(where: { text.contains($0) }) { return true }
+        for line in text.components(separatedBy: "\n") where line.hasPrefix("标签") || line.hasPrefix("標籤") {
+            if line.contains("音乐") || line.contains("music") || line.contains("无损") { return true }
+        }
+        let formats = ["flac", "mp3", "m4a", "wav", "ape", "dsd", "无损", "24bit", "24-bit", "qobuz", "hires", "hi-res"]
+        let albumWords = ["专辑", "單曲", "单曲", "album", "single", "ep ", "音乐", "歌曲", "歌手", "乐队", "樂隊"]
+        return formats.contains(where: { text.contains($0) }) && albumWords.contains(where: { text.contains($0) })
+    }
+
     /// Whether a post matches a search query: every query word appears in
     /// its title or text, ignoring case, spaces and punctuation.
     static func matches(_ query: String, _ post: Post) -> Bool {
@@ -243,7 +267,7 @@ public enum TelegramSource {
             // its videos resolved to loopback streams that download as played.
             if let provider = TelegramSignedIn.provider, await provider.isReady(),
                let signedIn = try? await provider.posts(channel: channel, beforeID: before, query: nil) {
-                let videos = signedIn.map(post(from:)).filter { $0.video != nil && (!hidesPromo || !isPromo($0)) }
+                let videos = signedIn.map(post(from:)).filter { $0.video != nil && !$0.audio && (!hidesPromo || !isPromo($0)) }
                 var feed: [FeedPost] = []
                 for post in videos {
                     guard let url = try? await provider.playVideo(address: post.video!) else { continue }
@@ -254,14 +278,14 @@ public enum TelegramSource {
             if before == nil { throw withheldError(channel: channel) }
             return ([], nil)
         }
-        let shown = page.filter { $0.video != nil && (!hidesPromo || !isPromo($0)) }
+        let shown = page.filter { $0.video != nil && !$0.audio && (!hidesPromo || !isPromo($0)) }
         return (shown.map { FeedPost(id: $0.id, title: $0.title, date: $0.date, video: $0.video!) }, page.last?.id)
     }
 
     /// One post as a feed post, when it carries a directly playable video; nil when it doesn't, so a net-disk-only
     /// post keeps its ordinary detail page (T559: a waterfall card's tap plays straight into the feed).
     public static func feedPost(channel: String, id: Int, host: String = "t.me", http: HTTPClient = HTTPClient()) async -> FeedPost? {
-        guard let post = try? await post(channel: channel, id: id, host: host, http: http), let video = post.video else { return nil }
+        guard let post = try? await post(channel: channel, id: id, host: host, http: http), let video = post.video, !post.audio else { return nil }
         return FeedPost(id: post.id, title: post.title, date: post.date, video: video)
     }
 
@@ -472,7 +496,7 @@ public enum TelegramSource {
                             // (12.zip), never as a bare 「夸克」 button with no playlist.
                             let episode = video.archive && video.zipEntry == nil
                                 ? lineName(video.name) + L10n.text(" (archive)")
-                                : lineName((video.name as NSString).deletingPathExtension)
+                                : episodeName(video.name)
                             let grouped = titles[video.folder].map { lineName($0) + titleSeparator + episode }
                             return (grouped ?? titled(episode),
                                     QuarkShare.fileAddress(share, fid: video.fid, zip: video.zipEntry))
@@ -490,14 +514,14 @@ public enum TelegramSource {
                         add(label, videos.map { video in
                             let episode = video.archive && video.zipEntry == nil
                                 ? lineName(video.name) + L10n.text(" (archive)")
-                                : lineName((video.name as NSString).deletingPathExtension)
+                                : episodeName(video.name)
                             let grouped = titles[video.folder].map { lineName($0) + titleSeparator + episode }
                             return (grouped ?? titled(episode), link.fileAddress(fsID: video.fsID, zip: video.zipEntry))
                         })
                     } else { placeholder(label, (name.isEmpty ? titled(label) : name, address)) }
                 case .yun139(let share):
                     if let videos = try? await Yun139Share.videos(of: share), !videos.isEmpty {
-                        add(label, videos.map { (titled(lineName(($0.name as NSString).deletingPathExtension)),
+                        add(label, videos.map { (titled(episodeName($0.name)),
                                                   Yun139Share.fileAddress(share, file: $0)) })
                     } else { placeholder(label, (name.isEmpty ? titled(label) : name, address)) }
                 case .xunlei:
@@ -550,7 +574,8 @@ public enum TelegramSource {
     /// read does not download thumbnails just to list).
     static func post(from signedIn: TelegramSignedInPost) -> Post {
         Post(id: signedIn.id, title: signedIn.title, text: signedIn.text, poster: nil, date: signedIn.date,
-             video: signedIn.videoAddress, links: signedIn.links.map { Link(name: $0.name, url: $0.url) })
+             video: signedIn.videoAddress, links: signedIn.links.map { Link(name: $0.name, url: $0.url) },
+             audio: signedIn.isAudio)
     }
 
     /// Page N read signed in, walking the message-id cursor; nil when no
@@ -965,6 +990,7 @@ public enum TelegramSource {
         let note = episodeNote(post.title) ?? episodeNote(post.text)
         let remarks = [post.date, note].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " ")
         if !remarks.isEmpty { fields["vod_remarks"] = .string(remarks) }
+        if isMusicPost(post) { fields["vod_tag"] = .string(musicTag) }
         return fields
     }
 
@@ -1074,6 +1100,14 @@ public enum TelegramSource {
         return L10n.text("Play")
     }
 
+    /// An expanded share file's episode name: a video loses its extension, a song keeps
+    /// it (「01. Vertigo.flac」), so the detail page shows the format and the music
+    /// player recognizes the track even when the post itself wasn't tagged music.
+    static func episodeName(_ fileName: String) -> String {
+        let base = (fileName as NSString).lastPathComponent
+        return lineName(CloudFile.isAudioTrack(base) ? base : (base as NSString).deletingPathExtension)
+    }
+
     /// TVBox's play lists separate episodes with `#` and names from addresses with `$`.
     private static func lineName(_ name: String) -> String {
         name.replacingOccurrences(of: "$", with: "＄").replacingOccurrences(of: "#", with: "＃")
@@ -1106,6 +1140,8 @@ public enum TelegramSource {
         let links: [Link]
         /// What a "名称：… 描述：…" post says under 描述 (or 简介, 剧情…); nil when the post isn't written that way.
         var description: String? = nil
+        /// The file the post itself carries is a song (an audio attachment), not a video.
+        var audio: Bool = false
     }
 
     private static let nameKeys: Set<String> = ["名称", "片名", "名字", "标题", "剧名", "影片名称", "资源名称", "名稱"]
@@ -1177,9 +1213,11 @@ public enum TelegramSource {
             .filter { $0.contains("tgme_widget_message_inline_button") }.joined()
         let buttonLinks = links(in: buttonHTML, channel: channel, postID: id)
             .filter { button in !textLinks.contains(where: { $0.url == button.url }) }
+        let video = video(in: chunk)
+        let audio = video == nil ? self.audio(in: chunk) : nil
         return Post(id: id, title: title.isEmpty ? L10n.text("Telegram post") : title, text: text, poster: poster,
-                    date: date, video: video(in: chunk), links: withTypedCodes(textLinks + buttonLinks, text: text),
-                    description: layout.description)
+                    date: date, video: video ?? audio, links: withTypedCodes(textLinks + buttonLinks, text: text),
+                    description: layout.description, audio: audio != nil)
     }
 
     /// A post's message text markup, up to its own closing `</div>`: the text can
@@ -1212,6 +1250,12 @@ public enum TelegramSource {
     }
 
     /// The direct video address a page carries, if any.
+    /// The direct audio address a page carries (a song attachment), if any.
+    static func audio(in html: String) -> String? {
+        first("<audio[^>]*\\bsrc\\s*=\\s*(?:[\"']([^\"']+)[\"']|([^\\s>]+))", in: html)
+            .map { HTMLText.name($0) }
+    }
+
     static func video(in html: String) -> String? {
         (first("<video[^>]*\\bsrc\\s*=\\s*(?:[\"']([^\"']+)[\"']|([^\\s>]+))", in: html)
             ?? first("<source[^>]*\\bsrc\\s*=\\s*(?:[\"']([^\"']+)[\"']|([^\\s>]+))", in: html)

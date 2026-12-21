@@ -792,7 +792,7 @@ public struct CatalogClient: Sendable {
     }
     static func isDirectMedia(_ address: String) -> Bool {
         guard let url = try? WebAddress.resolve(address) else { return false }
-        return ["mp4", "m4v", "m3u8", "mp3", "m4a", "aac"].contains(url.pathExtension.lowercased())
+        return ["mp4", "m4v", "m3u8", "mp3", "m4a", "aac", "flac", "wav", "aif", "aiff"].contains(url.pathExtension.lowercased())
     }
     static func providerError(_ result: [String: JSONValue]) -> String? {
         // Providers often supply the useful login/authorization reason beside an empty URL.

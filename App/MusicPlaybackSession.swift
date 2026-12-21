@@ -591,7 +591,8 @@ typealias MusicTrack = TVCore.MusicTrack
     /// Plays a stream, watching for its failure and its end, and for no sound within the start window.
     @discardableResult private func setItem(url: URL, headers: [String: String], metadata track: MusicTrack, at seconds: Double?, run: UUID) -> AVPlayerItem {
         activateAudioSession()
-        let asset = AVURLAsset(url: url, options: headers.isEmpty ? nil : ["AVURLAssetHTTPHeaderFieldsKey": headers])
+        let asset = CloudStreams.asset(for: url)
+            ?? AVURLAsset(url: url, options: headers.isEmpty ? nil : ["AVURLAssetHTTPHeaderFieldsKey": headers])
         let item = AVPlayerItem(asset: asset)
         #if os(tvOS)
         // AVKit's transport bar and info panel show the song from these.
@@ -650,8 +651,10 @@ typealias MusicTrack = TVCore.MusicTrack
     private func startSource(_ stream: Channel, track: MusicTrack, at seconds: Double?, run: UUID) {
         tearDownItem()
         sourceStream = stream
-        // Addresses only the video player can open (its own schemes for drives and remuxed streams) go there.
-        guard ["http", "https", "file"].contains(stream.url.scheme?.lowercased() ?? "") else {
+        // Addresses only the video player can open (its remuxed-stream schemes) go there.
+        // A drive share's song arrives as a cloud stream (tvbox-cloud): this player opens
+        // it through the same resource loader the video player uses.
+        guard ["http", "https", "file", CloudStreams.scheme].contains(stream.url.scheme?.lowercased() ?? "") else {
             handOff(stream, reason: "scheme \(stream.url.scheme ?? "-")", picture: false)
             return
         }

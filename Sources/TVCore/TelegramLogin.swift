@@ -154,9 +154,11 @@ public struct TelegramSignedInPost: Equatable, Sendable {
     public let date: String
     public let videoAddress: String?
     public let links: [Link]
-    public init(id: Int, title: String, text: String, date: String, videoAddress: String?, links: [Link]) {
+    /// The file the post carries is a song, not a video: it plays in the music player.
+    public let isAudio: Bool
+    public init(id: Int, title: String, text: String, date: String, videoAddress: String?, links: [Link], isAudio: Bool = false) {
         self.id = id; self.title = title; self.text = text; self.date = date
-        self.videoAddress = videoAddress; self.links = links
+        self.videoAddress = videoAddress; self.links = links; self.isAudio = isAudio
     }
 }
 

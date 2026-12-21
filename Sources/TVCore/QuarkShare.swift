@@ -157,7 +157,7 @@ public enum QuarkShare {
             for folder in folders {
                 for file in try await drive.shareList(share, stoken: stoken, folder: folder.fid, folderToken: folder.token) {
                     if file.isFolder { next.append((file.fid, file.token, file.name)) }
-                    else if file.markedVideo || CloudFile.kind(of: file.name) == .video {
+                    else if file.markedVideo || CloudFile.kind(of: file.name) == .video || CloudFile.isAudioTrack(file.name) {
                         var video = file; video.folder = folder.name; video.parent = folder.fid; found.append(video)
                     } else if file.archive, file.size > 0 {
                         var archive = file; archive.folder = folder.name; archive.parent = folder.fid; archives.append(archive)
@@ -225,7 +225,7 @@ public enum QuarkShare {
                 for file in try await drive.shareList(share, stoken: stoken, folder: folder.fid, folderToken: folder.token) {
                     if file.isFolder { next.append((file.fid, file.token)) }
                     else if let wanted = share.fid { if file.fid == wanted { target = file; targetParent = folder.fid } }
-                    else if target == nil, file.markedVideo || CloudFile.kind(of: file.name) == .video || file.archive { target = file; targetParent = folder.fid }
+                    else if target == nil, file.markedVideo || CloudFile.kind(of: file.name) == .video || CloudFile.isAudioTrack(file.name) || file.archive { target = file; targetParent = folder.fid }
                 }
             }
             folders = next; depth += 1
@@ -241,6 +241,10 @@ public enum QuarkShare {
         if file.archive {
             return try await drive.playZipEntry(file, share: share, stoken: stoken, entry: share.zip)
         }
+        // A song (a music channel's FLAC/MP3 album) plays as the file itself through the
+        // preview/download links below; the video-preview and transcoded routes are for
+        // pictures and must never answer for it.
+        let audio = CloudFile.isAudioTrack(file.name)
         // A UC share plays straight from the share, with nothing saved to the viewer's drive: the original
         // when it plays as stored, else the drive's transcoded preview (`/file/v2/play`), marked as a copy.
         if share.uc {
@@ -359,7 +363,9 @@ public enum QuarkShare {
                     }
                 }
                 // Last resort is the transcoded preview — never the wall clip: playShared
-                // already refuses it, and nothing below hands it to the player.
+                // already refuses it, and nothing below hands it to the player. A song has
+                // no transcoded preview; its answer is the membership message.
+                if audio { throw TVError.unsupported(QuarkFiles.membershipMessage()) }
                 let transcoder = signedIn(uc: true) ? QuarkFiles.uc : drive
                 do { return try await transcoder.transcodedStream(file.fid, name: file.name, share: share, fileToken: file.token, stoken: stoken) }
                 catch {
@@ -381,7 +387,7 @@ public enum QuarkShare {
         Diagnostics.shared.record(.info, "files", "quark share: level 1 preview not offered, trying guest video preview / download")
         // Still no account: the share's video preview (direct link first) and the guest download link,
         // the routes the reference guest parser uses before any cookie is involved.
-        let guestPreview = await drive.playVideoPreview(file, share: share, stoken: stoken, parent: targetParent)
+        let guestPreview = audio ? (direct: nil, playlist: nil) : await drive.playVideoPreview(file, share: share, stoken: stoken, parent: targetParent)
         if let url = guestPreview.direct {
             Diagnostics.shared.record(.info, "files", "quark share: guest video preview direct link ok")
             return url
@@ -396,13 +402,13 @@ public enum QuarkShare {
         }
         // The original preview wasn't offered: the share's own transcoded preview (about 810p HLS) also plays with
         // no sign-in and nothing saved to a drive, so try it before involving an account.
-        if let url = await drive.playSharePreview(file, share: share, stoken: stoken) {
+        if !audio, let url = await drive.playSharePreview(file, share: share, stoken: stoken) {
             Diagnostics.shared.record(.info, "files", "quark share: level 1.5 transcoded preview ok (about 810p)")
             return url
         }
         // Still guest: the share's transcoded stream through /file/v2/play, the route UC
         // shares already play by, before any account is involved.
-        if let url = try? await drive.transcodedStream(file.fid, name: file.name, share: share, fileToken: file.token, stoken: stoken) {
+        if !audio, let url = try? await drive.transcodedStream(file.fid, name: file.name, share: share, fileToken: file.token, stoken: stoken) {
             Diagnostics.shared.record(.info, "files", "quark share: guest transcoded stream ok")
             return url
         }
@@ -533,7 +539,7 @@ extension QuarkFiles {
     func zipVideoEntries(_ file: QuarkShare.ShareFile, share: QuarkShare.Address, stoken: String) async throws -> [ZipShare.Entry] {
         let source = try await archiveSource(file, share: share, stoken: stoken)
         let entries = try await ZipShare.entries(url: source.url, headers: source.headers, size: file.size)
-        return entries.filter { CloudFile.kind(of: $0.name) == .video && !$0.name.hasPrefix("__MACOSX/")
+        return entries.filter { (CloudFile.kind(of: $0.name) == .video || CloudFile.isAudioTrack($0.name)) && !$0.name.hasPrefix("__MACOSX/")
             && !($0.name as NSString).lastPathComponent.hasPrefix("._") }
     }
 
@@ -542,7 +548,7 @@ extension QuarkFiles {
     func playZipEntry(_ file: QuarkShare.ShareFile, share: QuarkShare.Address, stoken: String, entry picked: Int?) async throws -> URL {
         let source = try await archiveSource(file, share: share, stoken: stoken)
         let entries = try await ZipShare.entries(url: source.url, headers: source.headers, size: file.size)
-        let videos = entries.filter { CloudFile.kind(of: $0.name) == .video && !$0.name.hasPrefix("__MACOSX/")
+        let videos = entries.filter { (CloudFile.kind(of: $0.name) == .video || CloudFile.isAudioTrack($0.name)) && !$0.name.hasPrefix("__MACOSX/")
             && !($0.name as NSString).lastPathComponent.hasPrefix("._") }
         guard let entry = picked.flatMap({ index in entries.first { $0.index == index } }) ?? videos.first else {
             throw TVError.unsupported(L10n.text("This share's archive holds no video to play."))

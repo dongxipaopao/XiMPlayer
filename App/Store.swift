@@ -741,9 +741,13 @@ import TVCore
     /// other sources, for one whose streams turned out to be videos, and when the episode's details aren't at hand.
     private func listeningQueue(for channel: Channel) -> MusicQueue? {
         guard !playsAsVideo, let context = channel.historyContext, let catalog = catalog(for: channel),
-              AudioSources.isCandidate(catalog.client.site),
-              !AudioSourceVerdicts(defaults: playbackDefaults).showsVideo(context),
               let episode = context.episode(in: catalog.video.episodes) else { return nil }
+        // A listening source by name, or a music title from any source (a Telegram music
+        // channel's album): the latter is recognized per post, so a source verdict about
+        // its videos never blocks its songs.
+        let music = AudioSources.isMusic(video: catalog.video, episode: episode)
+        guard music || (AudioSources.isCandidate(catalog.client.site)
+              && !AudioSourceVerdicts(defaults: playbackDefaults).showsVideo(context)) else { return nil }
         return AudioSources.queue(video: catalog.video, from: episode, site: catalog.client.site, origin: catalog.client.origin)
     }
 

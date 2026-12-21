@@ -267,7 +267,7 @@ extension BaiduFiles {
                                                         shareUK: opened.uk, sekey: opened.sekey),
               let entries = try? await ZipShare.entries(url: source.url, headers: source.headers, size: archive.size)
         else { return listed }
-        let videos = entries.filter { CloudFile.kind(of: $0.name) == .video && !$0.name.hasPrefix("__MACOSX/")
+        let videos = entries.filter { (CloudFile.kind(of: $0.name) == .video || CloudFile.isAudioTrack($0.name)) && !$0.name.hasPrefix("__MACOSX/")
             && !($0.name as NSString).lastPathComponent.hasPrefix("._") }
         guard !videos.isEmpty else { return listed }
         return videos.map { entry in
@@ -313,7 +313,7 @@ extension BaiduFiles {
         if video.archive {
             let source = try await shareDirectSource(video, link: link, shareID: sid, shareUK: uk, sekey: sekey)
             let entries = try await ZipShare.entries(url: source.url, headers: source.headers, size: video.size)
-            let packed = entries.filter { CloudFile.kind(of: $0.name) == .video && !$0.name.hasPrefix("__MACOSX/")
+            let packed = entries.filter { (CloudFile.kind(of: $0.name) == .video || CloudFile.isAudioTrack($0.name)) && !$0.name.hasPrefix("__MACOSX/")
                 && !($0.name as NSString).lastPathComponent.hasPrefix("._") }
             guard let entry = link.zip.flatMap({ index in entries.first { $0.index == index } }) ?? packed.first else {
                 throw TVError.unsupported(L10n.text("This share's archive holds no video to play."))
@@ -334,6 +334,11 @@ extension BaiduFiles {
         } catch CloudFilesError.signInRequired(let name) { throw CloudFilesError.signInRequired(name) }
         catch {
             Diagnostics.shared.record(.info, "files", "baidu share: direct link failed (\(error.localizedDescription)), trying the share page's streaming")
+        }
+        // A song plays only as the file itself (the direct link above); the share page's
+        // streaming below is a video transcode and must never answer for it.
+        if CloudFile.isAudioTrack(video.name) {
+            throw TVError.unsupported(L10n.text("Baidu Netdisk didn't let this share play without saving it. Try again later."))
         }
         guard let sign = Self.shareValue("sign", in: html), let stamp = Self.shareValue("timestamp", in: html) else {
             Diagnostics.shared.record(.warning, "files", "baidu share: the share page carries no sign/timestamp (page \(html.count) chars, file list \(Self.hasFileList(html)), videos \(videos.count)), so it can't play without saving")
@@ -598,7 +603,7 @@ extension BaiduFiles {
     /// Videos in a folder listing — only files Baidu marks as video (`category: 1`).
     private static func videos(fromItems items: [[String: Any]]) -> [SharedVideo] {
         items.compactMap { item in
-            guard number(item["isdir"]) != 1, number(item["category"]) == 1 || CloudFile.kind(of: item["server_filename"] as? String ?? "") == .video,
+            guard number(item["isdir"]) != 1, number(item["category"]) == 1 || CloudFile.kind(of: item["server_filename"] as? String ?? "") == .video || CloudFile.isAudioTrack(item["server_filename"] as? String ?? ""),
                   let name = item["server_filename"] as? String, let fsID = number(item["fs_id"]) else { return nil }
             return SharedVideo(fsID: String(fsID), name: name, path: item["path"] as? String ?? "",
                                size: number(item["size"]) ?? 0)
@@ -665,7 +670,7 @@ extension BaiduFiles {
     private static func videos(in html: String) -> [SharedVideo] {
         guard let array = jsonArray(after: "\"file_list\":", in: html) else { return [] }
         return array.compactMap { item in
-            guard number(item["isdir"]) != 1, number(item["category"]) == 1 || CloudFile.kind(of: item["server_filename"] as? String ?? "") == .video,
+            guard number(item["isdir"]) != 1, number(item["category"]) == 1 || CloudFile.kind(of: item["server_filename"] as? String ?? "") == .video || CloudFile.isAudioTrack(item["server_filename"] as? String ?? ""),
                   let name = item["server_filename"] as? String, let fsID = number(item["fs_id"]) else { return nil }
             return SharedVideo(fsID: String(fsID), name: name, path: item["path"] as? String ?? "",
                                size: number(item["size"]) ?? 0)

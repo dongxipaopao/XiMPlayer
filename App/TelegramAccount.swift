@@ -498,13 +498,15 @@ import UIKit
         return chat.id
     }
 
-    /// The playable file a message carries: its video, or a document that is one.
+    /// The playable file a message carries: its video, a document that is one, or a song document.
     private func videoFile(of message: Message) -> (id: Int, size: Int64, expectedSize: Int64, name: String)? {
         switch message.content {
         case .messageVideo(let content):
             let file = content.video.video
             return (file.id, file.size, file.expectedSize, content.video.fileName)
-        case .messageDocument(let content) where content.document.mimeType.hasPrefix("video/"):
+        case .messageDocument(let content) where content.document.mimeType.hasPrefix("video/")
+            || content.document.mimeType.hasPrefix("audio/")
+            || CloudFile.isAudioTrack(content.document.fileName):
             let file = content.document.document
             return (file.id, file.size, file.expectedSize, content.document.fileName)
         case .messageAnimation(let content):
@@ -553,15 +555,17 @@ import UIKit
             }
         }
         let firstLine = body.split(separator: "\n").first.map(String.init)?.trimmingCharacters(in: .whitespaces) ?? ""
-        let title = firstLine.isEmpty ? "@\(channel)" : String(firstLine.prefix(80))
+        let file = videoFile(of: message)
+        let title = firstLine.isEmpty ? (file?.name.isEmpty == false ? file!.name : "@\(channel)") : String(firstLine.prefix(80))
         let formatter = DateFormatter()
         formatter.dateFormat = "yyyy-MM-dd"
         let date = message.date > 0 ? formatter.string(from: Date(timeIntervalSince1970: TimeInterval(message.date))) : ""
         return TelegramSignedInPost(
             id: Int(message.id), title: title, text: body, date: date,
-            videoAddress: videoFile(of: message) != nil
+            videoAddress: file != nil
                 ? TelegramSignedIn.videoAddress(channel: channel, messageID: Int(message.id)) : nil,
-            links: links)
+            links: links,
+            isAudio: file.map { CloudFile.isAudioTrack($0.name) } ?? false)
     }
 
     /// Bytes of a downloading file, waiting for them to arrive. A range past

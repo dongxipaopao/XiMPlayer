@@ -90,3 +90,24 @@ private func book(chapters: Int, lines: [String] = ["线路1"]) -> Video {
     #expect(!verdicts.showsVideo(other))
     #expect(defaults.stringArray(forKey: AudioSourceVerdicts.key)?.count == 1)
 }
+
+// A Telegram music album: only its songs queue, titles lose the format, and
+// 「Artist - Year - Album」 splits into artist and album.
+@Test func aMusicAlbumQueuesOnlyItsSongs() throws {
+    let episodes = [
+        Episode(id: "0-0", name: "01. Vertigo.flac", address: "https://pan.quark.cn/s/x?fid=1", flag: "夸克", videoID: "m1"),
+        Episode(id: "0-1", name: "MV.mp4", address: "https://pan.quark.cn/s/x?fid=2", flag: "夸克", videoID: "m1"),
+        Episode(id: "0-2", name: "02. City.flac", address: "https://pan.quark.cn/s/x?fid=3", flag: "夸克", videoID: "m1"),
+    ]
+    let video = Video(id: "m1", name: "U2 - 2026 - Carnaval De Luz (Deluxe)", episodes: episodes, category: "音乐")
+    #expect(AudioSources.isMusic(video: video, episode: episodes[0]))
+    let queue = AudioSources.queue(video: video, from: episodes[2], site: site("@music", "csp_YingxiaTelegram"), origin: origin)
+    #expect(queue.tracks.map(\.title) == ["01. Vertigo", "02. City"])
+    #expect(queue.index == 1)
+    #expect(queue.current?.artists == ["U2"])
+    #expect(queue.current?.album == "2026 - Carnaval De Luz (Deluxe)")
+    // An ordinary title's episode is not music.
+    let film = Video(id: "f1", name: "信号", episodes: episodes)
+    #expect(!AudioSources.isMusic(video: film, episode: episodes[1]))
+    #expect(AudioSources.isMusic(video: film, episode: episodes[0]))
+}

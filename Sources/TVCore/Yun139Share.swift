@@ -139,6 +139,11 @@ public enum Yun139Share {
                 return CloudStreams.Source(url: url, headers: headers, length: Int(file.size), name: file.name)
             }
         }
+        // A song plays only as the file itself (the original above); the present/transcoded
+        // addresses below are video streams and must never answer for it.
+        if CloudFile.isAudioTrack(file.name) {
+            throw TVError.unsupported(L10n.text("139 cloud drive has no online stream for this file. Pick another episode or try later."))
+        }
         if let address = await client.present(share, file: file), let url = URL(string: address) {
             Diagnostics.shared.record(.info, "files", "139 share: content present ok")
             return url
@@ -187,7 +192,7 @@ public enum Yun139Share {
             let folders = (data["caLst"] as? [[String: Any]] ?? []).compactMap { ($0["path"] as? String) ?? ($0["caID"] as? String) ?? ($0["pCaID"] as? String) }.filter { !$0.isEmpty }
             let files = (data["coLst"] as? [[String: Any]] ?? []).compactMap { item -> ShareFile? in
                 guard let coID = item["coID"] as? String, let name = item["coName"] as? String,
-                      CloudFile.kind(of: name) == .video else { return nil }
+                      CloudFile.kind(of: name) == .video || CloudFile.isAudioTrack(name) else { return nil }
                 let size = (item["coSize"] as? Int64) ?? (item["coSize"] as? Int).map(Int64.init) ?? 0
                 return ShareFile(coID: coID, name: name, size: size, folder: folder, presentURL: item["presentURL"] as? String)
             }

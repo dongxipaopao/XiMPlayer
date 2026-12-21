@@ -588,3 +588,38 @@ private final class TelegramStubProtocol: URLProtocol, @unchecked Sendable {
     #expect(list.components(separatedBy: "#").count == 1)
     #expect(list.contains("UC$https://drive.uc.cn/s/abc123?pwd=ab12"))
 }
+
+// A music channel's album post (the U2 FLAC sample): recognized, tagged, and its
+// share expands to song tracks; a film post mentioning music stays a film.
+@Test func telegramMusicPostsAreRecognizedAndTagged() throws {
+    let text = """
+    名称：U2 - 2026 - Carnaval De Luz (Deluxe) (FLAC 24bit 48kHz qobuz
+    描述：爱尔兰最大牌乐队 U2 摇滚新专 豪华版
+    链接：https://pan.quark.cn/s/8b4764f6a0ff
+    📁 大小：1.2GB
+    🏷 标签：#无损音乐 #音乐 #欧美摇滚
+    """
+    let post = TelegramSource.Post(id: 1, title: "U2 - 2026 - Carnaval De Luz (Deluxe) (FLAC 24bit 48kHz qobuz",
+                                   text: text, poster: nil, date: "", video: nil,
+                                   links: [.init(name: "链接", url: "https://pan.quark.cn/s/8b4764f6a0ff")])
+    #expect(TelegramSource.isMusicPost(post))
+    let fields = try TelegramSource.details(post, channel: "music")
+    #expect(fields["vod_tag"]?.string == TelegramSource.musicTag)
+    #expect(fields["vod_name"]?.string?.contains("U2") == true)
+    // A song keeps its format in the episode list; a video loses its extension.
+    #expect(TelegramSource.episodeName("01. Vertigo.flac") == "01. Vertigo.flac")
+    #expect(TelegramSource.episodeName("Album/02. City.mp3") == "02. City.mp3")
+    #expect(TelegramSource.episodeName("第1集.mp4") == "第1集")
+    // A film whose plot mentions music, and an MV post carrying its own video, are not music.
+    let film = TelegramSource.Post(id: 2, title: "音乐之声", text: "名称：音乐之声\n描述：音乐老师的故事\n夸克：https://pan.quark.cn/s/aaaa1111",
+                                   poster: nil, date: "", video: nil,
+                                   links: [.init(name: "夸克", url: "https://pan.quark.cn/s/aaaa1111")])
+    #expect(!TelegramSource.isMusicPost(film))
+    let mv = TelegramSource.Post(id: 3, title: "新歌 MV", text: "新歌 MV #音乐", poster: nil, date: "",
+                                 video: "https://cdn.example.com/mv.mp4", links: [])
+    #expect(!TelegramSource.isMusicPost(mv))
+    // A song attachment is music whatever its caption says.
+    var song = mv; song.audio = true
+    #expect(TelegramSource.isMusicPost(song))
+    #expect(CloudFile.isAudioTrack("a.flac") && CloudFile.isAudioTrack("a.mp3") && !CloudFile.isAudioTrack("a.ape"))
+}

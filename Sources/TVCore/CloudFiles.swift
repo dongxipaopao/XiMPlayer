@@ -32,6 +32,10 @@ public struct CloudFile: Identifiable, Hashable, Codable, Sendable {
     /// Containers that play as the drive stores them: those AVPlayer opens, and those `Remux` repackages for it.
     static func playsOriginal(_ name: String) -> Bool { playsNatively(name) || Remux.handles(name: name) || DiscImage.handles(name: name) }
 
+    /// A song file AVPlayer opens as stored (FLAC, MP3, M4A…): what a music share lists as its tracks.
+    /// APE/OGG/OPUS/WMA are audio too, but no Apple player opens them, so they never list as tracks.
+    public static func isAudioTrack(_ name: String) -> Bool { kind(of: name) == .audio && playsNatively(name) }
+
     /// Containers Apple devices open as they are.
     static func playsNatively(_ name: String) -> Bool {
         ["mp4", "m4v", "mov", "ts", "m2ts", "mts", "m3u8", "mp3", "m4a", "aac", "flac", "wav", "aif", "aiff"]
