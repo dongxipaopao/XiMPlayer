@@ -40,7 +40,8 @@ class Spider(Spider):
         soup = BeautifulSoup('<a href="/one">One</a>', 'html.parser')
         return {'list': [{'vod_id': soup.a['href'], 'vod_name': key + str(AES.block_size)}]}
     def playerContent(self, flag, id, vipFlags):
-        return {'parse': 0, 'url': self.getProxyUrl() + '&id=' + self.selected + '&flag=' + flag}
+        return {'parse': 0, 'url': self.getProxyUrl() + '&id=' + self.selected + '&flag=' + flag,
+                'nested': ['http://127.0.0.1:-1/proxy?do=py&kind=count']}
     def localProxy(self, param):
         self.proxied = getattr(self, 'proxied', 0) + 1
         if param.get('kind') == 'count':
@@ -84,8 +85,11 @@ class Spider(Spider):
                 assert filtered['list'] == [{'vod_id': 'movie-1', 'vod_name': 'area=美国,year=2024'}], filtered
                 assert call({'ids': 'chosen'})['list'] == [{'vod_id': 'chosen', 'vod_name': 'x'}]
                 assert call({'wd': 'key', 'pg': '1'})['list'] == [{'vod_id': '/one', 'vod_name': 'key16'}]
-                url = call({'play': 'opaque', 'flag': 'line'})['url']
+                played = call({'play': 'opaque', 'flag': 'line'})
+                url = played['url']
                 assert '/py-proxy?do=py' in url and url.startswith('http://127.0.0.1:'), url
+                # A hardcoded placeholder proxy address is rebound to this host's real one.
+                assert played['nested'] == [url.split('&')[0] + '&kind=count'], played
                 with urllib.request.urlopen(url, timeout=5) as response:
                     assert response.headers['Content-Type'] == 'application/vnd.apple.mpegurl'
                     assert response.read().decode() == '#EXTM3U\n# chosen line'

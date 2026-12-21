@@ -4,9 +4,11 @@
 Runs with build/PythonHost's interpreter (Scripts/build-python-host.sh), whose site-packages has requests.
 """
 import gzip
+import http.client
 import importlib.util
 import json
 import os
+import re
 import sys
 import tempfile
 import threading
@@ -56,20 +58,63 @@ class Spider(BaseSpider):
 '''
 
 # FongMi's newer proxy: `proxyUrl(params)` for the player, answered by `proxy(params)` with net.stream bodies.
-PROXY_SOURCE = '''import json
+PROXY_SOURCE = '''import json, threading
 from base.spider import Spider as BaseSpider
 class Spider(BaseSpider):
-    def init(self, extend=''): self.origin = json.loads(extend)['origin']
+    def init(self, extend=''):
+        self.origin = json.loads(extend)['origin']
+        self.release = threading.Event()
     def playerContent(self, flag, id, vipFlags):
+        if id == "placeholder":
+            return {"parse": 0, "url": "http://127.0.0.1:-1/proxy?do=py&u=list",
+                    "nested": [["http://127.0.0.1:-1/proxy?u=echo&do=py"],
+                               {"deep": "see http://127.0.0.1:-1/proxy?do=py&u=gen end"}],
+                    "encoded": "http%3A%2F%2F127.0.0.1%3A-1%2Fproxy%3Fdo%3Dpy%26u%3Dlist",
+                    "other": "http://127.0.0.1:-1/proxy?do=bili&aid=1"}
         return {"parse": 0, "url": self.proxyUrl({"u": id})}
     def proxy(self, params):
-        if params["u"] == "gen":
+        kind = params["u"]
+        if kind == "gen":
             def chunks():
                 with self.net.openStream(self.origin + "/list") as upstream:
                     while (chunk := upstream.read(7)) is not None:
                         yield chunk.upper()
             return [200, "text/plain", self.net.stream(chunks())["stream"]]
-        response = self.net.stream(self.origin + "/" + params["u"], {"timeout": 5000})
+        if kind == "manifest":
+            return [200, "application/vnd.apple.mpegurl",
+                    '#EXTM3U\\n#EXT-X-KEY:METHOD=AES-128,URI="http://127.0.0.1:-1/proxy?do=py&u=key"\\n'
+                    'http://127.0.0.1:-1/proxy?u=seg&do=py\\n']
+        if kind == "manifest-stream":
+            def pieces():
+                yield '#EXTM3U\\nhttp://127.0.0.1:-1/pro'
+                yield 'xy?do=py&u=seg\\n'
+            return [200, "application/vnd.apple.mpegurl", pieces()]
+        if kind == "forbidden-hardcoded":
+            response = self.net.stream(self.origin + "/forbidden")
+            return [200, "video/mp4", response["stream"], response["headers"]]
+        if kind == "missing-dict":
+            return self.net.stream(self.origin + "/missing")
+        if kind == "empty":
+            return []
+        if kind == "media-forward":
+            headers = {"Range": params["range"]} if params.get("range") else {}
+            response = self.net.stream(self.origin + "/media", {"headers": headers})
+            return [response["code"], response["contentType"], response["stream"], response["headers"]]
+        if kind == "media-noext":
+            response = self.net.stream(self.origin + "/media-noext")
+            return [200, "application/octet-stream", response["stream"], response["headers"]]
+        if kind == "hinted":
+            return [200, "application/octet-stream", b"playlist-ish"]
+        if kind == "slow":
+            def slow():
+                yield b"first-"
+                self.release.wait(30)
+                yield b"second"
+            return [200, "application/octet-stream", slow()]
+        if kind == "release":
+            self.release.set()
+            return [200, "text/plain", "released"]
+        response = self.net.stream(self.origin + "/" + kind, {"timeout": 5000})
         return [response["code"], response["contentType"], response["stream"], response["headers"]]
 '''
 
@@ -104,6 +149,22 @@ class NetTests(unittest.TestCase):
                     self.answer(200, b'set', [('Set-Cookie', 'sid=abc; Path=/')])
                 elif path == '/missing':
                     self.answer(404, b'gone')
+                elif path == '/forbidden':
+                    self.answer(403, b'nope', [('Content-Type', 'text/html'), ('X-Upstream', 'yes')])
+                elif path == '/media':
+                    body = b'0123456789' * 10
+                    ranged = re.match(r'bytes=(\d+)-(\d*)', self.headers.get('Range', ''))
+                    if ranged:
+                        first = int(ranged.group(1))
+                        last = int(ranged.group(2)) if ranged.group(2) else len(body) - 1
+                        self.answer(206, body[first:last + 1],
+                                    [('Content-Type', 'video/mp4'), ('Accept-Ranges', 'bytes'),
+                                     ('Content-Range', 'bytes %d-%d/%d' % (first, last, len(body)))])
+                    else:
+                        self.answer(200, body, [('Content-Type', 'video/mp4'), ('Accept-Ranges', 'bytes')])
+                elif path in ('/media-noext', '/clip.mp4'):
+                    body = b'\x00\x00\x00\x18ftypisom\x00\x00\x00\x00isomiso2' + b'x' * 64
+                    self.answer(200, body, [('Content-Type', 'application/octet-stream'), ('X-Media', 'noext')])
                 elif path == '/gbk':
                     self.answer(200, '中文'.encode('gbk'), [('Content-Type', 'text/plain; charset=gbk')])
                 else:
@@ -239,6 +300,94 @@ class NetTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.spider.proxyUrl({'do': 'x'})
         self.assertEqual(self.spider.localProxy({}), [404, 'text/plain', ''])
+
+    def proxy_url(self, kind):
+        return self.call('px-' + kind, {'play': kind}, PROXY_SOURCE)['url']
+
+    def test_placeholder_proxy_addresses_are_rebound(self):
+        result = self.call('ph', {'play': 'placeholder'}, PROXY_SOURCE)
+        self.assertRegex(result['url'], r'^http://127\.0\.0\.1:\d+/py-proxy\?do=py&u=list$')
+        self.assertRegex(result['nested'][0][0], r'^http://127\.0\.0\.1:\d+/py-proxy\?do=py&u=echo$')
+        self.assertIn('/py-proxy?do=py&u=gen end', result['nested'][1]['deep'])
+        self.assertIn('%2Fpy-proxy%3Fdo%3Dpy', result['encoded'])
+        self.assertNotIn('-1', result['encoded'])
+        # Another plugin's placeholder is not this host's to rebind.
+        self.assertEqual(result['other'], 'http://127.0.0.1:-1/proxy?do=bili&aid=1')
+        self.assertEqual(host.bind_values({'a': ('http://127.0.0.1:-1/proxy?do=py&x=1',)}, 'http://h/py-proxy?do=py'),
+                         {'a': ['http://h/py-proxy?do=py&x=1']})
+
+    def test_proxy_manifest_addresses_are_rebound(self):
+        for kind in ('manifest', 'manifest-stream'):
+            answer = requests.get(self.proxy_url(kind), timeout=10)
+            self.assertEqual(answer.status_code, 200, kind)
+            self.assertEqual(answer.headers['Content-Type'], 'application/vnd.apple.mpegurl', kind)
+            self.assertNotIn('127.0.0.1:-1', answer.text, kind)
+            self.assertIn('/py-proxy?do=py&u=seg', answer.text, kind)
+            self.assertEqual(int(answer.headers['Content-Length']), len(answer.content), kind)
+        self.assertIn('/py-proxy?do=py&u=key', requests.get(self.proxy_url('manifest'), timeout=10).text)
+
+    def test_proxy_keeps_upstream_error_status_and_headers(self):
+        # The spider labelled its answer 200 video/mp4; upstream said 403, and 403 is what is served.
+        answer = requests.get(self.proxy_url('forbidden-hardcoded'), timeout=10)
+        self.assertEqual((answer.status_code, answer.content), (403, b'nope'))
+        self.assertEqual(answer.headers['X-Upstream'], 'yes')
+        self.assertTrue(answer.headers['Content-Type'].startswith('text/html'), answer.headers)
+        answer = requests.get(self.proxy_url('missing-dict'), timeout=10)  # a net.stream dict as the answer
+        self.assertEqual((answer.status_code, answer.content), (404, b'gone'))
+        self.assertEqual(requests.get(self.proxy_url('empty'), timeout=10).status_code, 404)
+
+    def test_proxy_streams_without_serializing_other_requests(self):
+        url = urlsplit(self.proxy_url('slow'))
+        connection = http.client.HTTPConnection(url.hostname, url.port, timeout=10)
+        connection.request('GET', url.path + '?' + url.query)
+        answer = connection.getresponse()
+        self.assertEqual(answer.status, 200)
+        # The first chunk arrives while the generator is still blocked: nothing is buffered whole,
+        # and no lock is held over the stream, so another proxy request answers meanwhile.
+        self.assertEqual(answer.read(6), b'first-')
+        self.assertEqual(requests.get(self.proxy_url('list'), timeout=10).status_code, 200)
+        self.assertEqual(requests.get(self.proxy_url('release'), timeout=10).text, 'released')
+        self.assertEqual(answer.read(), b'second')
+        connection.close()
+
+    def test_proxy_ranges_slice_streams_and_forward_to_the_spider(self):
+        media = self.proxy_url('media')
+        answer = requests.get(media, headers={'Range': 'bytes=10-19'}, timeout=10)
+        self.assertEqual((answer.status_code, answer.content), (206, b'0123456789'))
+        self.assertEqual(answer.headers['Content-Range'], 'bytes 10-19/100')
+        self.assertEqual(answer.headers['Accept-Ranges'], 'bytes')
+        answer = requests.get(media, headers={'Range': 'bytes=-5'}, timeout=10)
+        self.assertEqual((answer.status_code, answer.content), (206, b'56789'))
+        self.assertEqual(answer.headers['Content-Range'], 'bytes 95-99/100')
+        answer = requests.get(media, headers={'Range': 'bytes=200-'}, timeout=10)
+        self.assertEqual(answer.status_code, 416)
+        self.assertEqual(answer.headers['Content-Range'], 'bytes */100')
+        # A spider that forwards params['range'] upstream gets its 206 passed through, not re-sliced.
+        answer = requests.get(self.proxy_url('media-forward'), headers={'Range': 'bytes=10-19'}, timeout=10)
+        self.assertEqual((answer.status_code, answer.content), (206, b'0123456789'))
+        self.assertEqual(answer.headers['Content-Range'], 'bytes 10-19/100')
+        answer = requests.head(media, timeout=10)
+        self.assertEqual((answer.status_code, answer.headers['Content-Length'], answer.content), (200, '100', b''))
+        self.assertEqual(answer.headers['Content-Type'], 'video/mp4')
+
+    def test_proxy_mime_hint_and_sniffing(self):
+        # Extensionless media labelled octet-stream: the ftyp box says what it is.
+        answer = requests.get(self.proxy_url('media-noext'), timeout=10)
+        self.assertEqual(answer.headers['Content-Type'], 'video/mp4')
+        self.assertEqual(answer.headers['X-Media'], 'noext')
+        self.assertIn(b'ftypisom', answer.content)
+        # An explicit type hint in the proxy parameters wins over a generic label.
+        answer = requests.get(self.proxy_url('hinted') + '&type=m3u8', timeout=10)
+        self.assertEqual(answer.headers['Content-Type'], 'application/vnd.apple.mpegurl')
+        # net.stream/openStream hint from the address when upstream labels generically.
+        streamed = self.spider.net.stream(self.origin + '/clip.mp4')
+        self.assertEqual(streamed['contentType'], 'video/mp4')
+        streamed['stream'].close()
+        with self.spider.net.openStream(self.origin + '/clip.mp4') as stream:
+            self.assertEqual(stream.contentType, 'video/mp4')
+        self.assertEqual(host._sniff_mime(b'\x1a\x45\xdf\xa3' + b'x' * 32), 'video/x-matroska')
+        self.assertEqual(host._sniff_mime(b'#EXTM3U\n'), 'application/vnd.apple.mpegurl')
+        self.assertEqual(host._param_mime_hint({'format': 'mkv'}), 'video/x-matroska')
 
     def test_open_stream_reads_chunks(self):
         with self.spider.net.openStream(self.origin + '/list', {'headers': {'Accept-Encoding': 'gzip'}}) as stream:

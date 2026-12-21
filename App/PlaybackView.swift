@@ -314,15 +314,13 @@ import IOKit.pwr_mgt
     private(set) var lines: [Channel] = []
     private(set) var line = 0
     private var triedLines: Set<Int> = []
-    /// When the line playing became ready. One that isn't ready after `lineWait` gives way to the next, as one that
-    /// fails does: a dead IPTV address can keep AVPlayer waiting a minute before it says so.
+    /// When the line playing became ready. One that isn't ready in time gives way to the next, as one that
+    /// fails does: a dead IPTV address can keep AVPlayer waiting a minute before it says so. How long that
+    /// is — and how long a line may stay silent inside it — is `LocalAccelProxy.startWait` and
+    /// `startSilentCheck`: tightened where another line can play the episode, the full wait through a
+    /// loopback accelerator, whose first bytes are slow without being dead.
     private var lineReadyAt: ContinuousClock.Instant?
     private var lineWatch: Task<Void, Never>?
-    static let lineWait: Duration = .seconds(10)
-    /// A single line that isn't ready by now gives way to another source: long enough for a slow network.
-    static let sourceWait: Duration = .seconds(25)
-    /// How long a line may stay silent (no bytes received at all) before the next line is tried.
-    static let silentWait: Duration = .seconds(12)
     /// The sound tracks of a file that groups none of them (`UngroupedAudio`), for the player's Audio choice, and the
     /// one playing. Empty when AVFoundation offers the choice itself, or there is none.
     private(set) var audioChoices: [UngroupedAudio.Choice] = []
@@ -598,9 +596,12 @@ import IOKit.pwr_mgt
     private func reopenIfSilent(_ item: AVPlayerItem, received: Int64, channel: Channel, url: URL, generation active: UUID) -> Bool {
         // Every on-demand stream is watched, catalog lines included: a 夸克高速 line that stalls mid-episode
         // with no error used to sit buffering for ever, because only drive files and multi-address channels
-        // were watched. With another line or source to fall back on the wait is shorter.
+        // were watched. With another line or source to fall back on the wait is shorter — except through a
+        // loopback accelerator (`LocalAccelProxy`), whose slow stretches are its own threads working and
+        // which keeps the full 25 s; the episode's own address names it after repackaging hid it.
         guard !isLive, !savedDownload, hasTimeline else { return false }
-        let limit: TimeInterval = lines.count > 1 || onSourceExhausted != nil ? 12 : SilentStall.limit
+        let limit = LocalAccelProxy.silentLimit(hasFallback: lines.count > 1 || onSourceExhausted != nil,
+                                                localProxy: LocalAccelProxy.isProxy(anyOf: channel.url, url))
         let waiting = item.status == .readyToPlay && player.timeControlStatus == .waitingToPlayAtSpecifiedRate
             && player.reasonForWaitingToPlay == .toMinimizeStalls && pendingResume == nil && !restoringPosition && !seekingSegment
         guard silentStall.update(waiting: waiting, received: received, now: ProcessInfo.processInfo.systemUptime, limit: limit) else { return false }
@@ -616,7 +617,11 @@ import IOKit.pwr_mgt
     private func reopenIfFrozen(_ item: AVPlayerItem, channel: Channel, url: URL, generation active: UUID) -> Bool {
         guard !isLive, !savedDownload, hasTimeline else { return false }
         let chosen = ProgressStallLimit.seconds(UserDefaults.standard.double(forKey: ProgressStallLimit.key))
-        let limit = lines.count > 1 || onSourceExhausted != nil ? min(chosen, 15) : chosen
+        // Tightened where another line or source can play it, the chosen wait through a loopback
+        // accelerator (`LocalAccelProxy`), as with the byte watch above.
+        let limit = LocalAccelProxy.progressLimit(chosen: chosen,
+                                                  hasFallback: lines.count > 1 || onSourceExhausted != nil,
+                                                  localProxy: LocalAccelProxy.isProxy(anyOf: channel.url, url))
         let waiting = item.status == .readyToPlay && player.timeControlStatus != .paused && !loading
             && pendingResume == nil && !restoringPosition && !seekingSegment
         let current = player.currentTime().seconds
@@ -1237,12 +1242,17 @@ import IOKit.pwr_mgt
         let activeGeneration = generation
         lineReadyAt = nil
         if !savedDownload {
-            let wait = lines.count > 1 ? Self.lineWait : Self.sourceWait
+            // A loopback accelerator gets the full wait and no silent check inside it: its first
+            // bytes wait on its own download threads, and 12 s of nothing from it is a slow start,
+            // not the dead host the check exists for (`LocalAccelProxy`).
+            let localProxy = LocalAccelProxy.isProxy(channel.url)
+            let multipleLines = lines.count > 1
+            let wait = Duration.seconds(LocalAccelProxy.startWait(hasMultipleLines: multipleLines, localProxy: localProxy))
             lineWatch = Task { [weak self] in
-                // A source that never sends a byte (the host doesn't answer) gives way after `silentWait`; one that has
+                // A source that never sends a byte (the host doesn't answer) gives way at the silent check; one that has
                 // started sending gets the full wait. With no next line and no other source either, the wait ends in
                 // an error the viewer can retry or leave from, never in "still connecting" forever (tvbox 玩偶).
-                let first = min(wait, Self.silentWait)
+                let first = Duration.seconds(LocalAccelProxy.startSilentCheck(hasMultipleLines: multipleLines, localProxy: localProxy))
                 try? await Task.sleep(for: first)
                 guard let self, !Task.isCancelled, self.generation == activeGeneration, self.lineReadyAt == nil, self.error == nil else { return }
                 if first < wait, self.transfer.received > 0 {
@@ -1289,7 +1299,12 @@ import IOKit.pwr_mgt
             // listening took six seconds and then a restart. A stream not yet looked at is looked at before it plays (its
             // playlist and first segment, as the repackaging does anyway); the answer is kept, so the next play of it
             // starts straight away, repackaged or as it is.
-            if Self.mayBeSegmentedHLS(address), HEVCTransportMemory.verdict(address) != false, !Remux.isRemuxed(address) {
+            // Not through a loopback accelerator: its extensionless address is a file, and the
+            // look below would fetch that file whole, as a playlist, ahead of the first frame.
+            // A playlist behind one that really needs repackaging is still caught while it plays
+            // (`checkSegmentedPicture`).
+            if Self.mayBeSegmentedHLS(address), HEVCTransportMemory.verdict(address) != false, !Remux.isRemuxed(address),
+               !LocalAccelProxy.isProxy(address) {
                 if HEVCTransportMemory.verdict(address) == nil { self.note(L10n.text("Connecting to %@", Self.server(address.host()))) }
                 let remuxed = try? await HLSRemux.open(address, headers: channel.headers, hevcOnly: true)
                 guard self.generation == activeGeneration, !Task.isCancelled else { if let remuxed { Remux.stop(remuxed) }; return }
@@ -1393,7 +1408,11 @@ import IOKit.pwr_mgt
             Task { if let seconds = try? await asset.load(.duration).seconds { CloudStreams.setDuration(seconds, for: url) } }
         }
         if url.scheme == CENCStreams.scheme { item.preferredForwardBufferDuration = CENCStreams.forwardBufferDuration }
-        else if !isLive { item.preferredForwardBufferDuration = 20 }
+        // Through a loopback accelerator AVPlayer keeps its own buffer: asking it to hold 20 s
+        // ahead makes it fetch against the accelerator's threads before the first frame, which
+        // is the prefetch that starved the start. The episode's address names the proxy after
+        // repackaging or the cloud stream hid it.
+        else if !isLive, !LocalAccelProxy.isProxy(anyOf: channel.url, url) { item.preferredForwardBufferDuration = 20 }
         item.textStyleRules = Self.subtitleRules()
         subtitles.attach(item)
         #if DEBUG
@@ -1593,7 +1612,11 @@ import IOKit.pwr_mgt
                 // is a black picture. It gets ten seconds of play (not six) for a slow start.
                 let repackaged = Remux.isRemuxed(url)
                 if state == .playing, !drawn, !repackaged, budget.played + 1 >= PictureWaitBudget.playTicks { trusted = await Self.mayBeHEVC(video) }
-                switch budget.tick(playing: state == .playing, waiting: state == .waitingToPlayAtSpecifiedRate, frameDrawn: drawn, trustedWithoutFrames: trusted, stallTicks: self.lines.count > 1 || self.onSourceExhausted != nil ? 48 : PictureWaitBudget.stallTicks) {
+                // Buffering without a picture: tightened to 12 s where another line or source can
+                // play it, the full 20 s through a loopback accelerator (`LocalAccelProxy`).
+                let stallTicks = LocalAccelProxy.pictureStallTicks(hasFallback: self.lines.count > 1 || self.onSourceExhausted != nil,
+                                                                   localProxy: LocalAccelProxy.isProxy(anyOf: channel.url, url))
+                switch budget.tick(playing: state == .playing, waiting: state == .waitingToPlayAtSpecifiedRate, frameDrawn: drawn, trustedWithoutFrames: trusted, stallTicks: stallTicks) {
                 case .waiting: continue
                 case .reveal: self.revealPicture(); return
                 case .failNoDrawnFrame where repackaged && budget.played < 40: continue

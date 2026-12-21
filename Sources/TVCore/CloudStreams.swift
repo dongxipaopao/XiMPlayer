@@ -75,9 +75,11 @@ public enum CloudStreams {
     }
 
     /// A playable address for `source`. `refresh` resolves the file again when its CDN link expires. `parallel` caps
-    /// the connections it reads ahead on; a proxy that downloads each request with its own threads wants one.
+    /// the connections it reads ahead on; a proxy that downloads each request with its own threads wants few, so a
+    /// loopback accelerator (`LocalAccelProxy`) is capped there whatever its drive's thread count says.
     public static func register(_ source: Source, parallel: Int? = nil, refresh: @escaping @Sendable () async -> Source?) -> URL {
-        register(source, session: CloudByteStream.session, parallel: parallel ?? DriveThreads.drive(for: source.url)?.count ?? CloudByteStream.parallel, refresh: refresh)
+        let wanted = parallel ?? DriveThreads.drive(for: source.url)?.count ?? CloudByteStream.parallel
+        register(source, session: CloudByteStream.session, parallel: LocalAccelProxy.cappedParallel(wanted, for: source.url), refresh: refresh)
     }
     static func register(_ source: Source, session: URLSession, parallel: Int = CloudByteStream.parallel,
                          refresh: @escaping @Sendable () async -> Source?) -> URL {
@@ -428,10 +430,14 @@ actor CloudByteStream {
         self.source = source; self.session = session; self.refresh = refresh; host = source.url.host()
         connections = max(1, parallel)
         mostConnections = connections
-        ceiling = connections > 1 ? min(DriveThreads.limit, max(connections, CloudDevice.maxConnections)) : 1
+        // A stream held to a couple of connections — a loopback accelerator's, a bundle proxy's —
+        // stays there: it neither bursts nor grows past what it was held to, however far behind
+        // playback it falls. Only a drive's own stream (six or more) bursts and grows.
+        ceiling = connections > LocalAccelProxy.parallel
+            ? min(DriveThreads.limit, max(connections, CloudDevice.maxConnections)) : connections
         self.rewritesSampleEntries = rewritesSampleEntries
         sourceLength = source.length
-        burstable = parallel > 1
+        burstable = parallel >= CloudByteStream.parallel
         burst = burstable ? Date() : nil
     }
 

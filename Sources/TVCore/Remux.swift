@@ -220,7 +220,13 @@ public enum Remux {
         }
         probe.close()
         let source = CloudStreams.Source(url: url, headers: headers, length: Int(probe.length), name: url.lastPathComponent)
-        return CloudRemuxSource(stream: CloudByteStream(source: source, session: chunks, rewritesSampleEntries: false, refresh: { nil }))
+        // A loopback accelerator downloads behind its address on its own threads: read it on
+        // `LocalAccelProxy.parallel` connections, not the drive's six bursting past them.
+        let parallel = LocalAccelProxy.cappedParallel(CloudByteStream.parallel, for: url)
+        if parallel < CloudByteStream.parallel {
+            Diagnostics.shared.record(.info, "remux", "local accel proxy; reading on \(parallel) connections")
+        }
+        return CloudRemuxSource(stream: CloudByteStream(source: source, session: chunks, parallel: parallel, rewritesSampleEntries: false, refresh: { nil }))
     }
 
     /// Whether an address is a server inside this app that doesn't name the file it sends: a plugin's own
@@ -247,7 +253,13 @@ public enum Remux {
         }
         probe.close()
         let source = CloudStreams.Source(url: url, headers: headers, length: Int(probe.length), name: url.lastPathComponent)
-        return CloudRemuxSource(stream: CloudByteStream(source: source, session: chunks, rewritesSampleEntries: false, refresh: { nil }))
+        // As in `httpSource`: a loopback accelerator is read on few connections, so its own
+        // threads feed the first frame instead of competing with this app's read-ahead.
+        let parallel = LocalAccelProxy.cappedParallel(CloudByteStream.parallel, for: url)
+        if parallel < CloudByteStream.parallel {
+            Diagnostics.shared.record(.info, "remux", "local accel proxy; reading on \(parallel) connections")
+        }
+        return CloudRemuxSource(stream: CloudByteStream(source: source, session: chunks, parallel: parallel, rewritesSampleEntries: false, refresh: { nil }))
     }
 
     /// A file on this device.

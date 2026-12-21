@@ -116,6 +116,32 @@ def _headers(response):
     return headers
 
 
+_MIME_BY_EXT = {
+    'mp4': 'video/mp4', 'm4v': 'video/mp4', 'mov': 'video/quicktime', 'mkv': 'video/x-matroska',
+    'webm': 'video/webm', 'ts': 'video/mp2t', 'm2ts': 'video/mp2t', 'mts': 'video/mp2t',
+    'm3u8': 'application/vnd.apple.mpegurl', 'mpd': 'application/dash+xml',
+    'mp3': 'audio/mpeg', 'm4a': 'audio/mp4', 'aac': 'audio/aac', 'flac': 'audio/flac',
+    'wav': 'audio/wav', 'ogg': 'audio/ogg', 'ogv': 'video/ogg', 'avi': 'video/x-msvideo',
+    'flv': 'video/x-flv', 'wmv': 'video/x-ms-wmv', 'vtt': 'text/vtt',
+    'jpg': 'image/jpeg', 'jpeg': 'image/jpeg', 'png': 'image/png', 'gif': 'image/gif',
+    'webp': 'image/webp', 'pdf': 'application/pdf', 'json': 'application/json',
+}
+_GENERIC_MIME = {'', 'application/octet-stream', 'binary/octet-stream', 'application/x-download',
+                 'application/unknown', '*/*', 'text/plain'}
+
+
+def _mime_hint(url, content_type):
+    """A stream's MIME type: upstream's own label, unless it is generic (or text/plain on media),
+    in which case the address's extension hints at it. Extensionless addresses keep upstream's
+    label; host.py sniffs their first bytes when serving them."""
+    label = str(content_type or '').strip()
+    if label.split(';', 1)[0].strip().lower() not in _GENERIC_MIME and '/' in label:
+        return label
+    path = urlsplit(str(url or '')).path
+    extension = path.rsplit('.', 1)[-1].lower() if '.' in path.rsplit('/', 1)[-1] else ''
+    return _MIME_BY_EXT.get(extension) or label or 'application/octet-stream'
+
+
 def _read_json(path):
     try:
         with open(path, encoding='utf-8') as stream:
@@ -286,7 +312,7 @@ class Net:
 
     def openStream(self, url, options=None):
         """An upstream body to read in chunks, as it arrives. Close it when done (`with`)."""
-        return _Stream(self._send(url, {} if options is None else options, stream=True))
+        return _Stream(self._send(url, {} if options is None else options, stream=True), url)
 
     def stream(self, source, options=None):
         """A body for a proxy answer, `[r['code'], r['contentType'], r['stream'], r['headers']]`, that reaches the player as
@@ -295,7 +321,8 @@ class Net:
         if isinstance(source, str):
             response = self._send(source, {} if options is None else options, stream=True)
             return {'code': response.status_code, 'headers': _headers(response),
-                    'contentType': response.headers.get('Content-Type') or 'application/octet-stream', 'stream': response}
+                    'contentType': _mime_hint(response.url or source, response.headers.get('Content-Type')),
+                    'stream': response}
         if options:
             raise TypeError('Stream body does not accept request options')
         if isinstance(source, (bytes, bytearray, memoryview, dict)) or not hasattr(source, '__iter__'):
@@ -390,11 +417,12 @@ class Net:
 class _Stream:
     """`net.openStream`: `read(size)` answers the next bytes, None at the end. host.py can also pass it on as a body."""
 
-    def __init__(self, response):
+    def __init__(self, response, url=None):
         self._response = response
         self.code = response.status_code
         self.headers = _headers(response)
-        self.contentType = response.headers.get('Content-Type') or ''
+        self.url = response.url or url or ''
+        self.contentType = _mime_hint(self.url, response.headers.get('Content-Type'))
 
     def read(self, size=65536):
         if isinstance(size, bool) or not isinstance(size, int) or not 1 <= size <= 1048576:
