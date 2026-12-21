@@ -212,6 +212,12 @@ private func resolver(_ providers: [any MusicStreamProvider], health: MusicHealt
         #"{"code":200,"songs":[{"id":108914,"duration":267946,"album":{"picUrl":"https://p1.music.126.net/a.jpg"}}]}"#.utf8)))
     #expect(details["108914"]?.duration == 267.946)
     #expect(details["108914"]?.artwork?.absoluteString == "https://p1.music.126.net/a.jpg?param=300y300")
+    // NetEase's own legacy search answer: numeric ids, artists and duration in place.
+    let direct = try NeteaseMusicCatalog.parseDirect(try JSONDecoder().decode(JSONValue.self, from: Data(
+        #"{"code":200,"result":{"songs":[{"id":108914,"name":"江南","artists":[{"name":"林俊杰"}],"album":{"name":"第二天堂"},"duration":267946}]}}"#.utf8)))
+    #expect(direct.map(\.id) == ["netease:108914"])
+    #expect(direct[0].artists == ["林俊杰"] && direct[0].album == "第二天堂" && direct[0].duration == 267.946)
+    #expect(throws: MusicProviderError.self) { try NeteaseMusicCatalog.parseDirect(try JSONDecoder().decode(JSONValue.self, from: Data(#"{"code":-460}"#.utf8))) }
 }
 
 @Test func aChannelScriptsAnswerBecomesAStreamOrANamedFailure() throws {
