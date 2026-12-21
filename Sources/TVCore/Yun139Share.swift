@@ -1,4 +1,5 @@
 import CommonCrypto
+import Compression
 import CryptoKit
 import Foundation
 
@@ -168,8 +169,7 @@ public enum Yun139Share {
         func check(_ share: Address) async {
             // Advisory only: guest route lists directly; no-data here must not block play.
             guard let answer = try? await post("/richlifeApp/devapp/IOutLink/getOutLinkGeneral",
-                                        ["getOutLinkGeneralReq": ["linkID": share.id],
-                                         "commonAccountInfo": ["account": "", "accountType": 1]]),
+                                        ["getOutLinkGeneralReq": ["linkID": share.id, "isPasswd": 1, "account": ""]]),
                   let data = answer["data"] as? [String: Any] else { return }
             _ = data["isPasswd"]
         }
@@ -184,7 +184,7 @@ public enum Yun139Share {
                 Diagnostics.shared.record(.info, "files", "139 share: listing \(folder.prefix(20)) refused: \(message)")
                 throw TVError.unsupported(L10n.text("139 cloud drive didn't return this share's files. The link may have expired."))
             }
-            let folders = (data["caLst"] as? [[String: Any]] ?? []).compactMap { $0["pCaID"] as? String }.filter { !$0.isEmpty }
+            let folders = (data["caLst"] as? [[String: Any]] ?? []).compactMap { ($0["path"] as? String) ?? ($0["caID"] as? String) ?? ($0["pCaID"] as? String) }.filter { !$0.isEmpty }
             let files = (data["coLst"] as? [[String: Any]] ?? []).compactMap { item -> ShareFile? in
                 guard let coID = item["coID"] as? String, let name = item["coName"] as? String,
                       CloudFile.kind(of: name) == .video else { return nil }
@@ -195,7 +195,7 @@ public enum Yun139Share {
         }
 
         func present(_ share: Address, file: ShareFile) async -> String? {
-            let payload: [String: Any] = ["getContentInfoFromOutLinkReq": ["contentId": file.coID, "linkID": share.id, "account": ""],
+            let payload: [String: Any] = ["getContentInfoFromOutLinkReq": ["contentId": file.coID, "linkID": share.id, "account": "", "passwd": share.passcode],
                                           "commonAccountInfo": ["account": "", "accountType": 1]]
             guard let answer = try? await post("/richlifeApp/devapp/IOutLink/getContentInfoFromOutLink", payload),
                   let data = answer["data"] as? [String: Any],
@@ -276,9 +276,21 @@ public enum Yun139Share {
         guard let blob = Data(base64Encoded: text), blob.count > kCCBlockSizeAES128 else { return nil }
         let iv = blob.prefix(kCCBlockSizeAES128)
         guard let plain = crypt(blob.dropFirst(kCCBlockSizeAES128), operation: kCCDecrypt, iv: iv) else { return nil }
+        if plain.count > 2, plain[0] == 0x1f, plain[1] == 0x8b, let inflated = gunzip(plain) {
+            return String(decoding: inflated, as: UTF8.self)
+        }
         return String(decoding: plain, as: UTF8.self)
     }
 
+    static func gunzip(_ data: Data) -> Data? {
+        var out = Data(); var src = [UInt8](data.dropFirst(10))
+        // strip gzip trailer
+        if src.count > 8 { src = Array(src.dropLast(8)) }
+        var dst = [UInt8](repeating: 0, count: max(data.count * 8, 65536))
+        let n = compression_decode_buffer(&dst, dst.count, &src, src.count, nil, COMPRESSION_ZLIB)
+        guard n > 0 else { return nil }
+        out.append(dst, count: n); return out
+    }
     private static func crypt(_ data: Data, operation: Int, iv: Data) -> Data? {
         let key = Data(cipherKey.utf8)
         var output = Data(count: data.count + kCCBlockSizeAES128)
