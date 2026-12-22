@@ -74,6 +74,14 @@ import TVCore
     private(set) var liveIDs: Set<String> = []
     private(set) var liveList: [Channel] = []
     private func refreshLiveList() { liveList = liveGroup == nil ? liveAll : liveAll.filter { $0.group == liveGroup } }
+    /// R28, live list sideways swipe: the group a swipe lands on. All (nil) is the first stop, then
+    /// each group in playlist order, wrapping at both ends; a swipe left steps forward, right back.
+    static func steppedLiveGroup(current: String?, groups: [String], delta: Int) -> String? {
+        guard !groups.isEmpty else { return nil }
+        let stops: [String?] = [nil] + groups.map { $0 }
+        let at = stops.firstIndex(of: current) ?? 0
+        return stops[(at + delta % stops.count + stops.count) % stops.count]
+    }
     /// Live channels and groups the viewer deleted from the lists: hidden on this device, per profile and per playlist.
     /// The playlist itself is never changed, so a refresh does not bring them back; "Restore" in the playlist's page does.
     struct LiveHidden: Codable, Equatable {

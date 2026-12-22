@@ -150,6 +150,15 @@ struct PlayerChannelsPanel: View {
                 }
                 .frame(width: portrait ? geo.size.width * 0.64 : geo.size.width / 3)
                 .background(Color(white: 0.08).opacity(0.92))
+                // R28: swipe sideways in the list to change group (left: next, right: previous,
+                // All included, wrapping), as on the channels page. The lists' vertical scrolling
+                // is untouched: only a clearly sideways drag past the threshold steps a group.
+                .simultaneousGesture(DragGesture(minimumDistance: 40).onEnded { value in
+                    guard groups.count > 1, abs(value.translation.width) > 70,
+                          abs(value.translation.width) > abs(value.translation.height) * 1.5 else { return }
+                    group = Store.steppedLiveGroup(current: group, groups: groups,
+                                                   delta: value.translation.width < 0 ? 1 : -1)
+                })
             }
         }
         .ignoresSafeArea()

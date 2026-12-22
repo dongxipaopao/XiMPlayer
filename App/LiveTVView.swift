@@ -315,6 +315,17 @@ struct LiveChannelsView: View {
             }.pageContainer()
         }
         .screenBackdrop()
+        #if !os(tvOS)
+        // R28: swipe sideways in the channel list to change group (left: next, right: previous,
+        // All included, wrapping). Vertical scrolling and the chips' own sideways scroll keep
+        // working: only a clearly sideways drag that ends past the threshold steps a group.
+        .simultaneousGesture(DragGesture(minimumDistance: 40).onEnded { value in
+            guard groups.count > 1, value.startLocation.x > 24, abs(value.translation.width) > 70,
+                  abs(value.translation.width) > abs(value.translation.height) * 1.5 else { return }
+            group = Store.steppedLiveGroup(current: group, groups: groups,
+                                           delta: value.translation.width < 0 ? 1 : -1)
+        })
+        #endif
         // The Discover tab's Live tile opens this page on Apple TV. Its top row has no button left of the magnifier,
         // so the magnifier stays reachable by the engine as before (T600).
         .tvSearchEntry(text: $query, prompt: L10n.text("Search channels"), lift: 92)
@@ -710,8 +721,19 @@ struct LiveRail: View {
             qaPlayerPost("rail move \(direction) focus=\(focus ?? "nil")")
             #endif
             switch direction {
-            // Right drops focus off the buttons (focus reads nil): set it by name whatever it was, unless already on a category.
-            case .right: if focus?.hasPrefix("g:") != true { focusGroup("g:" + (store.liveGroup ?? "")) }
+            // Right drops focus off the buttons (focus reads nil): set it by name whatever it was.
+            // R28: right again while on the category column steps to the next group (All included,
+            // wrapping) and stays on the category column, so repeated right swipes cycle the groups;
+            // left still returns to the channels, and left again still leaves for the sections.
+            case .right:
+                if focus?.hasPrefix("g:") == true {
+                    let next = Store.steppedLiveGroup(current: store.liveGroup, groups: groups, delta: 1)
+                    pinned = nil
+                    store.liveGroup = next
+                    focusGroup("g:" + (next ?? ""))
+                } else {
+                    focusGroup("g:" + (store.liveGroup ?? ""))
+                }
             case .left:
                 // On a category (or nowhere): back to the channels. Only a press with the focus already settled on a
                 // channel for over a second leaves for the sections (a swipe that just crossed over must not).
