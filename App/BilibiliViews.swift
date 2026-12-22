@@ -2228,7 +2228,7 @@ struct BilibiliEntryView: View {
     @State private var previewFailures = 0
     @State private var lastPreview = Date.distantPast
 
-    private enum EntryFocus: Hashable { case tab(BilibiliHome.Category), card(String) }
+    private enum EntryFocus: Hashable { case tab(BilibiliHome.Category), swipeVideos, card(String) }
     #endif
 
     var body: some View {
@@ -2260,6 +2260,31 @@ struct BilibiliEntryView: View {
                         }
                     }
                 }
+                #endif
+                // 刷视频: one tap into this category's feed at the first video; from there the
+                // player's up/down step (swipe on iOS, remote on tvOS) walks the same list.
+                HStack(spacing: 12) {
+                    Button {
+                        if let first = videos.first { Task { await open(first) } }
+                    } label: {
+                        Label(L10n.text("Swipe Videos"), systemImage: "rectangle.stack.fill")
+                        #if os(tvOS)
+                            .font(.system(size: 30, weight: .semibold))
+                            .frame(maxWidth: .infinity).frame(height: 64)
+                        #endif
+                    }
+                    #if os(tvOS)
+                    .buttonStyle(BilibiliTVTabStyle(selected: true))
+                    .focused($focus, equals: .swipeVideos)
+                    #else
+                    .buttonStyle(.borderedProminent)
+                    #endif
+                    .disabled(videos.isEmpty || loading || opening != nil)
+                    .accessibilityIdentifier("bilibili.swipeVideos")
+                    Spacer(minLength: 0)
+                }
+                #if os(tvOS)
+                .focusSection()
                 #endif
                 if category == .subscriptions {
                     BilibiliCreatorStrip(selected: $creator)
