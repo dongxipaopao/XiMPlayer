@@ -307,14 +307,17 @@ struct DiscoverLibraryView: View {
                     }
                     .glassPill()
                     .focused($tvFocus, equals: .source)
-                    .onMoveCommand { direction in
+                    // R29: with no hero titles this handler consumed Down and moved nowhere —
+                    // focus was locked on the capsule, the shelves below unreachable. Without
+                    // a hero the engine moves by itself (and the magnifier stays reachable).
+                    .onMoveCommand(perform: featured.isEmpty ? nil : { direction in
                         // Right is the magnifier's only entrance (Dong, T599): arm it first, then focus it a tick
                         // later, once the focusable change has landed.
                         if direction == .right { searchArmed = true; Task { @MainActor in tvFocus = .search } }
                         else if direction == .down, heroShown, !featured.isEmpty {
                             tvFocus = .page(featured.firstIndex { $0.key == heroState.id } ?? 0)
                         }
-                    }
+                    })
                     .accessibilityLabel(L10n.text("Switch Source"))
                     .accessibilityValue(sourceTitle)
                     .accessibilityIdentifier("discover.source")
@@ -328,13 +331,14 @@ struct DiscoverLibraryView: View {
                     .focused($tvFocus, equals: .search)
                     // Out of the focus graph until the capsule arms it (Dong, T599): Up and Down moves skip it, they
                     // never enter, so there is nothing to bounce back. With no capsule it stays reachable, as before.
-                    .focusable(onSwitchSource == nil || searchArmed)
-                    .onMoveCommand { direction in
+                    // With no hero titles the capsule cannot arm it (its handler is off, above), so it stays reachable too.
+                    .focusable(onSwitchSource == nil || searchArmed || featured.isEmpty)
+                    .onMoveCommand(perform: featured.isEmpty ? nil : { direction in
                         if direction == .left, onSwitchSource != nil { tvFocus = .source }
                         else if direction == .down, heroShown, !featured.isEmpty {
                             tvFocus = .page(featured.firstIndex { $0.key == heroState.id } ?? 0)
                         }
-                    }
+                    })
                     .accessibilityLabel(L10n.text("Search Catalog"))
                     .accessibilityIdentifier("discover.home.search")
                     .padding(.trailing, 50)
@@ -370,7 +374,7 @@ struct DiscoverLibraryView: View {
         // Entering the page lands on the source capsule (the magnifier only when there is no source switch), once (T476).
         // defaultFocus makes the engine's own first pick that button, so nothing moves afterwards and the page
         // does not shift when a later correction lands.
-        .defaultFocus($tvFocus, discoverSwitched?.wrappedValue == true && heroShown ? DiscoverTVFocus.page(0)
+        .defaultFocus($tvFocus, discoverSwitched?.wrappedValue == true && heroShown && !featured.isEmpty ? DiscoverTVFocus.page(0)
                       : (onSwitchSource != nil ? DiscoverTVFocus.source : DiscoverTVFocus.search))
         // After a source switch the first cover takes focus (Dong, T581): the hero loads after the page appears, so the
         // move waits for it and is retried once, as the Back-chain moves are.
