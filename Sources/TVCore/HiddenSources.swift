@@ -29,7 +29,16 @@ import Observation
         EpisodeSkipSettings.scope(origin: site.origin(or: origin), source: site.sourceKey, video: "")
     }
 
-    public func contains(_ site: Site, origin: URL) -> Bool { lookup.contains(key(site, origin: origin)) }
+    /// Xunlei hidden at the viewer's request (R6, reaffirmed R28): a source that is Xunlei —
+    /// by name, key or api class — never lists or searches, whatever the saved hides say.
+    /// The subscription entry and account data stay untouched; only the showing stops.
+    public static func isXunlei(_ site: Site) -> Bool {
+        [site.name, site.key, site.api].contains { $0.contains("迅雷") || $0.lowercased().contains("xunlei") }
+    }
+
+    public func contains(_ site: Site, origin: URL) -> Bool {
+        Self.isXunlei(site) || lookup.contains(key(site, origin: origin))
+    }
 
     public func toggle(_ site: Site, origin: URL) {
         let key = key(site, origin: origin)

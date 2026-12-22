@@ -163,7 +163,7 @@ public enum CloudFiles {
         case "tianyi": return .tianyi
         case "pan123": return .pan123
         case "guangya": return .guangya
-        case "xunlei": return .xunlei
+        case "xunlei": return nil // Xunlei hidden: an old favorite/history entry opens nothing
         case "aliyun": return .aliyun
         default:
             guard key.hasPrefix("alist.") else { return nil }

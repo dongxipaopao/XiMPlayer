@@ -3039,7 +3039,7 @@ struct VideoDetailView: View {
     @State private var tmdb = TMDBLookup()
     private var flags: [String] {
         var seen = Set<String>()
-        return (detail?.episodes ?? []).map(\.flag).filter { $0 != "迅雷" && $0.lowercased() != "xunlei" && seen.insert($0).inserted } // Xunlei hidden
+        return (detail?.episodes ?? []).map(\.flag).filter { !$0.contains("迅雷") && !$0.lowercased().contains("xunlei") && seen.insert($0).inserted } // Xunlei hidden, any spelling
     }
     private var activeFlag: String { flags.contains(selectedFlag ?? "\u{0}") ? selectedFlag! : (flags.first ?? "") }
     /// The active line's episodes. `activeFlag` goes through every episode, so it is read once, not once per episode:

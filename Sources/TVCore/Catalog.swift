@@ -173,7 +173,14 @@ public struct Video: Identifiable, Hashable, Sendable, Codable {
                 let parts = item.split(separator: "$", maxSplits: 1).map(String.init)
                 episodes.append(Episode(id: "\(groupIndex)-\(index)", name: parts.count == 2 ? HTMLText.name(parts[0]) : L10n.text("Play"), address: parts.last ?? item, flag: flag, videoID: id))
             }
-            groups.append(DriveShareProbe.droppingPlaceholders(episodes))
+            // Xunlei hidden at the viewer's request: a line named for it （迅雷云盘 and kin,
+            // not only the exact 迅雷 the detail page used to filter) and any episode whose
+            // address is a Xunlei share under another line's name both drop here, so no
+            // detail, line picker or download list can offer them.
+            let flagText = flag.lowercased()
+            if flag.contains("迅雷") || flagText.contains("xunlei") { continue }
+            let kept = episodes.filter { XunleiShare.address($0.address) == nil }
+            groups.append(DriveShareProbe.droppingPlaceholders(kept))
         }
         // Collection APIs often list a web player group (".../share/<id>") before the m3u8 group of the
         // same episodes, so groups of direct media come first and are what playback starts with.
