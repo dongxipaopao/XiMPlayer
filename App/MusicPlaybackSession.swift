@@ -96,7 +96,8 @@ typealias MusicTrack = TVCore.MusicTrack
     /// The next song's channel, found while this one ends (#834), and the song it was asked for: once for each song.
     private var prepared: MusicPreparedSelection?
     private var preparedFor: String?
-    private var prepareTask: Task<Void, Never>?
+    private var prepareTask: Task<MusicPreparedSelection?, Never>?
+    private var lastPrepareAt = Date.distantPast
     /// AVPlayer gets this long from a stream being set to sound playing before the stream counts as failed.
     static let startWindow: Duration = .seconds(10)
 
@@ -487,21 +488,46 @@ typealias MusicTrack = TVCore.MusicTrack
     private func prepareNextIfDue() {
         guard phase == .playing, selection != nil, repeatMode != .one,
               MusicPreparedSelection.isDue(position: position, duration: duration),
-              let next = upcoming, preparedFor != next.id else { return }
+              let next = upcoming else { return }
+        // Already found and still usable, or a search is running: nothing to do. A search that
+        // found nothing, or a channel gone stale during a long song, is retried at most every
+        // half minute rather than on every tick.
+        if preparedFor == next.id {
+            if prepareTask != nil { return }
+            if let prepared, prepared.usable(for: next.id) { return }
+            guard Date().timeIntervalSince(lastPrepareAt) > 30 else { return }
+        }
         prepareTask?.cancel(); prepareTask = nil; prepared = nil
         preparedFor = next.id
+        lastPrepareAt = Date()
         guard next.source == nil, !SleepTimer.shared.endsWithItem, MusicDownloadLibrary.shared.localSelection(for: next) == nil else { return }
         let resolver = MusicResolver(preferences: preferences), preference = preferences.quality, cache = MusicStreamCache()
         prepareTask = Task { [weak self] in
             let started = Date()
             let selection = try? await resolver.select(next, preference: preference, cache: cache)
-            guard let self, !Task.isCancelled, self.preparedFor == next.id else { return }
+            guard let self, !Task.isCancelled, self.preparedFor == next.id else { return nil }
             self.prepareTask = nil
             // Nothing found now: the song is searched for again when it starts, and fails or is skipped then as before.
-            guard let selection else { Diagnostics.shared.record(.info, "music", "next song not ready"); return }
-            self.prepared = MusicPreparedSelection(trackID: next.id, selection: selection, cache: cache)
+            guard let selection else { Diagnostics.shared.record(.info, "music", "next song not ready"); return nil }
+            let ready = MusicPreparedSelection(trackID: next.id, selection: selection, cache: cache)
+            self.prepared = ready
             Diagnostics.shared.record(.info, "music", String(format: "next song ready after %.1fs", Date().timeIntervalSince(started)))
+            Self.warmHead(of: selection)
+            return ready
         }
+    }
+
+    /// R29, after Antunes' progressive loader: pull the next song's first bytes while this one
+    /// plays, so its CDN connection and first data are warm when it starts. AVPlayer cannot
+    /// reuse the bytes themselves without a resource loader, but a warm connection and a CDN
+    /// edge that has the file are most of the wait on a cold start.
+    private static func warmHead(of selection: MusicPlaybackSelection) {
+        let stream = selection.stream
+        guard stream.url.scheme == "http" || stream.url.scheme == "https" else { return }
+        var request = URLRequest(url: stream.url, timeoutInterval: 15)
+        request.setValue("bytes=0-262143", forHTTPHeaderField: "Range")
+        for (field, value) in stream.headers { request.setValue(value, forHTTPHeaderField: field) }
+        Task.detached(priority: .background) { _ = try? await URLSession.shared.data(for: request) }
     }
 
     /// The song `next()` plays after this one.
@@ -529,9 +555,12 @@ typealias MusicTrack = TVCore.MusicTrack
         let run = UUID(); generation = run
         cued = false
         task?.cancel(); startWatch?.cancel(); lyricsTask?.cancel()
-        // The channel found for this song while the last one ended, if it still holds (#834).
+        // The channel found for this song while the last one played, if it still holds (#834).
         let ready = prepared.flatMap { $0.usable(for: track.id) ? $0 : nil }
-        dropPrepared()
+        // R29: a manual Next during the next song's search used to cancel that search and start
+        // it over in silence. Keep the running search and wait for its answer instead.
+        let pending = ready == nil && preparedFor == track.id ? prepareTask : nil
+        if pending == nil { dropPrepared() } else { prepared = nil; preparedFor = nil; prepareTask = nil }
         tearDownItem()
         selection = nil; attempts = []; failureDetail = nil; sourceStream = nil
         position = resumeAt ?? 0; duration = track.duration; seekingTo = nil
@@ -558,6 +587,34 @@ typealias MusicTrack = TVCore.MusicTrack
             attempts = ready.selection.attempts
             let length = ready.selection.probe.duration ?? track.duration
             start(ready.selection, at: resumeAt.flatMap { seconds in length.map { seconds < $0 - 5 } == true ? seconds : nil }, run: run)
+            return
+        }
+        if let pending {
+            task = Task {
+                if let found = await pending.value, found.usable(for: track.id) {
+                    guard self.generation == run else { return }
+                    Diagnostics.shared.record(.info, "music", "play prepared (waited) \(found.selection.candidate.provider.rawValue)")
+                    self.cache = found.cache
+                    self.attempts = found.selection.attempts
+                    let length = found.selection.probe.duration ?? track.duration
+                    self.start(found.selection, at: resumeAt.flatMap { seconds in length.map { seconds < $0 - 5 } == true ? seconds : nil }, run: run)
+                    return
+                }
+                guard self.generation == run else { return }
+                do {
+                    let selection = try await MusicPacing.$foreground.withValue(true) {
+                        try await resolver.select(track, preference: preference, cache: cache)
+                    }
+                    guard self.generation == run else { return }
+                    self.attempts = selection.attempts
+                    let length = selection.probe.duration ?? track.duration
+                    let at = resumeAt.flatMap { seconds in length.map { seconds < $0 - 5 } == true ? seconds : nil }
+                    self.start(selection, at: at, run: run)
+                } catch {
+                    guard self.generation == run else { return }
+                    self.songFailed(MusicProviderError(error), run: run, channelsAsked: resolver.hasChannels)
+                }
+            }
             return
         }
         Diagnostics.shared.record(.info, "music", "play \(track.ids.keys.map(\.rawValue).sorted().joined(separator: "+")) preference=\(preference.rawValue)")

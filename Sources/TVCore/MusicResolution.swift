@@ -261,20 +261,28 @@ public struct MusicPreparedSelection: Sendable {
     /// The addresses found, which recovering and switching channels reuse.
     public let cache: MusicStreamCache
     public let preparedAt: Date
-    /// Seconds before a song's end when finding the next one starts: longer than most channel searches take.
-    /// R28: 45 s, up from 25 — a slow channel search no longer runs into the song's end and leaves
-    /// silence while it finishes. The search itself is a few small requests beside the playing song.
+    /// Seconds before a song's end when finding the next one starts at the latest.
+    /// R28: 45 s, up from 25. R29: that was still too late for a manual Next — tapping it before
+    /// the last 45 s found nothing prepared and paid the whole search in silence. Like Antunes'
+    /// queue prefetcher, the next song is now found shortly after this one starts sounding
+    /// (`earlyAfter`), and `lead` remains the latest start for a song seeked near its end.
     public static let lead: Double = 45
-    /// How long a found channel is used without asking again, as when playback was paused near the end.
-    public static let lifetime: TimeInterval = 180
+    /// Seconds into a song when finding the next one starts, once this one is sounding.
+    public static let earlyAfter: Double = 8
+    /// How long a found channel is used without asking again. Longer since R29 prepares early;
+    /// a stream with a known expiry is still refused near it in `usable`.
+    public static let lifetime: TimeInterval = 900
 
     public init(trackID: String, selection: MusicPlaybackSelection, cache: MusicStreamCache, preparedAt: Date = Date()) {
         self.trackID = trackID; self.selection = selection; self.cache = cache; self.preparedAt = preparedAt
     }
 
-    /// Whether the song at `position` of `duration` seconds is close enough to its end.
+    /// Whether finding the next song is due: this one has sounded for a few seconds, or its end
+    /// is near (a seek into the last stretch). A song of unknown length prepares on time alone.
     public static func isDue(position: Double, duration: Double?) -> Bool {
-        guard let duration, duration > 0, position.isFinite else { return false }
+        guard position.isFinite, position >= 0 else { return false }
+        if position >= earlyAfter { return true }
+        guard let duration, duration > 0 else { return false }
         return duration - position <= lead
     }
 

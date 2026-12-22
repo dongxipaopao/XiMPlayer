@@ -22,24 +22,61 @@ import TVCore
     static let feeds: [TMDBCatalog.Feed] = [.featured, .trending, .nowPlaying, .onTheAir, .variety, .chinese, .animation, .topMovies, .topTelevision, .family, .kids, .netflix, .disney, .appleTV, .hbo, .warner, .universal, .paramount, .sony]
     func items(_ feed: TMDBCatalog.Feed) -> [TMDBCatalog.Item] { pages[feed]?.items ?? [] }
 
+    // R29: the hero carousel vanished whenever featured+trending lost the race against the
+    // other seventeen feeds (or one slow answer) — the shelves below loaded, the big picture
+    // never came, and the source capsule sat on the first shelf. The hero feeds now answer
+    // from the last success at once, are fetched first, and get one retry before giving up.
+    private static let heroFeeds: [TMDBCatalog.Feed] = [.featured, .trending]
+    init() {
+        for feed in Self.heroFeeds {
+            if let data = UserDefaults.standard.data(forKey: "discover.hero.\(feed.rawValue)"),
+               let page = try? JSONDecoder().decode(TMDBCatalog.Page.self, from: data), !page.items.isEmpty {
+                pages[feed] = page
+            }
+        }
+        featuredAnswered = pages[.featured] != nil
+    }
+    private func keepHero(_ feed: TMDBCatalog.Feed, _ page: TMDBCatalog.Page) {
+        guard Self.heroFeeds.contains(feed), let data = try? JSONEncoder().encode(page) else { return }
+        UserDefaults.standard.set(data, forKey: "discover.hero.\(feed.rawValue)")
+    }
+
     func load(refresh: Bool = false) async {
         guard !loading else { return }
         loading = true
         defer { loading = false; loaded = true }
-        let pending = Self.feeds.filter { refresh || pages[$0] == nil }
+        // Hero feeds refresh behind their cached copy every visit; the rest only when missing.
+        let pending = Self.feeds.filter { refresh || pages[$0] == nil || Self.heroFeeds.contains($0) }
         async let metadata = try? TMDBCatalog.collections()
         async let anime = try? TMDBCalendar.week(.anime)
         async let series = try? TMDBCalendar.week(.tv, region: .all)
+        // The hero feeds first, on their own, with one retry: they are the page's top, and
+        // asking all nineteen at once starved them behind shelves nobody sees yet.
+        let heroPending = pending.filter { Self.heroFeeds.contains($0) }
+        if !heroPending.isEmpty {
+            for attempt in 0..<2 {
+                let missing = heroPending.filter { pages[$0] == nil || refresh && attempt == 0 }
+                if missing.isEmpty { break }
+                if attempt > 0 { try? await Task.sleep(for: .seconds(2)) }
+                await withTaskGroup(of: (TMDBCatalog.Feed, TMDBCatalog.Page?).self) { group in
+                    for feed in missing { group.addTask { (feed, try? await TMDBCatalog.page(feed)) } }
+                    for await (feed, page) in group where !Task.isCancelled {
+                        if let page, !page.items.isEmpty {
+                            pages[feed] = page; failures.remove(feed); keepHero(feed, page)
+                        }
+                    }
+                }
+            }
+            if pages[.featured] != nil { featuredAnswered = true }
+        }
         await withTaskGroup(of: (TMDBCatalog.Feed, TMDBCatalog.Page?).self) { group in
-            for feed in pending {
+            for feed in pending where !Self.heroFeeds.contains(feed) {
                 group.addTask { (feed, try? await TMDBCatalog.page(feed)) }
             }
             for await (feed, page) in group {
                 guard !Task.isCancelled else { continue }
-                if feed == .featured { featuredAnswered = true }
                 if let page { pages[feed] = page; failures.remove(feed) }
-                // The carousel falls back to Trending This Week instead (and before the Worker serves `featured`).
-                else if feed != .featured { failures.insert(feed) }
+                else { failures.insert(feed) }
             }
         }
         let fresh = await metadata
@@ -206,8 +243,9 @@ struct DiscoverLibraryView: View {
                     .id("discover.top")
                     .padding(.bottom, 28)
                     #if os(tvOS)
-                    // Without the hero the first shelf would sit under the search button.
-                    .padding(.top, heroShown ? 0 : 150)
+                    // Without the hero the first shelf would sit under the search button; the same
+                    // while the hero has no titles yet (R29: it sat under the source capsule).
+                    .padding(.top, heroShown && !featured.isEmpty ? 0 : 150)
                     #endif
                     .modifier(DiscoverScrollReader(space: "discoverScroll"))
                 }

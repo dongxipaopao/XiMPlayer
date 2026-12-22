@@ -555,10 +555,11 @@ private final class Counter: @unchecked Sendable {
 }
 
 @Test func theNextSongIsPreparedNearTheEndAndUsedOnlyWhileFresh() {
-    #expect(!MusicPreparedSelection.isDue(position: 100, duration: 240))
+    #expect(!MusicPreparedSelection.isDue(position: 3, duration: 240))
+    #expect(MusicPreparedSelection.isDue(position: 100, duration: 240))
     #expect(MusicPreparedSelection.isDue(position: 200, duration: 240))
     #expect(MusicPreparedSelection.isDue(position: 216, duration: 240))
-    #expect(!MusicPreparedSelection.isDue(position: 230, duration: nil))
+    #expect(MusicPreparedSelection.isDue(position: 230, duration: nil))
     #expect(!MusicPreparedSelection.isDue(position: .nan, duration: 240))
 
     let track = MusicTrack(platform: .qq, songID: "n", title: "晴天", artists: ["周杰伦"], duration: 269)
