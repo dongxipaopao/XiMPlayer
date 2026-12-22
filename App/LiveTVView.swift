@@ -275,9 +275,10 @@ struct LiveChannelsView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: Layout.headerSpacing) {
-                #if !os(tvOS)
+                // R29: the category chips were iOS-only in the body, so on Apple TV the live
+                // page had no categories to move to at all. They sit above the channel grid
+                // on every platform now; Up from the grid reaches them, Left/Right walks them.
                 groupChips.tvFocusSection()
-                #endif
                 if loading && channels.isEmpty { ProgressView(L10n.text("Loading channels…")) }
                 if let error {
                     EmptyResults(symbol: "exclamationmark.triangle", title: L10n.text("Unable to Load Channels"), message: error) {
