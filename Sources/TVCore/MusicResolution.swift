@@ -1,7 +1,7 @@
 import AVFoundation
 import Foundation
 
-/// Reads what an audio address really serves: the first 256 KiB at most, by Range, parsed for the
+/// Reads what an audio address really serves: the first 64 KiB at most, by Range, parsed for the
 /// format, and the platform decoder when the header leaves the codec or duration open. Extensions,
 /// Content-Type and provider labels are never evidence; both CDNs sent FLAC as audio/x-ogg or
 /// audio/mpeg in testing.
@@ -9,7 +9,11 @@ public struct MusicProber: Sendable {
     public typealias Inspector = @Sendable (ResolvedMusicStream) async throws -> MusicProbeResult
     let transport: MusicTransport
     let inspector: Inspector?
-    static let byteLimit = 256 * 1024
+    /// R28: 64 KiB, and the read ends earlier still once the header settles codec and duration.
+    /// 256 KiB read to the end, then AVPlayer downloading the same start again, was most of the
+    /// wait before a song sounded. A header hiding past 64 KiB (a big ID3 cover) still falls to
+    /// the decoder inspector below, so completeness and preview checks are unchanged.
+    static let byteLimit = 64 * 1024
     /// For the header read and the decoder together.
     static let timeout: TimeInterval = 3
 
@@ -22,7 +26,15 @@ public struct MusicProber: Sendable {
         var request = MusicHTTP.request(stream.url, timeout: Self.timeout, headers: stream.headers)
         request.setValue("bytes=0-\(Self.byteLimit - 1)", forHTTPHeaderField: "Range")
         let transport = transport, ranged = request
-        let response = try await MusicHTTP.withTimeout(Self.timeout) { try await transport.send(ranged, limit: Self.byteLimit) }
+        let response = try await MusicHTTP.withTimeout(Self.timeout) {
+            try await transport.send(ranged, limit: Self.byteLimit) { body, status, headers in
+                // Settled: the header alone names the codec and the duration, so more bytes
+                // would change nothing. Anything less keeps reading to the limit.
+                let probe = MusicHTTPResponse(status: status, headers: headers, body: body)
+                guard let sniffed = Self.sniff(body, totalLength: Self.totalLength(probe)) else { return false }
+                return sniffed.format.codec != .unknown && sniffed.duration != nil
+            }
+        }
         switch response.status {
         case 200, 206: break
         case 403, 404, 410: throw MusicProviderError.noResource
@@ -250,9 +262,11 @@ public struct MusicPreparedSelection: Sendable {
     public let cache: MusicStreamCache
     public let preparedAt: Date
     /// Seconds before a song's end when finding the next one starts: longer than most channel searches take.
-    public static let lead: Double = 25
+    /// R28: 45 s, up from 25 — a slow channel search no longer runs into the song's end and leaves
+    /// silence while it finishes. The search itself is a few small requests beside the playing song.
+    public static let lead: Double = 45
     /// How long a found channel is used without asking again, as when playback was paused near the end.
-    public static let lifetime: TimeInterval = 120
+    public static let lifetime: TimeInterval = 180
 
     public init(trackID: String, selection: MusicPlaybackSelection, cache: MusicStreamCache, preparedAt: Date = Date()) {
         self.trackID = trackID; self.selection = selection; self.cache = cache; self.preparedAt = preparedAt

@@ -132,6 +132,13 @@ import TVCore
         }
     }
 
+    /// The viewer turned subtitles off: what is on screen goes now, not when AVPlayer next speaks.
+    func clearLines() {
+        lines = []
+        schedule.reset()
+        if styled.trackName != nil { styled.show(nil); clockChanged() }
+    }
+
     /// Shows the lines whose delay has passed, at the player's own clock: a paused video holds them, and so does
     /// one still buffering. Call it while `delay` is on; at 0 the lines go up as AVPlayer hands them over.
     func advance(to time: Double) {

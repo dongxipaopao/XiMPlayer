@@ -279,15 +279,15 @@ private func resolver(_ providers: [any MusicStreamProvider], health: MusicHealt
 // MARK: - Probing
 
 @Test func probeReadsTheRealFormatWithinTheByteLimit() async throws {
-    // The server ignores Range and starts sending 20 MB: the probe stops at 256 KiB.
+    // The server ignores Range and starts sending 20 MB: the probe stops at 64 KiB (R28).
     let transport = FakeTransport { _ in
         MusicHTTPResponse(status: 200, headers: ["content-length": "20000000", "content-type": "audio/x-ogg"],
                           body: flacHeader(rate: 48000, depth: 24, seconds: 223.33) + Data(count: 1_000_000))
     }
     let prober = MusicProber(transport: transport, inspector: nil)
     let result = try await prober.probe(stream("/a.mp3"), expected: 223.33)
-    #expect(transport.limits.allSatisfy { $0 <= 256 * 1024 })
-    #expect(transport.requests[0].value(forHTTPHeaderField: "Range") == "bytes=0-262143")
+    #expect(transport.limits.allSatisfy { $0 <= 64 * 1024 })
+    #expect(transport.requests[0].value(forHTTPHeaderField: "Range") == "bytes=0-65535")
     #expect(result.format == MusicAudioFormat(codec: .flac, sampleRate: 48000, bitDepth: 24))
     #expect(result.format.label == "FLAC · 24-bit / 48 kHz")
     #expect(abs((result.duration ?? 0) - 223.33) < 0.01)
@@ -556,6 +556,7 @@ private final class Counter: @unchecked Sendable {
 
 @Test func theNextSongIsPreparedNearTheEndAndUsedOnlyWhileFresh() {
     #expect(!MusicPreparedSelection.isDue(position: 100, duration: 240))
+    #expect(MusicPreparedSelection.isDue(position: 200, duration: 240))
     #expect(MusicPreparedSelection.isDue(position: 216, duration: 240))
     #expect(!MusicPreparedSelection.isDue(position: 230, duration: nil))
     #expect(!MusicPreparedSelection.isDue(position: .nan, duration: 240))

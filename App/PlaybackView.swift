@@ -1018,7 +1018,18 @@ import IOKit.pwr_mgt
         subtitleChoice = option.map { SubtitleChoice(scope: subtitleScope ?? "", name: $0.displayName, language: $0.extendedLanguageTag) }
             ?? SubtitleChoice(scope: subtitleScope ?? "", name: "", language: nil)
         desiredSubtitle = option
+        desiredSubtitleItem = player.currentItem
         SubtitleChoice.save(subtitleChoice)
+        if option == nil {
+            // R28: Off means off, at once and on every path: the external file steps aside and the
+            // lines already on screen go, instead of waiting for a selection-change notice that the
+            // re-assert could beat. The saved empty name keeps it off on the next episode too.
+            externalSubtitles.nativeChosen()
+            subtitles.clearLines()
+        } else {
+            // Picked again after Off: a fresh legible output, or the cue flow can stay silent.
+            subtitles.refreshOutput()
+        }
     }
     /// The embedded track that should stay selected on the current item, re-asserted after seeks and
     /// pauses: AVKit/system media-selection could otherwise reset it to Off mid-playback.
@@ -1028,8 +1039,10 @@ import IOKit.pwr_mgt
     /// subtitle "Off" pick of its own (its menu syncing), which closed the embedded subtitles
     /// and saved Off; an Off reported right after the bar appears is that sync, not the viewer.
     @ObservationIgnored private var controlsShownAt: Date?
+    /// Whether this showing of the controls already produced the sync "Off" described below.
+    @ObservationIgnored private var controlsSyncOffSeen = false
     func noteControls(visible: Bool) {
-        if visible { controlsShownAt = Date() }
+        if visible { controlsShownAt = Date(); controlsSyncOffSeen = false }
         reassertSubtitle()
         Task { @MainActor [weak self] in
             try? await Task.sleep(for: .milliseconds(600))
@@ -1052,12 +1065,17 @@ import IOKit.pwr_mgt
     /// the Audio group's picks come through the same call and are left alone.
     func chooseNativeSubtitle(_ option: AVMediaSelectionOption?, in group: AVMediaSelectionGroup) {
         guard group.options.contains(where: { $0.mediaType == .subtitle || $0.mediaType == .closedCaption }) else { return }
-        // "Off" from AVKit's menu while a downloaded subtitle the viewer chose is up is not a wish to turn it off: AVKit only
-        // knows its own tracks, and reports Off whenever they are off (also after `nativeOff` steps the track aside).
-        if option == nil, externalSubtitles.pinned, ExternalSubtitles.priority { return }
-        // Controls just summoned: AVKit's own Off sync, not a pick. Keep the track and re-assert it.
-        if option == nil, desiredSubtitle != nil,
-           let shown = controlsShownAt, Date().timeIntervalSince(shown) < 2.5 {
+        // AVKit reports an "Off" of its own as its transport bar appears (its menu syncing, also after
+        // `nativeOff` steps the track aside for a downloaded file): that one is not a pick. R28: it was
+        // told apart by a 2.5 s window after the bar appeared, which also swallowed the viewer's real
+        // Off — reaching the subtitle menu and choosing Off is exactly what happens in those seconds,
+        // and the menu then showed Off checked while the subtitles stayed. The sync lands with the bar
+        // itself, so only the first Off within a blink of the bar appearing is the sync; every later
+        // Off is the viewer, and it turns native and external subtitles off and is remembered.
+        if option == nil, !controlsSyncOffSeen,
+           let shown = controlsShownAt, Date().timeIntervalSince(shown) < 0.7,
+           desiredSubtitle != nil || (externalSubtitles.pinned && ExternalSubtitles.priority) {
+            controlsSyncOffSeen = true
             Diagnostics.shared.record(.warning, "player", "subtitle Off reported as controls appeared; keeping the track")
             reassertSubtitle()
             return

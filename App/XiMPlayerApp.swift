@@ -1,5 +1,8 @@
 import SwiftUI
 import TVCore
+#if os(tvOS)
+import TVServices
+#endif
 
 @main struct XiMPlayerApp: App {
     @Environment(\.scenePhase) private var scenePhase
@@ -174,6 +177,10 @@ import TVCore
                     // As for Bilibili casts: other devices only see the TV while the app is open.
                     if phase == .background { PlayOnController.shared.stop() }
                     if phase == .active { PlayOnController.shared.start(store) }
+                    // R28: ask the system to re-query the Top Shelf extension when the app is opened and
+                    // when it leaves, so an update or a first install does not keep the static image the
+                    // system cached before the extension could answer.
+                    if phase == .active || phase == .background { TVTopShelfContentProvider.topShelfContentDidChange() }
                     #endif
                     #if !os(macOS)
                     if phase == .background { DownloadsLifecycle.enteredBackground() }

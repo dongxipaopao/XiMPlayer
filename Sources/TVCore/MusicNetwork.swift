@@ -27,6 +27,18 @@ public struct MusicHTTPResponse: Sendable {
 public protocol MusicTransport: Sendable {
     /// Sends `request` and reads at most `limit` bytes of the body.
     func send(_ request: URLRequest, limit: Int) async throws -> MusicHTTPResponse
+    /// As above, but `stopWhen` may end the read early once the bytes in hand settle the question
+    /// (R28: a music header that already names the codec and duration). It is handed the body so far,
+    /// the status and the lowercased headers. The default reads to the limit, as before.
+    func send(_ request: URLRequest, limit: Int,
+              stopWhen: @Sendable (Data, Int, [String: String]) -> Bool) async throws -> MusicHTTPResponse
+}
+
+extension MusicTransport {
+    public func send(_ request: URLRequest, limit: Int,
+                     stopWhen: @Sendable (Data, Int, [String: String]) -> Bool) async throws -> MusicHTTPResponse {
+        try await send(request, limit: limit)
+    }
 }
 
 public struct URLSessionMusicTransport: MusicTransport {
@@ -34,8 +46,17 @@ public struct URLSessionMusicTransport: MusicTransport {
     public init(session: URLSession = .shared) { self.session = session }
 
     public func send(_ request: URLRequest, limit: Int) async throws -> MusicHTTPResponse {
+        try await send(request, limit: limit) { _, _, _ in false }
+    }
+
+    public func send(_ request: URLRequest, limit: Int,
+                     stopWhen: @Sendable (Data, Int, [String: String]) -> Bool) async throws -> MusicHTTPResponse {
         let (bytes, response) = try await session.bytes(for: request)
         guard let http = response as? HTTPURLResponse else { throw MusicProviderError.invalidResponse("not HTTP") }
+        var headers: [String: String] = [:]
+        for (name, value) in http.allHeaderFields {
+            if let name = name as? String, let value = value as? String { headers[name.lowercased()] = value }
+        }
         var body = Data()
         body.reserveCapacity(min(limit, max(0, Int(http.expectedContentLength))))
         var truncated = false
@@ -43,17 +64,18 @@ public struct URLSessionMusicTransport: MusicTransport {
         chunk.reserveCapacity(16_384)
         for try await byte in bytes {
             chunk.append(byte)
-            if chunk.count == 16_384 { body.append(contentsOf: chunk); chunk.removeAll(keepingCapacity: true) }
+            if chunk.count == 16_384 {
+                body.append(contentsOf: chunk); chunk.removeAll(keepingCapacity: true)
+                // R28: stop as soon as the caller has what it came for, not at the byte limit.
+                if body.count >= limit { truncated = true; break }
+                if stopWhen(body, http.statusCode, headers) { truncated = true; break }
+            }
             if body.count + chunk.count >= limit { truncated = true; break }
         }
         body.append(contentsOf: chunk)
         if body.count > limit { body = body.prefix(limit) }
         // Leaving the loop early cancels the rest of the transfer.
         bytes.task.cancel()
-        var headers: [String: String] = [:]
-        for (name, value) in http.allHeaderFields {
-            if let name = name as? String, let value = value as? String { headers[name.lowercased()] = value }
-        }
         return MusicHTTPResponse(status: http.statusCode, headers: headers, body: body, truncated: truncated)
     }
 }

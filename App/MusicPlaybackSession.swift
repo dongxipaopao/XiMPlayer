@@ -144,6 +144,10 @@ typealias MusicTrack = TVCore.MusicTrack
         // to a receiver that can play video, and an Android TV box's AirPlay app then plays the FLAC itself: with
         // static on some songs, or not at all (-11870, "external playback not supported for asset") (#376).
         player.allowsExternalPlayback = false
+        // R28 fast start: do not wait for AVPlayer to predict the download will keep up before the
+        // first sound. A song is one audio stream; if it stalls, the recovery below already re-finds
+        // a channel, and starting at once is worth more than a predicted-smooth start seconds later.
+        player.automaticallyWaitsToMinimizeStalling = false
         #if DEBUG
         // `-qaMute 1`: QA runs on a shared Mac play silently, as the video player does.
         if UserDefaults.standard.bool(forKey: "qaMute") { player.isMuted = true }
@@ -594,6 +598,9 @@ typealias MusicTrack = TVCore.MusicTrack
         let asset = CloudStreams.asset(for: url)
             ?? AVURLAsset(url: url, options: headers.isEmpty ? nil : ["AVURLAssetHTTPHeaderFieldsKey": headers])
         let item = AVPlayerItem(asset: asset)
+        // R28: a small forward buffer, so playback starts on the first seconds in hand instead of
+        // filling AVPlayer's default cushion first. Applies to channel songs and TVBox episodes alike.
+        item.preferredForwardBufferDuration = 5
         #if os(tvOS)
         // AVKit's transport bar and info panel show the song from these.
         // Only the cover goes in: our own screen draws the title, and a title here made AVKit add its own small one and an Info tab.
@@ -616,7 +623,9 @@ typealias MusicTrack = TVCore.MusicTrack
         player.replaceCurrentItem(with: item)
         if let seconds { player.seek(to: CMTime(seconds: seconds, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero) }
         position = seconds ?? 0
-        player.play()
+        // R28: from the start, play as soon as the first audio is in; a resume seek keeps the
+        // ordinary play so it does not sound from the old place while the seek lands.
+        if seconds == nil { player.playImmediately(atRate: 1) } else { player.play() }
         phase = .loading
         streamSetAt = Date()
         // Buffering, pausing and interruptions are not failures; no sound at all within the window is.
