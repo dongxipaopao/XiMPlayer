@@ -1657,6 +1657,65 @@ import IOKit.pwr_mgt
         }
     }
 
+    /// R29: picture playing, no sound — the Baidu/UC original lines. Their files carry sound
+    /// AVPlayer cannot decode in place (DTS and the like in an MP4/MKV-shaped file), so the
+    /// video plays silent and no failure ever fires for `retryConvertingAudio` to catch; a
+    /// transcoded playlist can also arrive with its audio rendition unselected. Select an
+    /// unselected audio rendition first; still silent after a few seconds of drawn picture,
+    /// repackage the file, whose plan transcodes undecodable sound to AAC. A file with no
+    /// sound track at all is left alone — repackaging cannot invent one, and silent clips exist.
+    private func watchSound(_ item: AVPlayerItem, channel: Channel, url: URL, generation active: UUID) {
+        guard !Remux.isRemuxed(url), !isLive else { return }
+        Task { [weak self] in
+            var silentTicks = 0
+            var selectedRendition = false
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(500))
+                guard let self, self.generation == active, self.item === item, self.error == nil else { return }
+                guard self.player.timeControlStatus == .playing else { continue }
+                let video = item.tracks.filter { $0.assetTrack?.mediaType == .video && $0.isEnabled }
+                guard video.contains(where: { $0.currentVideoFrameRate > 0 }) || self.pictureLayerReady else { continue }
+                let audio = item.tracks.filter { $0.assetTrack?.mediaType == .audio }
+                if audio.contains(where: \.isEnabled) {
+                    // Enabled but undecodable (DTS in an MP4): the track lists, nothing sounds.
+                    var codecs: [String] = []
+                    for track in audio where track.isEnabled {
+                        if let formats = try? await track.assetTrack?.load(.formatDescriptions) {
+                            codecs += formats.map { format in
+                                let code = CMFormatDescriptionGetMediaSubType(format)
+                                return String(decoding: [24, 16, 8, 0].map { UInt8((code >> $0) & 0xff) }, as: UTF8.self)
+                            }
+                        }
+                    }
+                    let undecodable: Set<String> = ["dtsc", "dtsh", "dtsl", "dtse", "Opus", "opus", "fLaC"]
+                    guard !codecs.isEmpty, codecs.allSatisfy({ undecodable.contains($0) }) else { return }
+                    silentTicks += 1
+                    guard silentTicks >= 6 else { continue }
+                    Diagnostics.shared.record(.warning, "player", "silent picture; audio codec=\(codecs.joined(separator: ",")) repackaging host=\(url.host() ?? "-")")
+                    if Self.repackagable(url) { self.repackage(item, channel: channel, url: url, generation: active) }
+                    return
+                }
+                // No enabled sound track. An unselected audio rendition is selected first.
+                if !selectedRendition {
+                    selectedRendition = true
+                    if let group = try? await item.asset.loadMediaSelectionGroup(for: .audible),
+                       !group.options.isEmpty,
+                       item.currentMediaSelection.selectedMediaOption(in: group) == nil {
+                        item.select(group.defaultOption ?? group.options[0], in: group)
+                        Diagnostics.shared.record(.info, "player", "audio rendition was unselected; selecting it")
+                        continue
+                    }
+                }
+                guard !audio.isEmpty else { return }
+                silentTicks += 1
+                guard silentTicks >= 8 else { continue }
+                Diagnostics.shared.record(.warning, "player", "silent picture; no enabled audio track, repackaging host=\(url.host() ?? "-")")
+                if Self.repackagable(url) { self.repackage(item, channel: channel, url: url, generation: active) }
+                return
+            }
+        }
+    }
+
     /// A picture never came: say so in the log and in the error, and give the channel's next line a chance first.
     private func noPicture(channel: Channel, url: URL, item: AVPlayerItem, generation active: UUID, why: String) {
         guard generation == active, !showsPicture, error == nil else { return }
@@ -1790,6 +1849,7 @@ import IOKit.pwr_mgt
                         else { self.checkingPicture = false; self.restorePositionIfNeeded(item) }
                     }
                     self.checkSegmentedPicture(item, channel: channel, url: url, generation: activeGeneration)
+                    self.watchSound(item, channel: channel, url: url, generation: activeGeneration)
                 }
                 if status == .failed {
                     if self.retryRange(after: failure, channel: channel, url: url, generation: activeGeneration) { return }
