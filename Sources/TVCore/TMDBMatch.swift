@@ -11,6 +11,16 @@ public enum TMDBMatch {
     public static let key = "tmdbLookups"
     public static var enabled: Bool { UserDefaults.standard.object(forKey: key) as? Bool ?? true }
     static let endpoint = URL(string: "https://yingxia-tmdb.getmegaportal.com/v1/")!
+    /// R29: the Worker is behind Cloudflare, which 403s some default user agents; on the
+    /// viewer's television every TMDB answer vanished (discover shelves, detail artwork,
+    /// matching) while other sources loaded. Every TMDB request names the app, and a failed
+    /// GET is retried once before the page gives up on TMDB.
+    static func request(_ url: URL, timeout: TimeInterval = 30) -> URLRequest {
+        var request = URLRequest(url: url, timeoutInterval: timeout)
+        request.setValue("XiMPlayer/1.8.34", forHTTPHeaderField: "User-Agent")
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        return request
+    }
 
     /// Debug builds can point at a local Worker: `-qaTMDB http://127.0.0.1:8787/v1/`.
     static var base: URL {
@@ -252,7 +262,7 @@ public enum TMDBMatch {
 
     /// Asks the Worker, reporting each step; returns the final answer.
     public static func lookup(_ request: Request, session: URLSession = .shared, progress: @Sendable (Step) -> Void) async throws -> Answer {
-        var urlRequest = URLRequest(url: base.appending(path: "match"), timeoutInterval: 120)
+        var urlRequest = request(base.appending(path: "match"), timeout: 120)
         urlRequest.httpMethod = "POST"
         urlRequest.setValue("application/json", forHTTPHeaderField: "content-type")
         urlRequest.httpBody = try JSONEncoder().encode(request)
@@ -297,7 +307,7 @@ public enum TMDBMatch {
     /// The viewer chose this work for a source video ("Not this title?"), so others see that source for it too.
     public static func link(_ request: Request, to type: MediaType, id: Int, season: Int?, session: URLSession = .shared) async {
         struct Body: Encodable { let request: Request; let mediaType: MediaType; let id: Int; let season: Int? }
-        var urlRequest = URLRequest(url: base.appending(path: "link"), timeoutInterval: 20)
+        var urlRequest = request(base.appending(path: "link"), timeout: 20)
         urlRequest.httpMethod = "POST"
         urlRequest.setValue("application/json", forHTTPHeaderField: "content-type")
         urlRequest.httpBody = try? JSONEncoder().encode(Body(request: request, mediaType: type, id: id, season: season))
@@ -305,10 +315,17 @@ public enum TMDBMatch {
     }
 
     private static func get<T: Decodable>(_ type: T.Type, _ url: URL, session: URLSession) async throws -> T {
-        let (data, response) = try await session.data(from: url)
-        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-        guard status == 200 else { throw Failure(code: "http", message: "HTTP \(status)") }
-        return try JSONDecoder().decode(T.self, from: data)
+        var lastError: Error?
+        for attempt in 0..<2 {
+            if attempt > 0 { try? await Task.sleep(for: .seconds(2)) }
+            do {
+                let (data, response) = try await session.data(for: request(url))
+                let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+                guard status == 200 else { throw Failure(code: "http", message: "HTTP \(status)") }
+                return try JSONDecoder().decode(T.self, from: data)
+            } catch { lastError = error; if error is CancellationError { throw error } }
+        }
+        throw lastError ?? Failure(code: "http", message: "HTTP 0")
     }
 
     struct Event: Decodable {

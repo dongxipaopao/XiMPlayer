@@ -60,8 +60,7 @@ public enum TMDBCatalog {
     public static func collections(language: String = TMDBMatch.language, session: URLSession = .shared) async throws -> Collections {
         var parts = URLComponents(url: TMDBMatch.base.appending(path: "catalog/collections"), resolvingAgainstBaseURL: false)!
         parts.queryItems = [URLQueryItem(name: "language", value: language)]
-        var request = URLRequest(url: parts.url!, timeoutInterval: 30)
-        request.setValue("XiMPlayer/1.8.34", forHTTPHeaderField: "User-Agent")
+        let request = TMDBMatch.request(parts.url!)
         let (data, response) = try await session.data(for: request)
         guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
         return try JSONDecoder().decode(Collections.self, from: data)
@@ -71,11 +70,8 @@ public enum TMDBCatalog {
         var parts = URLComponents(url: TMDBMatch.base.appending(path: "catalog"), resolvingAgainstBaseURL: false)!
         parts.queryItems = [URLQueryItem(name: "feed", value: feed.rawValue), URLQueryItem(name: "page", value: String(page)),
                             URLQueryItem(name: "language", value: language)]
-        var request = URLRequest(url: parts.url!, timeoutInterval: 30)
+        var request = TMDBMatch.request(parts.url!)
         request.cachePolicy = .useProtocolCachePolicy
-        // R29: the catalog Worker sits behind Cloudflare, which 403s some default user agents
-        // (the Top Shelf extension's among them); name the app explicitly on every catalog call.
-        request.setValue("XiMPlayer/1.8.34", forHTTPHeaderField: "User-Agent")
         let (data, response) = try await session.data(for: request)
         guard let response = response as? HTTPURLResponse, response.statusCode == 200 else {
             throw TMDBMatch.Failure(code: "http", message: "HTTP \((response as? HTTPURLResponse)?.statusCode ?? 0)")

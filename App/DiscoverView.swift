@@ -28,17 +28,20 @@ import TVCore
     // from the last success at once, are fetched first, and get one retry before giving up.
     private static let heroFeeds: [TMDBCatalog.Feed] = [.featured, .trending]
     init() {
-        for feed in Self.heroFeeds {
-            if let data = UserDefaults.standard.data(forKey: "discover.hero.\(feed.rawValue)"),
+        // Every TMDB shelf seeds from its last success (R29: TMDB vanished wholesale on the
+        // viewer's network and only the Douban shelves remained); fresh answers replace them.
+        for feed in Self.feeds {
+            if let data = UserDefaults.standard.data(forKey: "discover.feed.\(feed.rawValue)"),
                let page = try? JSONDecoder().decode(TMDBCatalog.Page.self, from: data), !page.items.isEmpty {
                 pages[feed] = page
             }
         }
         featuredAnswered = pages[.featured] != nil
     }
-    private func keepHero(_ feed: TMDBCatalog.Feed, _ page: TMDBCatalog.Page) {
-        guard Self.heroFeeds.contains(feed), let data = try? JSONEncoder().encode(page) else { return }
-        UserDefaults.standard.set(data, forKey: "discover.hero.\(feed.rawValue)")
+    private func keepHero(_ feed: TMDBCatalog.Feed, _ page: TMDBCatalog.Page) { keep(feed, page) }
+    private func keep(_ feed: TMDBCatalog.Feed, _ page: TMDBCatalog.Page) {
+        guard !page.items.isEmpty, let data = try? JSONEncoder().encode(page) else { return }
+        UserDefaults.standard.set(data, forKey: "discover.feed.\(feed.rawValue)")
     }
 
     func load(refresh: Bool = false) async {
@@ -46,7 +49,7 @@ import TVCore
         loading = true
         defer { loading = false; loaded = true }
         // Hero feeds refresh behind their cached copy every visit; the rest only when missing.
-        let pending = Self.feeds.filter { refresh || pages[$0] == nil || Self.heroFeeds.contains($0) }
+        let pending = Self.feeds.filter { refresh || !loaded || pages[$0] == nil || Self.heroFeeds.contains($0) }
         async let metadata = try? TMDBCatalog.collections()
         async let anime = try? TMDBCalendar.week(.anime)
         async let series = try? TMDBCalendar.week(.tv, region: .all)
@@ -75,8 +78,8 @@ import TVCore
             }
             for await (feed, page) in group {
                 guard !Task.isCancelled else { continue }
-                if let page { pages[feed] = page; failures.remove(feed) }
-                else { failures.insert(feed) }
+                if let page { pages[feed] = page; failures.remove(feed); keep(feed, page) }
+                else if pages[feed] == nil { failures.insert(feed) }
             }
         }
         let fresh = await metadata
