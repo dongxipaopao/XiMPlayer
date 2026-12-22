@@ -377,6 +377,26 @@ struct DiscoverLibraryView: View {
         .onAppear { onScreen = true }
         .onDisappear { onScreen = false }
         .task { await model.load() }
+        // R28: the featured hero is a carousel, not a still: it advances by itself every five
+        // seconds while the page is on screen at its top. A drag, a scroll past the hero, or
+        // (on tvOS) focus resting on the page dots pauses it, so it never moves under the
+        // viewer's hand or focus; manual swiping and the dots work as before, and tapping a
+        // title still opens its detail. No featured titles, no carousel and no placeholder.
+        .task(id: featured.map(\.key)) {
+            guard featured.count > 1 else { return }
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(5))
+                guard !Task.isCancelled, onScreen, scenePhase == .active, heroShown,
+                      !heroState.dragging, heroState.scrollY < 60, featured.count > 1 else { continue }
+                #if os(tvOS)
+                if case .page = tvFocus { continue }
+                #endif
+                let at = featured.firstIndex { $0.key == heroState.id } ?? 0
+                withAnimation(.easeInOut(duration: 0.45)) {
+                    heroState.id = featured[(at + 1) % featured.count].key
+                }
+            }
+        }
         // `-qaEditLayout 1` opens Edit Layout once the page is up, for screenshots.
         .task { if UserDefaults.standard.bool(forKey: "qaEditLayout") { try? await Task.sleep(for: .seconds(3)); editing = true } }
         .task(id: doubanShown) { if doubanShown { await model.loadDouban() } }

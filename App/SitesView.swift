@@ -3130,7 +3130,7 @@ struct VideoDetailView: View {
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { containerWidth = $0 }
         #if os(macOS)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background { DetailAurora(poster: video.poster, headers: video.posterHeaders) }
+        .background { DetailAurora(poster: detailPoster, headers: detailPosterHeaders) }
         // As Apple TV's page: the picture behind the title reads best, and the same, on a dark page.
         .environment(\.colorScheme, .dark)
         #else
@@ -3243,7 +3243,7 @@ struct VideoDetailView: View {
     private var tvLoadingHero: some View {
         let subtitle = video.remarks.isEmpty ? video.year ?? "" : video.remarks
         return ZStack(alignment: .bottomLeading) {
-            TVCoverBackdrop(url: video.poster, headers: video.posterHeaders, frosted: false)
+            TVCoverBackdrop(url: detailPoster, headers: detailPosterHeaders, frosted: false)
             VStack(alignment: .leading, spacing: 24) {
                 VStack(alignment: .leading, spacing: 12) {
                     Text(video.name).font(.system(size: 64, weight: .bold)).lineLimit(2).minimumScaleFactor(0.7)
@@ -3684,6 +3684,12 @@ struct VideoDetailView: View {
     private var isWide: Bool { containerWidth >= wideMinWidth }
     /// The details, with the list's poster when the details came without one.
     private func currentVideo() -> Video { (detail ?? video).keepingPoster(video.poster, headers: video.posterHeaders) }
+    /// R28: the cover the detail page shows. It used only the list item's poster, so a title
+    /// whose list entry had no cover (or a dead one) showed a blank detail even though the
+    /// detail answer carried a poster. The detail's poster wins, the list's is the fallback,
+    /// each with its own headers.
+    private var detailPoster: URL? { detail?.poster ?? video.poster }
+    private var detailPosterHeaders: [String: String] { detail?.poster != nil ? (detail?.posterHeaders ?? [:]) : video.posterHeaders }
 
     private func videoFavorite() -> FavoriteItem {
         .video(FavoriteVideo(origin: client.origin, site: client.site, video: currentVideo()))
@@ -3779,7 +3785,7 @@ struct VideoDetailView: View {
     /// The source's cover in TMDB's banner shape, so the page keeps its layout when TMDB's backdrop fades in, and for
     /// titles TMDB doesn't have.
     private var hero: some View {
-        PosterBanner(poster: video.poster, headers: video.posterHeaders, title: video.name, subtitle: video.remarks,
+        PosterBanner(poster: detailPoster, headers: detailPosterHeaders, title: video.name, subtitle: video.remarks,
                      aspect: $artAspect) { playControl }
             .frame(height: bannerHeight)
     }
@@ -3798,7 +3804,7 @@ struct VideoDetailView: View {
             } else {
                 HStack(alignment: .top, spacing: 14) {
                     Color.clear.aspectRatio(2.0 / 3.0, contentMode: .fit).frame(width: posterWidth)
-                        .overlay { PosterImage(url: video.poster, headers: video.posterHeaders) }
+                        .overlay { PosterImage(url: detailPoster, headers: detailPosterHeaders) }
                         .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                     // As tall as the 2:3 poster, so the buttons line up with its bottom edge.
                     MinHeightLayout(minHeight: posterWidth * 1.5) {
@@ -4025,7 +4031,7 @@ struct VideoDetailView: View {
                     if saved == nil || saved?.status == .failed {
                         Button(L10n.text("Cache"), systemImage: "arrow.down.circle") {
                             DownloadLibrary.shared.download(DownloadSource(site: client.site, videoID: video.id, episode: episode),
-                                                            title: video.name, poster: video.poster, posterHeaders: video.posterHeaders)
+                                                            title: video.name, poster: detailPoster, posterHeaders: detailPosterHeaders)
                         }
                     } else if let saved {
                         Button(L10n.text(saved.status == .completed ? "Delete from Cache" : "Cancel Caching"), systemImage: "trash", role: .destructive) {
@@ -4756,7 +4762,7 @@ extension VideoDetailView {
             if saved == nil || saved?.status == .failed {
                 Button(L10n.text("Cache"), systemImage: "arrow.down.circle") {
                     DownloadLibrary.shared.download(DownloadSource(site: client.site, videoID: video.id, episode: episode),
-                                                    title: video.name, poster: video.poster, posterHeaders: video.posterHeaders)
+                                                    title: video.name, poster: detailPoster, posterHeaders: detailPosterHeaders)
                 }
             } else if let saved {
                 Button(L10n.text(saved.status == .completed ? "Delete from Cache" : "Cancel Caching"), systemImage: "trash", role: .destructive) {
@@ -5501,7 +5507,7 @@ extension VideoDetailView {
                 if let backdrop = tmdb.details?.backdrop {
                     TVCoverBackdrop(url: backdrop, headers: [:], frosted: tvScrolled)
                 } else {
-                    TVCoverBackdrop(url: video.poster, headers: video.posterHeaders, frosted: tvScrolled)
+                    TVCoverBackdrop(url: detailPoster, headers: detailPosterHeaders, frosted: tvScrolled)
                 }
             }
             .ignoresSafeArea()
@@ -5880,8 +5886,8 @@ extension VideoDetailView {
     private func macHero(height: CGFloat, width: CGFloat) -> some View {
         let text = detail.map(synopsisText)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let backdrop = tmdb.details?.backdrop
-        return MacVideoHero(height: height, width: width, backdrop: backdrop ?? video.poster,
-                            backdropHeaders: backdrop == nil ? video.posterHeaders : [:]) {
+        return MacVideoHero(height: height, width: width, backdrop: backdrop ?? detailPoster,
+                            backdropHeaders: backdrop == nil ? detailPosterHeaders : [:]) {
             VStack(alignment: .leading, spacing: 8) {
                 HeroTitleArt(logo: tmdb.details?.logo, name: tmdb.details?.name ?? currentVideo().name,
                              fontSize: 40, logoHeight: 96, logoMaxWidth: 420, textMaxWidth: 760)

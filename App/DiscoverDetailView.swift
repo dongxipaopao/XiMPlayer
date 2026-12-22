@@ -52,9 +52,11 @@ struct DiscoverDetailView: View {
         .onAppear { onScreen = true; startSources() }
         .onDisappear { onScreen = false; stopSources() }
         .task(id: item.key) { await model.load(item) }
-        .onChange(of: details?.id) { _, _ in
-            if sources == nil { startSources() }
-        }
+        // R28: entering the detail searches the sources by itself (no magnifier tap needed).
+        // Every trigger is idempotent in DiscoverSources.start, so re-asking here — details
+        // landing, the subscription arriving — only ever starts a search that has not run.
+        .onChange(of: details?.id) { _, _ in startSources() }
+        .task(id: item.key) { startSources() }
         .onChange(of: store.subscription?.importedAt) { _, _ in startSources() }
         // A video playing over the page (the player covers it without the page going away) pauses the search for the
         // title's other sources until it closes: their plugins ran flat out under the video and warmed the phone (#1428).
@@ -689,10 +691,23 @@ struct DiscoverDetailView: View {
             guard !Task.isCancelled else { return }
             details = value
             trailer = nil
-            if let poster = value.heroPoster ?? item.poster { paint = await DiscoverPainter.shared.paint(poster) }
+            // R28: the cover falls back through every picture the page already has — hero
+            // poster, poster, backdrop, then the list's own — instead of only the hero poster
+            // or list poster, which left the detail blank when those two were missing.
+            if let poster = value.heroPoster ?? value.poster ?? value.backdrop ?? item.poster ?? item.backdrop {
+                paint = await DiscoverPainter.shared.paint(poster)
+            }
             let preferred = await DiscoverTrailerResolver.shared.preferredTrailer(for: value)
             if details?.id == value.id { trailer = preferred }
-        } catch { if !Task.isCancelled { failed = true } }
+        } catch {
+            // R28: details failing must not blank the cover the list already showed.
+            if !Task.isCancelled {
+                failed = true
+                if paint == nil, let poster = item.poster ?? item.backdrop {
+                    paint = await DiscoverPainter.shared.paint(poster)
+                }
+            }
+        }
     }
 }
 
@@ -806,13 +821,18 @@ private struct DiscoverMacSeasonButton: View {
         // The title's page waits on this search: plain HTTP sources get a wider (still bounded) lane than the default four.
         search.nativeConcurrency = 8
         search.onResult = { [weak self] in self?.absorb($0) }
-        if search.keyword.isEmpty {
+        if search.keyword.isEmpty || search.total == 0 {
             let hidden = store.hiddenSources
             search.search(keyword, config: config) { hidden.contains($0, origin: config.origin) }
             // Answered from the model's own cache, the results are in already.
             search.results.forEach(absorb)
         } else if search.suspended {
             search.resumeSuspended(config: config)
+        } else if !search.busy, search.completed < search.total {
+            // R28: a search left unfinished without being suspended (stopped, or the page
+            // went away mid-run) resumes on re-entry instead of sitting half-done forever,
+            // which read as "detail no longer searches by itself".
+            search.resume(config: config)
         }
         settle()
     }
@@ -1408,7 +1428,7 @@ extension DiscoverDetailView {
     private var tvBackdrop: some View {
         ZStack {
             Color.black
-            if let url = details?.backdrop ?? item.backdrop { TMDBArtwork(url: url, maxPixels: 2400) }
+            if let url = details?.backdrop ?? item.backdrop ?? details?.poster ?? item.poster { TMDBArtwork(url: url, maxPixels: 2400) }
             // The trailer plays behind the title, as in Rex, until the page scrolls or something covers it.
             if let trailer = model.trailer, tvPlaysTrailer { DiscoverTrailer(trailer: trailer) }
             LinearGradient(colors: [.black.opacity(0.85), .black.opacity(0.35), .clear], startPoint: .leading, endPoint: .trailing)
