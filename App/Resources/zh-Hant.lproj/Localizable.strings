@@ -17,3 +17,5 @@
 "Added %lld of %lld file(s)." = "已加入 %lld / %lld 個檔案。";
 "Failed: %@" = "失敗：%@";
 "The server didn't answer in time, so this line stopped loading. Try again, choose another line or source, or go back." = "伺服器長時間沒有回應，這條線路已停止載入。可以重試、換一條線路或換源，也可以返回。";
+"Move to Live" = "移動到直播";
+"Move to On-Demand" = "移回隨選";

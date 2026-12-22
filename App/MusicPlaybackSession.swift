@@ -97,6 +97,10 @@ typealias MusicTrack = TVCore.MusicTrack
     private var prepared: MusicPreparedSelection?
     private var preparedFor: String?
     private var prepareTask: Task<MusicPreparedSelection?, Never>?
+    /// R29: a TVBox-source next song pre-resolved the same way (its selection is
+    /// nil, so it never prepared before and a manual Next resolved from zero).
+    private var preparedSource: (track: String, channel: Channel)?
+    private var sourcePrepareTask: Task<Channel?, Never>?
     private var lastPrepareAt = Date.distantPast
     /// AVPlayer gets this long from a stream being set to sound playing before the stream counts as failed.
     static let startWindow: Duration = .seconds(10)
@@ -486,7 +490,7 @@ typealias MusicTrack = TVCore.MusicTrack
     /// of the channels took seconds of silence between songs. Once for each next song; not when this song repeats, and
     /// not for a downloaded song (its file), a TVBox episode (its source) or when the Sleep Timer stops at this song's end.
     private func prepareNextIfDue() {
-        guard phase == .playing, selection != nil, repeatMode != .one,
+        guard phase == .playing, selection != nil || sourceStream != nil, repeatMode != .one,
               MusicPreparedSelection.isDue(position: position, duration: duration),
               let next = upcoming else { return }
         // Already found and still usable, or a search is running: nothing to do. A search that
@@ -495,12 +499,28 @@ typealias MusicTrack = TVCore.MusicTrack
         if preparedFor == next.id {
             if prepareTask != nil { return }
             if let prepared, prepared.usable(for: next.id) { return }
+            if preparedSource?.track == next.id || sourcePrepareTask != nil { return }
             guard Date().timeIntervalSince(lastPrepareAt) > 30 else { return }
         }
         prepareTask?.cancel(); prepareTask = nil; prepared = nil
+        sourcePrepareTask?.cancel(); sourcePrepareTask = nil; preparedSource = nil
         preparedFor = next.id
         lastPrepareAt = Date()
-        guard next.source == nil, !SleepTimer.shared.endsWithItem, MusicDownloadLibrary.shared.localSelection(for: next) == nil else { return }
+        guard !SleepTimer.shared.endsWithItem, MusicDownloadLibrary.shared.localSelection(for: next) == nil else { return }
+        if let source = next.source {
+            guard let resolve = resolveSource else { return }
+            sourcePrepareTask = Task { [weak self] in
+                let channel = try? await resolve(source)
+                guard let self, !Task.isCancelled, self.preparedFor == next.id else { return nil }
+                self.sourcePrepareTask = nil
+                guard let channel else { return nil }
+                self.preparedSource = (next.id, channel)
+                Self.warmHead(url: channel.url, headers: channel.headers)
+                Diagnostics.shared.record(.info, "music", "next source song ready")
+                return channel
+            }
+            return
+        }
         let resolver = MusicResolver(preferences: preferences), preference = preferences.quality, cache = MusicStreamCache()
         prepareTask = Task { [weak self] in
             let started = Date()
@@ -522,11 +542,13 @@ typealias MusicTrack = TVCore.MusicTrack
     /// reuse the bytes themselves without a resource loader, but a warm connection and a CDN
     /// edge that has the file are most of the wait on a cold start.
     private static func warmHead(of selection: MusicPlaybackSelection) {
-        let stream = selection.stream
-        guard stream.url.scheme == "http" || stream.url.scheme == "https" else { return }
-        var request = URLRequest(url: stream.url, timeoutInterval: 15)
+        warmHead(url: selection.stream.url, headers: selection.stream.headers)
+    }
+    private static func warmHead(url: URL, headers: [String: String]) {
+        guard url.scheme == "http" || url.scheme == "https" else { return }
+        var request = URLRequest(url: url, timeoutInterval: 15)
         request.setValue("bytes=0-262143", forHTTPHeaderField: "Range")
-        for (field, value) in stream.headers { request.setValue(value, forHTTPHeaderField: field) }
+        for (field, value) in headers { request.setValue(value, forHTTPHeaderField: field) }
         Task.detached(priority: .background) { _ = try? await URLSession.shared.data(for: request) }
     }
 
@@ -539,6 +561,7 @@ typealias MusicTrack = TVCore.MusicTrack
 
     private func dropPrepared() {
         prepareTask?.cancel(); prepareTask = nil
+        sourcePrepareTask?.cancel(); sourcePrepareTask = nil; preparedSource = nil
         prepared = nil; preparedFor = nil
     }
 
@@ -572,7 +595,26 @@ typealias MusicTrack = TVCore.MusicTrack
         phase = .resolving
         skipSettings = track.source.map { EpisodeSkipSettings.load(scope: $0.context.id, defaults: skipDefaults()) } ?? EpisodeSkipSettings()
         skipPass = EpisodeSkipPass()
-        if let source = track.source { loadSource(source, track: track, at: resumeAt, run: run); return }
+        if let source = track.source {
+            if let ready = preparedSource, ready.track == track.id {
+                preparedSource = nil; preparedFor = nil
+                givenStream = (track.id, ready.channel)
+                Diagnostics.shared.record(.info, "music", "play prepared source song")
+            } else if preparedFor == track.id, let pendingSource = sourcePrepareTask {
+                sourcePrepareTask = nil; preparedFor = nil
+                task = Task {
+                    if let channel = await pendingSource.value {
+                        guard self.generation == run else { return }
+                        self.startSource(channel, track: track, at: resumeAt, run: run)
+                        return
+                    }
+                    guard self.generation == run else { return }
+                    self.loadSource(source, track: track, at: resumeAt, run: run)
+                }
+                return
+            }
+            loadSource(source, track: track, at: resumeAt, run: run); return
+        }
         let resolver = MusicResolver(preferences: preferences), preference = preferences.quality, cache = cache
         // A downloaded song plays from its file, with no channel to find.
         if let saved = MusicDownloadLibrary.shared.localSelection(for: track) {

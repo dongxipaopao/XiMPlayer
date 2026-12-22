@@ -1087,6 +1087,12 @@ struct HiddenSourcesEditor: View {
     }
     /// Press and hold a source: add it to a group of the viewer's own, take it out, or start a new group.
     @ViewBuilder private func groupMenu(_ site: Site) -> some View {
+        // R29: above everything else in the long-press menu, as asked.
+        if LiveSiteClassification.isLive(site, origin: store.subscription?.origin) {
+            Button(L10n.text("Move to On-Demand")) { LiveSiteClassification.toggle(site, origin: store.subscription?.origin) }
+        } else {
+            Button(L10n.text("Move to Live")) { LiveSiteClassification.toggle(site, origin: store.subscription?.origin) }
+        }
         if let key = siteKey(site) {
             ForEach(customs.groups) { group in
                 if group.keys.contains(key) {
@@ -1867,8 +1873,16 @@ struct SiteBrowseView: View {
                 bilibiliTVSpace
             } else if site.isPanSou {
                 PanSouBrowseView(site: site, origin: origin, jarURL: jarURL)
+                    #if os(tvOS)
+                    .onExitCommand { if inDiscover, let discoverSwitch { discoverSwitch() } else { dismiss() } }
+                    #endif
             } else if site.isTelegramSearch {
                 TelegramChannelSearchView(origin: origin, jarURL: jarURL)
+                    #if os(tvOS)
+                    // R29: Back here used to go nowhere — Discover stayed locked on
+                    // 频道搜索. Back opens the source menu (TMDB is in it) instead.
+                    .onExitCommand { if inDiscover, let discoverSwitch { discoverSwitch() } else { dismiss() } }
+                    #endif
             } else {
                 ScrollViewReader { scroller in
                 ScrollView {

@@ -2313,6 +2313,17 @@ struct DiscoverView: View {
     @State private var rowScrolled = false
     @State private var rowInset: CGFloat = 0
     private var isSite: Bool { if case .site = content { return true } else { return false } }
+    /// R29: 频道搜索/盘搜 pages draw no top row of their own, so the source capsule
+    /// vanished there and Discover was locked on that page. They take the overlay
+    /// capsule like a live playlist does.
+    private var needsOverlayCapsule: Bool {
+        switch content {
+        case .live: return true
+        case .site: return sites.first { content.matches($0, fallbackOrigin: store.subscription?.origin) }
+            .map { $0.isTelegramSearch || $0.isPanSou } ?? false
+        case .library: return false
+        }
+    }
 
     private var menuLabel: some View {
         HStack(spacing: 6) {
@@ -2323,6 +2334,9 @@ struct DiscoverView: View {
 
     var body: some View {
         page
+            #if os(tvOS)
+            .padding(.top, needsOverlayCapsule && isSite ? 110 : 0)
+            #endif
             .environment(\.discoverSwitchSource, { choosing = true })
             .environment(\.tvDiscoverSwitched, $tvSwitched)
             #if os(tvOS)
@@ -2336,7 +2350,7 @@ struct DiscoverView: View {
                 // TMDB's own page draws this button in its first row, beside the magnifier; a source's page draws it as
                 // the leading of its own top row (`SiteBrowseView`), inside the magnifier's focus section (T581). Only a
                 // live playlist's page still needs it here.
-                if case .live = content {
+                if needsOverlayCapsule {
                 // The same place as the TMDB page's source button: the name replaces the logo, the menu does not move.
                 Button { choosing = true } label: { menuLabel.font(.system(size: 30, weight: .semibold)) }
                     .glassPill()
@@ -2542,6 +2556,22 @@ private struct ContentSourceMenu: View {
     }
     #endif
 
+    /// R29: live spiders (live_all.py) and sources moved to live list with the
+    /// playlists, not among on-demand sources. Long-press moves one either way.
+    private func isLiveSite(_ site: Site) -> Bool {
+        LiveSiteClassification.isLive(site, origin: store.subscription?.origin)
+    }
+    @ViewBuilder private func siteMenu(_ site: Site) -> some View {
+        if isLiveSite(site) {
+            Button { LiveSiteClassification.toggle(site, origin: store.subscription?.origin) } label: {
+                Label(L10n.text("Move to On-Demand"), systemImage: "play.rectangle")
+            }
+        } else {
+            Button { LiveSiteClassification.toggle(site, origin: store.subscription?.origin) } label: {
+                Label(L10n.text("Move to Live"), systemImage: "dot.radiowaves.left.and.right")
+            }
+        }
+    }
     private var hiddenSet: Set<String> {
         Set((try? JSONDecoder().decode([String].self, from: Data(hiddenJSON.utf8))) ?? [])
     }
@@ -2589,10 +2619,11 @@ private struct ContentSourceMenu: View {
     }
     private func items(of group: SourceGroup) -> [TVItem] {
         var seen = Set<URL>()
-        let siteItems = group.sites.filter { matches($0.name) }.map { TVItem(id: "s:" + DiscoverContent.site($0, fallbackOrigin: store.subscription?.origin).saved, name: $0.name, symbol: "play.rectangle", pick: DiscoverContent.site($0, fallbackOrigin: store.subscription?.origin)) }
+        let siteItems = group.sites.filter { matches($0.name) && !isLiveSite($0) }.map { TVItem(id: "s:" + DiscoverContent.site($0, fallbackOrigin: store.subscription?.origin).saved, name: $0.name, symbol: "play.rectangle", pick: DiscoverContent.site($0, fallbackOrigin: store.subscription?.origin)) }
+        let liveSiteItems = group.sites.filter { matches($0.name) && isLiveSite($0) }.map { TVItem(id: "s:" + DiscoverContent.site($0, fallbackOrigin: store.subscription?.origin).saved, name: $0.name, symbol: "dot.radiowaves.left.and.right", pick: DiscoverContent.site($0, fallbackOrigin: store.subscription?.origin)) }
         let liveItems = lives(of: group).filter { matches(store.liveName($0)) && !hiddenSet.contains($0.url.absoluteString) && seen.insert($0.url).inserted }
             .map { TVItem(id: "l:" + $0.url.absoluteString, name: store.liveName($0), symbol: "dot.radiowaves.left.and.right", pick: .live($0.url.absoluteString), entry: store.ownLiveEntry($0)) }
-        return siteItems + liveItems
+        return siteItems + liveItems + liveSiteItems
     }
     /// Where focus lands when a group opens: its remembered sub-source, else the current one if it is in it, else the first.
     private func landing(_ group: SourceGroup) -> String? {
@@ -2620,7 +2651,10 @@ private struct ContentSourceMenu: View {
             var seen = Set<String>()
             let own = typed.isEmpty ? [] : ownLives.filter { matches(store.liveName($0)) && !hiddenSet.contains($0.url.absoluteString) }
                 .map { TVItem(id: "l:" + $0.url.absoluteString, name: store.liveName($0), symbol: "dot.radiowaves.left.and.right", pick: .live($0.url.absoluteString), entry: store.ownLiveEntry($0)) }
-            return (own + shownGroups.flatMap { items(of: $0) }).filter { seen.insert($0.id).inserted }
+            // R29: TMDB also lists as a row — as only the small top-left logo it
+            // read as missing from the source list on the TV.
+            let tmdb = matches("TMDB") ? [TVItem(id: "tmdb.row", name: "TMDB", symbol: "film", pick: .library)] : []
+            return (tmdb + own + shownGroups.flatMap { items(of: $0) }).filter { seen.insert($0.id).inserted }
         }()
         var seenHidden = Set<URL>()
         let hiddenItems: [TVItem] = !typed.isEmpty ? [] : (ownLives + groups.flatMap { lives(of: $0) })
@@ -2658,7 +2692,13 @@ private struct ContentSourceMenu: View {
                             }
                             .glassRow()
                             .focused($focus, equals: item.id)
-                            .contextMenu { if case .live(let url) = item.pick { liveMenu(url: url, entry: item.entry) } }
+                            .contextMenu {
+                                if case .live(let url) = item.pick { liveMenu(url: url, entry: item.entry) }
+                                else if case .site = item.pick,
+                                        let site = groups.flatMap(\.sites).first(where: { item.pick.matches($0, fallbackOrigin: store.subscription?.origin) }) {
+                                    siteMenu(site)
+                                }
+                            }
                             .accessibilityAddTraits(current == item.pick ? .isSelected : [])
                             // Left or right past the list's edge switches the group; between the three columns it moves as usual.
                             .onMoveCommand { direction in
@@ -2723,11 +2763,14 @@ private struct ContentSourceMenu: View {
         #if os(iOS)
         // The live chip shows every playlist aggregated; the group chips show on-demand sources only.
         let liveMode = typed.isEmpty && active == Self.liveChip
-        let sites = liveMode ? [] : shownGroups.flatMap(\.sites).filter { matches($0.name) }
+        let sites = liveMode ? [] : shownGroups.flatMap(\.sites).filter { matches($0.name) && !isLiveSite($0) }
+        let liveSites = (liveMode || !typed.isEmpty)
+            ? groups.flatMap(\.sites).filter { matches($0.name) && isLiveSite($0) } : []
         let liveList = (liveMode || !typed.isEmpty) ? allLives.filter { matches(store.liveName($0)) && !hiddenSet.contains($0.url.absoluteString) } : []
         let hiddenList = liveMode ? allLives.filter { hiddenSet.contains($0.url.absoluteString) } : []
         #else
-        let sites = shownGroups.flatMap(\.sites).filter { matches($0.name) }
+        let sites = shownGroups.flatMap(\.sites).filter { matches($0.name) && !isLiveSite($0) }
+        let liveSites = shownGroups.flatMap(\.sites).filter { matches($0.name) && isLiveSite($0) }
         var seen = Set<URL>()
         let liveList = (ownLives + shownGroups.flatMap { lives(of: $0) }).filter { matches(store.liveName($0)) && !hiddenSet.contains($0.url.absoluteString) && seen.insert($0.url).inserted }
         let hiddenList: [LiveSource] = []
@@ -2764,7 +2807,7 @@ private struct ContentSourceMenu: View {
                                 .accessibilityAddTraits(group.id == active ? .isSelected : [])
                             }
                             #if os(iOS)
-                            if !allLives.isEmpty {
+                            if !allLives.isEmpty || groups.flatMap(\.sites).contains(where: isLiveSite) {
                                 Button { chip = Self.liveChip } label: {
                                     Text(L10n.text("Live Sources")).lineLimit(1).font(.subheadline.weight(.medium))
                                         .padding(.horizontal, 14).padding(.vertical, 7)
@@ -2785,18 +2828,26 @@ private struct ContentSourceMenu: View {
                             // duplicate ids in a lazy grid leave some cards dead.
                             ForEach(Array(sites.enumerated()), id: \.offset) { _, site in
                                 card(site.name, symbol: "play.rectangle", selected: current.matches(site, fallbackOrigin: store.subscription?.origin), pick: DiscoverContent.site(site, fallbackOrigin: store.subscription?.origin))
+                                    .contextMenu { siteMenu(site) }
                             }
                         }
                         #else
                         ForEach(Array(sites.enumerated()), id: \.offset) { _, site in
                             row(site.name, symbol: "play.rectangle", selected: current.matches(site, fallbackOrigin: store.subscription?.origin), pick: DiscoverContent.site(site, fallbackOrigin: store.subscription?.origin))
+                                .contextMenu { siteMenu(site) }
                         }
                         #endif
                     }
-                    if !liveList.isEmpty {
+                    if !liveList.isEmpty || !liveSites.isEmpty {
                         #if os(iOS)
                         heading(L10n.text("Live Sources"))
                         LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
+                            ForEach(Array(liveSites.enumerated()), id: \.offset) { _, site in
+                                card(site.name, symbol: "dot.radiowaves.left.and.right",
+                                     selected: current.matches(site, fallbackOrigin: store.subscription?.origin),
+                                     pick: DiscoverContent.site(site, fallbackOrigin: store.subscription?.origin))
+                                    .contextMenu { siteMenu(site) }
+                            }
                             ForEach(liveList, id: \.url) { source in
                                 card(store.liveName(source), symbol: "dot.radiowaves.left.and.right",
                                      selected: current == .live(source.url.absoluteString), pick: .live(source.url.absoluteString))
@@ -2805,6 +2856,12 @@ private struct ContentSourceMenu: View {
                         }
                         #else
                         heading(L10n.text("Live TV"))
+                        ForEach(Array(liveSites.enumerated()), id: \.offset) { _, site in
+                            row(site.name, symbol: "dot.radiowaves.left.and.right",
+                                selected: current.matches(site, fallbackOrigin: store.subscription?.origin),
+                                pick: DiscoverContent.site(site, fallbackOrigin: store.subscription?.origin))
+                                .contextMenu { siteMenu(site) }
+                        }
                         ForEach(liveList, id: \.url) { source in
                             row(store.liveName(source), symbol: "dot.radiowaves.left.and.right",
                                 selected: current == .live(source.url.absoluteString), pick: .live(source.url.absoluteString))

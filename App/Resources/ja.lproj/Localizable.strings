@@ -12,3 +12,5 @@
 "Download Threads" = "ダウンロードスレッド数";
 "%lld threads" = "%lld スレッド";
 "Threads each drive may use to prefetch playback in parallel. More is not always faster: past the cap a drive throttles or flags the account, so the limit is %lld." = "各ドライブが再生を並列プリフェッチするスレッド数。多すぎると制限やリスク管理の対象になるため上限は %lld です。";
+"Move to Live" = "ライブへ移動";
+"Move to On-Demand" = "オンデマンドへ戻す";

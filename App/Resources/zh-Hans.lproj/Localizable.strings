@@ -29,3 +29,5 @@
 "Move Left" = "左移";
 "Move Right" = "右移";
 "Pin to Top" = "置顶";
+"Move to Live" = "移动到直播";
+"Move to On-Demand" = "移回点播";

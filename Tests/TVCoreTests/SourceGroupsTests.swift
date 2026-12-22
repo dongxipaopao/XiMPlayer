@@ -175,3 +175,20 @@ private func document(_ origin: String, sites: [(key: String, api: String)]) thr
     #expect(SourceLists.browsable(sites, jarURL: nil) { _ in false }.map(\.key).sorted()
             == ["builtin.telegram.Kuyupan", "builtin.telegram.ucquark", PanSouSource.key].sorted())
 }
+
+@Test func livePythonSpiderClassifiesAsLive() {
+    // R29: live_all.py belongs with the live sources by itself.
+    let live = Site(key: "live_all", name: "live_all", type: 3,
+                    api: "https://files.example.com/live_all.py", raw: [:])
+    #expect(LiveSiteClassification.isAutoLive(live))
+    let named = Site(key: "zb", name: "直播四合一", type: 3,
+                     api: "https://example.com/zb.py", raw: [:])
+    #expect(LiveSiteClassification.isAutoLive(named))
+    // A film spider whose name merely contains the letters stays on-demand.
+    let film = Site(key: "alive", name: "Alive Movies", type: 3,
+                    api: "https://example.com/alive.py", raw: [:])
+    #expect(!LiveSiteClassification.isAutoLive(film))
+    let vod = Site(key: "vod", name: "影视", type: 3,
+                   api: "https://example.com/vod.py", raw: [:])
+    #expect(!LiveSiteClassification.isAutoLive(vod))
+}
