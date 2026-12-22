@@ -122,7 +122,7 @@ public enum TMDBCalendar {
         var parts = URLComponents(url: base.appending(path: "calendar"), resolvingAgainstBaseURL: false)!
         parts.queryItems = [URLQueryItem(name: "kind", value: kind.rawValue), URLQueryItem(name: "language", value: language)]
         if kind == .tv { parts.queryItems!.append(URLQueryItem(name: "region", value: region.rawValue)) }
-        let (data, response) = try await session.data(for: TMDBMatch.request(parts.url!))
+        let (data, response) = try await session.data(for: TMDBMatch.makeRequest(parts.url!))
         guard let response = response as? HTTPURLResponse, response.statusCode == 200 else {
             throw TMDBMatch.Failure(code: "http", message: "HTTP \((response as? HTTPURLResponse)?.statusCode ?? 0)")
         }

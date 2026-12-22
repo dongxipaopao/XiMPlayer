@@ -15,7 +15,7 @@ public enum TMDBMatch {
     /// viewer's television every TMDB answer vanished (discover shelves, detail artwork,
     /// matching) while other sources loaded. Every TMDB request names the app, and a failed
     /// GET is retried once before the page gives up on TMDB.
-    static func request(_ url: URL, timeout: TimeInterval = 30) -> URLRequest {
+    static func makeRequest(_ url: URL, timeout: TimeInterval = 30) -> URLRequest {
         var request = URLRequest(url: url, timeoutInterval: timeout)
         request.setValue("XiMPlayer/1.8.34", forHTTPHeaderField: "User-Agent")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
@@ -262,7 +262,7 @@ public enum TMDBMatch {
 
     /// Asks the Worker, reporting each step; returns the final answer.
     public static func lookup(_ request: Request, session: URLSession = .shared, progress: @Sendable (Step) -> Void) async throws -> Answer {
-        var urlRequest = request(base.appending(path: "match"), timeout: 120)
+        var urlRequest = makeRequest(base.appending(path: "match"), timeout: 120)
         urlRequest.httpMethod = "POST"
         urlRequest.setValue("application/json", forHTTPHeaderField: "content-type")
         urlRequest.httpBody = try JSONEncoder().encode(request)
@@ -307,7 +307,7 @@ public enum TMDBMatch {
     /// The viewer chose this work for a source video ("Not this title?"), so others see that source for it too.
     public static func link(_ request: Request, to type: MediaType, id: Int, season: Int?, session: URLSession = .shared) async {
         struct Body: Encodable { let request: Request; let mediaType: MediaType; let id: Int; let season: Int? }
-        var urlRequest = request(base.appending(path: "link"), timeout: 20)
+        var urlRequest = makeRequest(base.appending(path: "link"), timeout: 20)
         urlRequest.httpMethod = "POST"
         urlRequest.setValue("application/json", forHTTPHeaderField: "content-type")
         urlRequest.httpBody = try? JSONEncoder().encode(Body(request: request, mediaType: type, id: id, season: season))
@@ -319,7 +319,7 @@ public enum TMDBMatch {
         for attempt in 0..<2 {
             if attempt > 0 { try? await Task.sleep(for: .seconds(2)) }
             do {
-                let (data, response) = try await session.data(for: request(url))
+                let (data, response) = try await session.data(for: makeRequest(url))
                 let status = (response as? HTTPURLResponse)?.statusCode ?? 0
                 guard status == 200 else { throw Failure(code: "http", message: "HTTP \(status)") }
                 return try JSONDecoder().decode(T.self, from: data)

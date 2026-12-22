@@ -60,7 +60,7 @@ public enum TMDBCatalog {
     public static func collections(language: String = TMDBMatch.language, session: URLSession = .shared) async throws -> Collections {
         var parts = URLComponents(url: TMDBMatch.base.appending(path: "catalog/collections"), resolvingAgainstBaseURL: false)!
         parts.queryItems = [URLQueryItem(name: "language", value: language)]
-        let request = TMDBMatch.request(parts.url!)
+        let request = TMDBMatch.makeRequest(parts.url!)
         let (data, response) = try await session.data(for: request)
         guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
         return try JSONDecoder().decode(Collections.self, from: data)
@@ -70,7 +70,7 @@ public enum TMDBCatalog {
         var parts = URLComponents(url: TMDBMatch.base.appending(path: "catalog"), resolvingAgainstBaseURL: false)!
         parts.queryItems = [URLQueryItem(name: "feed", value: feed.rawValue), URLQueryItem(name: "page", value: String(page)),
                             URLQueryItem(name: "language", value: language)]
-        var request = TMDBMatch.request(parts.url!)
+        var request = TMDBMatch.makeRequest(parts.url!)
         request.cachePolicy = .useProtocolCachePolicy
         let (data, response) = try await session.data(for: request)
         guard let response = response as? HTTPURLResponse, response.statusCode == 200 else {
