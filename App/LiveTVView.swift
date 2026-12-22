@@ -244,12 +244,57 @@ struct LiveChannelsView: View {
 
     /// What a long press asked to delete, until it is confirmed.
     @State private var deleting: LiveDelete?
-    /// The channels the viewer did not delete (`Store.LiveHidden`).
-    private var visible: [Channel] { channels.filter { !store.liveHidden.hides($0) } }
-    /// The groups in the order the playlist lists them.
+    /// R29: long-press move — the viewer's own channel/group order for this playlist, kept on
+    /// this device. Ids not in the list keep the playlist's order after the moved ones.
+    @State private var channelOrder: [String] = []
+    @State private var groupOrder: [String] = []
+    private var orderKey: String { "live.order." + source.id }
+    private func loadOrder() {
+        guard let data = UserDefaults.standard.data(forKey: orderKey),
+              let saved = try? JSONDecoder().decode([String: [String]].self, from: data) else { return }
+        channelOrder = saved["channels"] ?? []; groupOrder = saved["groups"] ?? []
+    }
+    private func saveOrder() {
+        if let data = try? JSONEncoder().encode(["channels": channelOrder, "groups": groupOrder]) {
+            UserDefaults.standard.set(data, forKey: orderKey)
+        }
+    }
+    private func moveChannel(_ channel: Channel, by delta: Int) {
+        var ids = visible.map(\.id)
+        guard let at = ids.firstIndex(of: channel.id) else { return }
+        let to = min(max(at + delta, 0), ids.count - 1)
+        ids.remove(at: at); ids.insert(channel.id, at: to)
+        channelOrder = ids; saveOrder()
+    }
+    private func pinChannel(_ channel: Channel) {
+        channelOrder = [channel.id] + visible.map(\.id).filter { $0 != channel.id }
+        saveOrder()
+    }
+    private func moveGroup(_ name: String, by delta: Int) {
+        var names = groups
+        guard let at = names.firstIndex(of: name) else { return }
+        let to = min(max(at + delta, 0), names.count - 1)
+        names.remove(at: at); names.insert(name, at: to)
+        groupOrder = names; saveOrder()
+    }
+    /// The channels the viewer did not delete (`Store.LiveHidden`), in the viewer's order.
+    private var visible: [Channel] {
+        let listed = channels.filter { !store.liveHidden.hides($0) }
+        guard !channelOrder.isEmpty else { return listed }
+        let rank = Dictionary(channelOrder.enumerated().map { ($1, $0) }, uniquingKeysWith: { first, _ in first })
+        return listed.enumerated().sorted {
+            (rank[$0.element.id] ?? Int.max, $0.offset) < (rank[$1.element.id] ?? Int.max, $1.offset)
+        }.map(\.element)
+    }
+    /// The groups in the viewer's order, else the playlist's.
     private var groups: [String] {
         var seen = Set<String>()
-        return visible.map(\.group).filter { seen.insert($0).inserted }
+        let listed = visible.map(\.group).filter { seen.insert($0).inserted }
+        guard !groupOrder.isEmpty else { return listed }
+        let rank = Dictionary(groupOrder.enumerated().map { ($1, $0) }, uniquingKeysWith: { first, _ in first })
+        return listed.enumerated().sorted {
+            (rank[$0.element] ?? Int.max, $0.offset) < (rank[$1.element] ?? Int.max, $1.offset)
+        }.map(\.element)
     }
     private var filtered: [Channel] {
         visible.filter { (group == nil || $0.group == group) && (query.isEmpty || $0.name.localizedCaseInsensitiveContains(query)) }
@@ -264,6 +309,8 @@ struct LiveChannelsView: View {
                     ForEach(groups, id: \.self) { value in
                         Chip(title: value.isEmpty ? L10n.text("Ungrouped") : value, selected: group == value) { group = value }
                             .contextMenu {
+                                Button { moveGroup(value, by: -1) } label: { Label(L10n.text("Move Left"), systemImage: "arrow.left") }
+                                Button { moveGroup(value, by: 1) } label: { Label(L10n.text("Move Right"), systemImage: "arrow.right") }
                                 Button(role: .destructive) { deleting = .group(value) } label: { Label(L10n.text("Delete Group"), systemImage: "trash") }
                             }
                     }
@@ -308,6 +355,9 @@ struct LiveChannelsView: View {
                                 .tileButton().accessibilityIdentifier("live.channel")
                                 .focused($focusedChannel, equals: channel.id)
                                 .contextMenu {
+                                    Button { pinChannel(channel) } label: { Label(L10n.text("Pin to Top"), systemImage: "arrow.up.to.line") }
+                                    Button { moveChannel(channel, by: -1) } label: { Label(L10n.text("Move Up"), systemImage: "arrow.up") }
+                                    Button { moveChannel(channel, by: 1) } label: { Label(L10n.text("Move Down"), systemImage: "arrow.down") }
                                     Button(role: .destructive) { deleting = .channel(channel) } label: { Label(L10n.text("Delete Channel"), systemImage: "trash") }
                                 }
                         }
@@ -330,7 +380,7 @@ struct LiveChannelsView: View {
         // The Discover tab's Live tile opens this page on Apple TV. Its top row has no button left of the magnifier,
         // so the magnifier stays reachable by the engine as before (T600).
         .tvSearchEntry(text: $query, prompt: L10n.text("Search channels"), lift: 92)
-        .task(id: source.id) { store.loadLiveHidden(source: source.id); if !loaded { await load() } }
+        .task(id: source.id) { store.loadLiveHidden(source: source.id); loadOrder(); if !loaded { await load() } }
         .liveDeleteConfirmation($deleting, count: { name in channels.filter { $0.group == name && !store.liveHidden.hides($0) }.count }) { item in
             switch item {
             case .channel(let channel): store.hideLiveChannel(channel)
