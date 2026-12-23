@@ -181,6 +181,11 @@ struct RootView: View {
         // Music's Continue Playing picks it up.
         .onChange(of: store.playing) { _, channel in if channel != nil { store.music.stop() } }
         .modifier(PlayerPresentation(playing: $store.playing))
+        #if os(iOS)
+        // At the scene root, outside every TabView/NavigationStack: the only place the
+        // status-bar preference is honoured for a page pushed in a stack (see Store).
+        .statusBarHidden(store.statusBarHidden)
+        #endif
         #if os(tvOS) || os(macOS)
         // What another device sent, while it opens.
         .overlay { PlayOnIncoming().animation(.spring(duration: 0.4), value: PlayOnController.shared.incoming?.title) }

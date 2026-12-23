@@ -263,6 +263,14 @@ struct PlaybackView: View {
         // presentation root, not buried in MobilePlayerView: deep in a watch page the
         // inline `false` stuck and Full Screen never hid it. A watch page inline shows it.
         .statusBarHidden(playerLayout != .inline)
+        // The cover's own root honours the modifier above; a watch page's player is a
+        // NavigationStack child, whose preference the container swallows, so the same
+        // value is also driven into the scene root through the store (R33).
+        .onChange(of: playerLayout != .inline, initial: true) { _, hidden in
+            store.statusBarHidden = hidden
+        }
+        .onAppear { store.statusBarHidden = playerLayout != .inline }
+        .onDisappear { store.statusBarHidden = false }
         #else
         .preferredColorScheme(.dark)
         #endif

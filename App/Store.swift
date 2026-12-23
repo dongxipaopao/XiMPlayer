@@ -28,6 +28,11 @@ import TVCore
     private(set) var landscapePosterSources: LandscapePosterSources
     /// The sources whose pages are in 刷视频 mode: a cover tap plays full screen, queue = the list.
     private(set) var swipeVideoSources: SwipeVideoSources
+    /// The system status bar is hidden (iOS full-screen playback). Held here and applied at the
+    /// scene root (`RootView`): a watch page sits inside a NavigationStack, whose container
+    /// swallows a child view's `statusBarHidden` preference, so the player's own modifier
+    /// never hid the time and silent-mode bell in Full Screen (R32).
+    var statusBarHidden = false
     /// The sources that list with the live sources instead of on-demand (R29): live spiders by
     /// themselves, the rest by the viewer's long-press moves, kept the same on both ends.
     private(set) var liveSiteClassification: LiveSiteClassification
