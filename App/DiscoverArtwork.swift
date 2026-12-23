@@ -45,6 +45,10 @@ actor DiscoverPainter {
 
     private func render(_ url: URL, headers: [String: String], soft: Bool) async -> DiscoverPaint? {
         var request = URLRequest(url: url)
+        // The original Yingxia agent by default (a source's own headers still win): the
+        // renamed app's default agent contains "XiMPlayer", which the TMDB Worker's
+        // cover proxy 404s — the hero backdrop would never paint (TMDBMatch.userAgent).
+        request.setValue(TMDBMatch.userAgent, forHTTPHeaderField: "User-Agent")
         for (name, value) in headers { request.setValue(value, forHTTPHeaderField: name) }
         guard let (data, response) = try? await URLSession.shared.data(for: request),
               (response as? HTTPURLResponse)?.statusCode == 200,

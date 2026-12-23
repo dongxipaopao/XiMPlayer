@@ -669,6 +669,24 @@ struct PosterLayoutButton: View {
     }
 }
 
+/// The source page's 刷视频 switch, right after the covers' layout button: on, a cover tap
+/// plays full screen with the list as the queue; off, a tap opens the detail page as before.
+/// The choice is remembered for this source only, like the layout button's.
+struct SwipeVideoButton: View {
+    @Environment(Store.self) private var store
+    let site: Site
+    let origin: URL
+    var body: some View {
+        let on = store.swipeVideoSources.contains(site, origin: origin)
+        Button { store.swipeVideoSources.toggle(site, origin: origin) } label: {
+            Label(L10n.text("Swipe Videos"), systemImage: on ? "rectangle.stack.fill" : "rectangle.stack")
+                .foregroundStyle(on ? Brand.accent : Color.primary)
+        }
+        .accessibilityValue(L10n.text(on ? "On" : "Off"))
+        .accessibilityIdentifier("source.swipeVideos." + site.key)
+    }
+}
+
 struct HideSourceButton: View {
     @Environment(Store.self) private var store
     let site: Site
@@ -1088,10 +1106,10 @@ struct HiddenSourcesEditor: View {
     /// Press and hold a source: add it to a group of the viewer's own, take it out, or start a new group.
     @ViewBuilder private func groupMenu(_ site: Site) -> some View {
         // R29: above everything else in the long-press menu, as asked.
-        if LiveSiteClassification.isLive(site, origin: store.subscription?.origin) {
-            Button(L10n.text("Move to On-Demand")) { LiveSiteClassification.toggle(site, origin: store.subscription?.origin) }
+        if store.liveSiteClassification.isLive(site, origin: store.subscription?.origin) {
+            Button(L10n.text("Move to On-Demand")) { store.liveSiteClassification.toggle(site, origin: store.subscription?.origin) }
         } else {
-            Button(L10n.text("Move to Live")) { LiveSiteClassification.toggle(site, origin: store.subscription?.origin) }
+            Button(L10n.text("Move to Live")) { store.liveSiteClassification.toggle(site, origin: store.subscription?.origin) }
         }
         if let key = siteKey(site) {
             ForEach(customs.groups) { group in
@@ -1477,6 +1495,7 @@ struct SiteView: View {
 /// （全部/夸克/UC/百度网盘/迅雷…), and only the selected drive's results below.
 /// A result opens the ordinary detail page, where each share link is a source line.
 struct PanSouBrowseView: View {
+    @Environment(Store.self) private var store
     let site: Site
     let origin: URL
     let jarURL: URL?
@@ -1520,6 +1539,9 @@ struct PanSouBrowseView: View {
                         .controlButton(prominent: true)
                         .disabled(busy || query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                         .accessibilityIdentifier("pansou.search")
+                    // 刷视频 for this source, top right as on the other source pages (盘搜 has
+                    // no covers-layout button to follow): a result tap plays the results queue.
+                    SwipeVideoButton(site: site, origin: origin).environment(store).controlButton()
                 }
                 ChipRow {
                     HStack(spacing: 8) {
@@ -1564,25 +1586,13 @@ struct PanSouBrowseView: View {
                 } else {
                     LazyVStack(alignment: .leading, spacing: 10) {
                         ForEach(shown) { group in
-                            RouteLink { CatalogDestination(video: group.video, client: client) } label: {
-                                HStack(spacing: 12) {
-                                    VStack(alignment: .leading, spacing: 4) {
-                                        Text(group.title).font(.headline).lineLimit(2)
-                                            .multilineTextAlignment(.leading)
-                                        if !group.remarks.isEmpty {
-                                            Text(group.remarks).font(.subheadline).foregroundStyle(.secondary)
-                                                .lineLimit(1)
-                                        }
-                                    }
-                                    Spacer(minLength: 0)
-                                    Image(systemName: "chevron.right").foregroundStyle(.secondary)
+                            Group {
+                                if store.swipeVideoSources.contains(site, origin: origin) {
+                                    Button { openSwipe(group) } label: { rowLabel(group) }.cardButton()
+                                } else {
+                                    RouteLink { CatalogDestination(video: group.video, client: client) } label: { rowLabel(group) }.cardButton()
                                 }
-                                .padding(.horizontal, 16).padding(.vertical, 12)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .background(Color.secondary.opacity(0.08),
-                                            in: RoundedRectangle(cornerRadius: 14))
-                                .contentShape(Rectangle())
-                            }.cardButton()
+                            }
                         }
                         if filtered.count > shown.count {
                             Button("显示更多") { shownLimit += 40 }
@@ -1597,6 +1607,33 @@ struct PanSouBrowseView: View {
         .defaultFocus($queryFocused, true)
         #endif
         .onDisappear { task?.cancel() }
+    }
+
+    private func rowLabel(_ group: PanSouSource.Group) -> some View {
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(group.title).font(.headline).lineLimit(2)
+                    .multilineTextAlignment(.leading)
+                if !group.remarks.isEmpty {
+                    Text(group.remarks).font(.subheadline).foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+            }
+            Spacer(minLength: 0)
+            Image(systemName: "chevron.right").foregroundStyle(.secondary)
+        }
+        .padding(.horizontal, 16).padding(.vertical, 12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.secondary.opacity(0.08),
+                    in: RoundedRectangle(cornerRadius: 14))
+        .contentShape(Rectangle())
+    }
+
+    /// 刷视频 on: the filtered results, in display order, are the queue.
+    private func openSwipe(_ group: PanSouSource.Group) {
+        guard let index = filtered.firstIndex(where: { $0.id == group.id }) else { return }
+        let client = client
+        store.openSwipeQueue(items: filtered.map { SwipeFeed.Item(video: $0.video, client: client) }, at: index)
     }
 
     private func search() {
@@ -1777,6 +1814,9 @@ struct SiteBrowseView: View {
     /// The source's name with its down arrow, on the magnifier's row at the top: the page opens focused on it.
     /// Inside the Discover tab the capsule opens the tab's own source menu instead (T581): drawing it here, inside the
     /// magnifier's focus section, keeps the capsule the page's entry focus and the magnifier on its right-only rule.
+    /// The 刷视频 switch shows beside the covers-layout button (in Discover, where that
+    /// button is not drawn, beside the source capsule instead).
+    private var showsSwipeButton: Bool { !isIndex && !site.isCloudFiles && !site.isPanSou && !site.isTelegram }
     @ViewBuilder private var tvSourceTitle: some View {
         if folder == nil, !isBilibiliSpace, !showsBilibiliTVSpace {
             HStack(spacing: 16) {
@@ -1789,10 +1829,14 @@ struct SiteBrowseView: View {
                     }
                     .glassPill()
                     .focused($tvFocus, equals: "site.switcher")
-                    .onMoveCommand { direction in if direction == .right { magnifierGate.enter() } }
+                    .onMoveCommand(perform: showsSwipeButton ? nil : { direction in if direction == .right { magnifierGate.enter() } })
                     .accessibilityLabel(L10n.text("Switch Source"))
                     .accessibilityValue(site.name)
                     .accessibilityIdentifier("discover.source")
+                    if showsSwipeButton {
+                        SwipeVideoButton(site: site, origin: origin).environment(store).glassPill()
+                            .onMoveCommand { direction in if direction == .right { magnifierGate.enter() } }
+                    }
                 } else if !inDiscover {
                     if switcher != nil {
                         Button { switching = true } label: {
@@ -1816,6 +1860,12 @@ struct SiteBrowseView: View {
                     // covers' layout toggle (#T264) lives in the header row instead.
                     if !isIndex && !site.isCloudFiles && !site.isPanSou {
                         PosterLayoutButton(site: site, origin: origin).environment(store).glassPill()
+                            // The magnifier's gate opens from the row's last button: the
+                            // 刷视频 switch when it shows, else this layout button.
+                            .onMoveCommand(perform: showsSwipeButton ? nil : { direction in if direction == .right { magnifierGate.enter() } })
+                    }
+                    if showsSwipeButton {
+                        SwipeVideoButton(site: site, origin: origin).environment(store).glassPill()
                             .onMoveCommand { direction in if direction == .right { magnifierGate.enter() } }
                     }
                 }
@@ -1841,6 +1891,8 @@ struct SiteBrowseView: View {
     @State private var browser = CatalogBrowser()
     /// The Telegram post whose card is resolving into the feed (T559); its card shows progress.
     @State private var telegramOpening: String?
+    /// The cover resolving into the 刷视频 queue; its card shows progress until playback starts.
+    @State private var swipeOpening: String?
     @State private var query = ""
     /// The Bilibili login this page loaded with; signing in or out reloads it with the account's lists.
     @State private var bilibiliLogin = BilibiliAccount.load().cookie
@@ -1968,6 +2020,15 @@ struct SiteBrowseView: View {
                                                 if telegramOpening == video.id { ProgressView().appControlSize(.large) }
                                             }
                                         }.cardButton()
+                                    } else if swipeOn, !video.isFolder, video.action == nil {
+                                        // 刷视频 on for this source: the cover plays full screen,
+                                        // queue = this list in display order, no detail page.
+                                        Button { openSwipe(video) } label: {
+                                            ZStack {
+                                                if landscape { BilibiliVideoTile(video: video, width: nil, tight: true) } else { PosterCard(video: video) }
+                                                if swipeOpening == video.id { ProgressView().appControlSize(.large) }
+                                            }
+                                        }.cardButton()
                                     } else if landscape {
                                         RouteLink { CatalogDestination(video: video, client: client) } label: { BilibiliVideoTile(video: video, width: nil, tight: true) }.cardButton()
                                     } else if site.isCloudFiles, let file = CloudFilesSource.file(of: video) {
@@ -2075,6 +2136,8 @@ struct SiteBrowseView: View {
             }
         }
         .onDisappear { requestTask?.cancel(); browser.cancel() }
+        .onChange(of: store.playing?.id) { _, _ in swipeOpening = nil }
+        .onChange(of: store.error) { _, _ in swipeOpening = nil }
         .toolbar {
             // Handed the store: UIKit can size a bar item before SwiftUI gives it the page's environment, and these
             // buttons read Store first thing (a TestFlight crash on iPhone).
@@ -2101,6 +2164,9 @@ struct SiteBrowseView: View {
                     HideSourceButton(site: site, origin: origin).environment(store)
                     if !isIndex && !site.isCloudFiles && !site.isPanSou {
                         PosterLayoutButton(site: site, origin: origin).environment(store)
+                    }
+                    if !isIndex && !site.isCloudFiles && !site.isPanSou && !site.isTelegram {
+                        SwipeVideoButton(site: site, origin: origin).environment(store)
                     }
                 }
             }
@@ -2239,6 +2305,17 @@ struct SiteBrowseView: View {
             feed.playingPost = start.telegramPost
             store.telegramFeed = feed
             store.playing = start
+        }
+    }
+    /// A cover tap with 刷视频 on: the shown list becomes the queue, growing by a page at
+    /// its end as scrolling to the end of it does.
+    private func openSwipe(_ video: Video) {
+        guard let index = browser.videos.firstIndex(where: { $0.id == video.id }) else { return }
+        swipeOpening = video.id
+        let browser = browser, client = client
+        store.openSwipeQueue(items: browser.videos.map { SwipeFeed.Item(video: $0, client: client) }, at: index) {
+            await browser.loadMore(client: client)
+            return browser.videos.map { SwipeFeed.Item(video: $0, client: client) }
         }
     }
     private func search() async {
@@ -5665,6 +5742,10 @@ extension SiteBrowseView {
     /// The viewer's own choice of wide 16:9 covers on this source's page (#T264), from the toolbar's poster button.
     var widePosters: Bool { store.landscapePosterSources.contains(site, origin: origin) }
 
+    /// 刷视频 on for this source: cover taps play the list as a queue instead of opening details.
+    /// Telegram channels already play as a feed and cloud files as files, so neither switches.
+    var swipeOn: Bool { !site.isTelegram && !site.isCloudFiles && store.swipeVideoSources.contains(site, origin: origin) }
+
     /// Between a landscape cover's caption and the next row's cover: phones and the Mac read tighter than the TV wall.
     static var landscapeRowSpacing: CGFloat {
         #if os(tvOS)
@@ -5726,8 +5807,13 @@ extension SiteBrowseView {
                 }
             }
             ForEach(Array(browser.videos.enumerated()), id: \.element.id) { index, video in
-                RouteLink { CatalogDestination(video: video, client: client) } label: { BilibiliVideoTile(video: video) }
-                    .cardButton()
+                Group {
+                    if swipeOn, !video.isFolder, video.action == nil {
+                        Button { openSwipe(video) } label: { BilibiliVideoTile(video: video) }.cardButton()
+                    } else {
+                        RouteLink { CatalogDestination(video: video, client: client) } label: { BilibiliVideoTile(video: video) }.cardButton()
+                    }
+                }
                     // The page's entry and the magnifier rule's redirect both land here (T583).
                     .focused($tvFocus, equals: index == 0 ? "site.firstPoster" : "site.poster.\(video.id)")
                     .onAppear {

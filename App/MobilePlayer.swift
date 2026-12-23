@@ -152,7 +152,7 @@ struct MobilePlayerView: View {
             if playingOn != nil { Color.black.playerBleed(!inline) }
             // A tap on the picture shows or hides the controls; a tap on a control keeps them up (see `rows`).
             // Two taps on a side skip, touching and holding plays faster, and sliding sideways seeks.
-            PictureGestures(tap: tapped, hold: held, swipe: swiped, levels: slidesLevels, steps: bilibiliSteps || telegramSteps, channels: liveSteps) { wider in
+            PictureGestures(tap: tapped, hold: held, swipe: swiped, levels: slidesLevels, steps: bilibiliSteps || telegramSteps || swipeSteps, channels: liveSteps) { wider in
                 guard !locked else { return }
                 withAnimation(.easeInOut(duration: 0.25)) { videoFill = wider ? .fill : .fit }
             }
@@ -173,6 +173,7 @@ struct MobilePlayerView: View {
             if showsList, bilibiliSteps { BilibiliPlaylistPanel(close: { showsList = false }).transition(.move(edge: .leading)) }
             if showsList, telegramSteps { TelegramFeedPanel(close: { showsList = false }).transition(.move(edge: .leading)) }
             episodeFailureLabel
+            feedToastLabel
             FrameSaverNotice(saver: frames, top: inline ? (chromeVisible ? 58 : 10) : chromeVisible ? 112 : 24)
                 .animation(.easeOut(duration: 0.2), value: chromeVisible)
             if let playingOn {
@@ -400,6 +401,8 @@ struct MobilePlayerView: View {
     private var bilibiliSteps: Bool { channel.bilibiliPart != nil && channel.bilibiliPart == store.bilibiliFeed?.playingPart }
     /// A Telegram feed post plays (T559): the same middle-third slide moves through the channel's video feed.
     private var telegramSteps: Bool { channel.telegramPost != nil && channel.telegramPost == store.telegramFeed?.playingPost }
+    /// A 刷视频 queue item plays: the middle-third slide steps episodes, then list items.
+    private var swipeSteps: Bool { store.swipeActive(channel) }
     /// A live channel from a playlist plays, full screen (T468): the middle third of the picture steps through the
     /// channels, and a swipe left from the right edge opens the channel panel.
     private var liveSteps: Bool { !inline && store.liveIDs.contains(channel.id) && store.liveList.count > 1 }
@@ -435,7 +438,8 @@ struct MobilePlayerView: View {
         case .ended where stepSliding:
             stepSliding = false
             if abs(stepMoved) > 60 {
-                if bilibiliSteps { store.stepBilibili(stepMoved < 0 ? 1 : -1) }
+                if swipeSteps { store.stepSwipe(stepMoved < 0 ? 1 : -1) }
+                else if bilibiliSteps { store.stepBilibili(stepMoved < 0 ? 1 : -1) }
                 else if telegramSteps { store.stepTelegram(stepMoved < 0 ? 1 : -1) }
                 else { store.stepLive(stepMoved < 0 ? 1 : -1) }
             }
@@ -561,6 +565,23 @@ struct MobilePlayerView: View {
             .transition(.opacity)
             .accessibilityElement(children: .combine)
             .accessibilityIdentifier("player.episodeFailure")
+        }
+    }
+
+    /// The feed's line over the picture (the next 刷视频 title, the list's end, a failure):
+    /// the same toast Apple TV shows, which iOS never drew.
+    @ViewBuilder private var feedToastLabel: some View {
+        if let toast = store.liveToast, !inline {
+            Text(toast).font(.subheadline.weight(.semibold)).lineLimit(2).multilineTextAlignment(.center)
+                .foregroundStyle(.white)
+                .padding(.horizontal, 16).padding(.vertical, 10)
+                .glassSurface(.regular, in: Capsule())
+                .environment(\.colorScheme, .dark)
+                .padding(.horizontal, 24)
+                .padding(.top, chromeVisible ? 112 : 24)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                .allowsHitTesting(false)
+                .accessibilityIdentifier("player.feedToast")
         }
     }
 

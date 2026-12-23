@@ -192,3 +192,50 @@ private func document(_ origin: String, sites: [(key: String, api: String)]) thr
                    api: "https://example.com/vod.py", raw: [:])
     #expect(!LiveSiteClassification.isAutoLive(vod))
 }
+
+@Test func liveSpiderSubscriptionListsUnderLiveSources() throws {
+    // R29: live_all.py is a Live Source in Settings too, loaded or not, and
+    // moving it back lands in Python (its base), not Live by its name again.
+    #expect(SubscriptionCategory.of(address: "https://example.com/py/live_all.py", document: nil) == .live)
+    #expect(SubscriptionCategory.of(address: "https://example.com/py/vod.py", document: nil) == .python)
+    #expect(SubscriptionCategory.base(address: "https://example.com/py/live_all.py", document: nil) == .python)
+    let live = Subscription(origin: URL(string: "https://example.com/py/live_all.py")!, importedAt: Date(),
+                            sites: [Site(key: "live_all", name: "live_all", type: 3,
+                                         api: "https://example.com/py/live_all.py", raw: [:])],
+                            lives: [], raw: [:])
+    #expect(SubscriptionCategory.of(address: "https://example.com/py/live_all.py", document: live) == .live)
+    #expect(SubscriptionCategory.base(address: "https://example.com/py/live_all.py", document: live) == .python)
+    // A config mixing a live spider with on-demand Python stays Python as a whole.
+    let mixed = Subscription(origin: URL(string: "https://example.com/py.json")!, importedAt: Date(),
+                             sites: live.sites + [Site(key: "vod", name: "影视", type: 3,
+                                                       api: "https://example.com/vod.py", raw: [:])],
+                             lives: [], raw: [:])
+    #expect(SubscriptionCategory.of(address: "https://example.com/py.json", document: mixed) == .python)
+}
+
+@Test @MainActor func liveMovesPersistAndApplyToUnloadedSubscriptions() throws {
+    let defaults = try #require(UserDefaults(suiteName: "live-classification-\(UUID().uuidString)"))
+    let address = "https://example.com/py/zb.py"
+    let site = Site(key: "zb", name: "zb", type: 3, api: address, raw: [:])
+    let document = Subscription(origin: URL(string: address)!, importedAt: Date(),
+                                sites: [site], lives: [], raw: [:])
+    let classification = LiveSiteClassification(defaults: defaults)
+    // Not loaded yet: the menu still offers the move, and it sticks.
+    #expect(classification.canMoveSubscription(address: address, document: nil))
+    #expect(!classification.isLiveSubscription(address: address, document: nil))
+    classification.toggleSubscription(address: address, document: nil)
+    #expect(classification.isLiveSubscription(address: address, document: nil))
+    // Once it loads, the move lands on the source itself (Discover reads that).
+    classification.applyEntryOverride(address: address, document: document)
+    #expect(classification.isLive(site, origin: document.origin))
+    #expect(classification.isLiveSubscription(address: address, document: document))
+    // A fresh instance on the same defaults (the other end, next launch) agrees.
+    let reloaded = LiveSiteClassification(defaults: defaults)
+    #expect(reloaded.isLive(site, origin: document.origin))
+    // Moving the whole subscription back clears it everywhere.
+    reloaded.toggleSubscription(address: address, document: document)
+    #expect(!reloaded.isLive(site, origin: document.origin))
+    #expect(!LiveSiteClassification(defaults: defaults).isLiveSubscription(address: address, document: document))
+    // A live playlist has no such move.
+    #expect(!reloaded.canMoveSubscription(address: "https://example.com/live.m3u", document: nil))
+}

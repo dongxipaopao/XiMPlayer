@@ -26,6 +26,11 @@ import TVCore
     private(set) var hiddenSources: HiddenSources
     /// The sources whose pages show wide 16:9 covers (#T264).
     private(set) var landscapePosterSources: LandscapePosterSources
+    /// The sources whose pages are in 刷视频 mode: a cover tap plays full screen, queue = the list.
+    private(set) var swipeVideoSources: SwipeVideoSources
+    /// The sources that list with the live sources instead of on-demand (R29): live spiders by
+    /// themselves, the rest by the viewer's long-press moves, kept the same on both ends.
+    private(set) var liveSiteClassification: LiveSiteClassification
     /// Live platforms and playlists the viewer turned off (#601, #837).
     private(set) var sourceOrder: SourceOrder
     /// Keeps the viewer's library the same on their other devices; nil for tests and QA's isolated data. Only the main
@@ -208,6 +213,8 @@ import TVCore
     @ObservationIgnored var bilibiliFeed: BilibiliFeed?
     /// A Telegram channel's video feed while one of its posts plays full screen (T559): swipe or Up/Down moves through it.
     @ObservationIgnored var telegramFeed: TelegramFeed?
+    /// A list playing as a 刷视频 queue: swipe or Up/Down steps episodes first, then list items.
+    @ObservationIgnored var swipeFeed: SwipeFeed?
     /// Shows a line over the player for a few seconds.
     private func showToast(_ text: String) {
         liveToast = text
@@ -327,6 +334,203 @@ import TVCore
             self.stepTelegram(1)
         }
     }
+    // MARK: 刷视频 queue
+
+    /// 刷视频 on for a client's source (mixed lists follow each item's own source state).
+    func swipeOn(_ client: CatalogClient) -> Bool {
+        !client.site.isTelegram && !client.site.isCloudFiles
+            && swipeVideoSources.contains(client.site, origin: client.origin)
+    }
+
+    /// Whether `channel` is the video a 刷视频 queue is playing right now.
+    func swipeActive(_ channel: Channel) -> Bool {
+        guard let feed = swipeFeed, let context = channel.historyContext else { return false }
+        return context.id == feed.currentScope
+    }
+
+    /// Opens a list as a 刷视频 queue at the tapped cover: that title plays full screen from
+    /// its first episode on its first source, and the queue is the list in display order.
+    /// Folders and plugin settings in the list are not videos, so they are not queued (their
+    /// own taps keep opening them). `extend` appends the list's next page at its end, as the
+    /// Telegram and Bilibili feeds grow; without it the queue stops at the list's end.
+    func openSwipeQueue(items: [SwipeFeed.Item], at index: Int,
+                        extend: (@MainActor () async -> [SwipeFeed.Item])? = nil) {
+        let playable = items.enumerated().filter { !$0.element.video.isFolder && $0.element.video.action == nil }
+        guard let start = playable.firstIndex(where: { $0.offset == index }) else { return }
+        bilibiliFeed = nil
+        telegramFeed = nil
+        // The queue plays this list on each title's own first source: a detail page's
+        // cross-source failover hooks must not carry a queue item onto another source
+        // (which would end the queue), and a switch still resolving for the title before
+        // must not land over the queue's first video.
+        alternateHooks = nil
+        cancelPlayerFailover()
+        let feed = SwipeFeed(items: playable.map(\.element), index: start, extend: extend)
+        swipeFeed = feed
+        playSwipeItem(at: start, feed: feed, initial: true)
+    }
+
+    /// One swipe (iOS) or Up/Down press (tvOS) in the queue: episodes first, then the
+    /// neighbouring list item at its first episode; both list ends stop.
+    func stepSwipe(_ delta: Int) {
+        guard let feed = swipeFeed, let channel = playing, swipeActive(channel) else { return }
+        if feed.busy { swipePendingStep = delta > 0 ? 1 : -1; return }
+        guard let catalog = catalog(for: channel), let context = channel.historyContext else { return }
+        let line = SwipeQueue.episodes(catalog.video.episodes, flag: context.episodeFlag)
+        let episodeIndex = context.episode(in: line).flatMap { current in line.firstIndex(of: current) } ?? 0
+        switch SwipeQueue.step(delta: delta, episodeIndex: episodeIndex, episodeCount: line.count,
+                               itemIndex: feed.index, itemCount: feed.items.count) {
+        case .episode(let index):
+            selectEpisode(line[index], from: channel)
+        case .item(let index):
+            playSwipeItem(at: index, feed: feed)
+        case .stop:
+            if delta > 0, feed.extend != nil {
+                // The shown list may have another page: grow the queue once, then step again.
+                feed.busy = true
+                Task { @MainActor in
+                    let grew = await extendSwipe(feed)
+                    feed.busy = false
+                    if grew { stepSwipe(delta) } else { showToast(L10n.text("No more videos")) }
+                }
+            } else {
+                showToast(L10n.text(delta > 0 ? "No more videos" : "This is the first video"))
+            }
+        }
+    }
+    /// A swipe that came while the next item was resolving, kept and applied after it.
+    @ObservationIgnored var swipePendingStep = 0
+
+    /// Grows the queue by the list's next page; true when it actually grew.
+    private func extendSwipe(_ feed: SwipeFeed) async -> Bool {
+        guard let extend = feed.extend else { return false }
+        let grown = await extend().filter { !$0.video.isFolder && $0.video.action == nil }
+        guard grown.count > feed.items.count else { return false }
+        feed.items = grown
+        return true
+    }
+
+    /// Resolves list item `index` for the queue: its detail, then its first episode on its
+    /// first source (a manual source never carries over to another title).
+    private func resolveSwipeItem(at index: Int, feed: SwipeFeed) async throws
+        -> (detail: Video, episode: Episode, client: CatalogClient, channel: Channel) {
+        let item = feed.items[index]
+        let client = subscription.map { item.client.applying($0) } ?? item.client
+        let detail: Video
+        do { detail = try await client.detail(item.video.id) }
+        catch {
+            // A listed title that already carries its episodes plays from those.
+            guard !item.video.episodes.isEmpty else { throw error }
+            detail = item.video
+        }
+        let video = detail.keepingPoster(item.video.poster, headers: item.video.posterHeaders)
+        guard let episode = SwipeQueue.firstEpisode(of: video.episodes) else {
+            throw TVError.unsupported(L10n.text("This video can't play. Press Up or Down for another."))
+        }
+        let resolved = try await PlayDeadline.run(seconds: PlayDeadline.seconds * 2) { try await client.playback(episode) }
+        // episodeChannel, not catalogChannel: resolving the next item ahead must not
+        // replace the playing title's catalog before the queue actually moves to it.
+        return (video, episode, client, episodeChannel(resolved, video: video, episode: episode, client: client))
+    }
+
+    /// Plays list item `index` of the queue. A failure stays on the current video with a
+    /// line saying why (the first open just reports it and leaves no queue behind).
+    private func playSwipeItem(at index: Int, feed: SwipeFeed, initial: Bool = false) {
+        guard !feed.busy, feed.items.indices.contains(index) else { return }
+        feed.busy = true
+        feed.queued = nil
+        cancelEpisodeSelection()
+        cancelPlayerFailover()
+        Task { @MainActor in
+            defer {
+                feed.busy = false
+                let pending = swipePendingStep
+                swipePendingStep = 0
+                if pending != 0, swipeFeed === feed { stepSwipe(pending) }
+            }
+            do {
+                let resolved = try await resolveSwipeItem(at: index, feed: feed)
+                guard swipeFeed === feed else { return }
+                feed.index = index
+                remember(resolved.detail, client: resolved.client, for: resolved.channel)
+                playing = resolved.channel
+                if !initial { showToast(resolved.detail.name) }
+            } catch {
+                guard swipeFeed === feed else { return }
+                // The first open fails on the list page, where no player toast shows:
+                // the app-wide alert says why instead of the tap doing nothing.
+                if initial { swipeFeed = nil; self.error = error.localizedDescription }
+                else { showToast(error.localizedDescription) }
+            }
+        }
+    }
+
+    /// The queue's next list item, resolved for the player's queue behind the current title's
+    /// last episode; nil at the list's end. `advanceSwipe` follows once it starts.
+    private func upcomingSwipe(after channel: Channel, isCurrent: (Channel) -> Bool) async -> Channel? {
+        guard autoPlayNext, let feed = swipeFeed, !feed.busy, swipeActive(channel) else { return nil }
+        var target = feed.index + 1
+        if target >= feed.items.count {
+            feed.busy = true
+            let grew = await extendSwipe(feed)
+            feed.busy = false
+            guard grew else { return nil }
+            target = feed.index + 1
+        }
+        guard target < feed.items.count else { return nil }
+        do {
+            let resolved = try await resolveSwipeItem(at: target, feed: feed)
+            guard !Task.isCancelled, isCurrent(channel), swipeFeed === feed else { return nil }
+            feed.queued = (index: target, detail: resolved.detail, episode: resolved.episode, client: resolved.client)
+            return resolved.channel
+        } catch {
+            if !(error is CancellationError) {
+                Diagnostics.shared.failure("catalog", "upcoming swipe item", error)
+            }
+            return nil
+        }
+    }
+
+    /// The queue started the item `upcomingSwipe` prepared: the queue's place moves to it,
+    /// on its first source again.
+    private func advanceSwipe(to next: Channel, from channel: Channel) -> Bool {
+        guard let feed = swipeFeed, swipeActive(channel), let queued = feed.queued,
+              next.historyContext?.id == SwipeFeed.scope(feed.items[queued.index]), playing == channel else { return false }
+        feed.queued = nil
+        feed.index = queued.index
+        remember(queued.detail, client: queued.client, for: next)
+        playing = next
+        return true
+    }
+
+    /// Queue items that failed one after another; one that plays sets it back to 0.
+    @ObservationIgnored var swipeFailures = 0
+    /// The queue item on screen cannot play on any of its lines: the next list item starts
+    /// after a short pause, never the failure page. After five in a row it stops with a
+    /// light line, and swipe/Up/Down still move on.
+    func swipePlaybackFailed(_ channel: Channel) {
+        guard playing?.id == channel.id, let feed = swipeFeed, swipeActive(channel) else { return }
+        swipeFailures += 1
+        guard swipeFailures <= 5, feed.index + 1 < feed.items.count else {
+            showToast(L10n.text("This video can't play. Press Up or Down for another."))
+            return
+        }
+        showToast(L10n.text("%@ can't play, trying the next video", channel.name))
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(700))
+            guard let self, self.playing?.id == channel.id, let feed = self.swipeFeed else { return }
+            self.playSwipeItem(at: feed.index + 1, feed: feed)
+        }
+    }
+
+    /// The title ended with nothing queued behind it: the queue's next item starts, unless
+    /// another episode of this title comes first (the ordinary next-episode path).
+    func swipeEnded(_ channel: Channel) -> Bool {
+        guard autoPlayNext, swipeActive(channel), nextEpisode(after: channel) == nil else { return false }
+        stepSwipe(1)
+        return true
+    }
+
     /// Plays the post at `target` in the Telegram feed (the full-screen list panel's choice, or a step).
     func playTelegram(at target: Int) {
         guard let feed = telegramFeed, !feed.busy else { return }
@@ -384,6 +588,9 @@ import TVCore
     var playing: Channel? {
         // An episode of a listening source (audiobooks, radio, songs) plays in the music player instead (#289).
         didSet {
+            // The 刷视频 queue belongs to the video it opened: anything else playing (or the
+            // player closing) ends it, so a later detail-page play is never hijacked by it.
+            if let feed = swipeFeed, playing?.historyContext?.id != feed.currentScope { swipeFeed = nil }
             if oldValue != playing { failoverToken = UUID(); episodeError = nil; episodeErrorFlag = nil }
             if let channel = playing, let queue = listeningQueue(for: channel) { playing = nil; listen(queue, from: channel) }
             // A live-list channel: remembered for the playlist's tile and the Live section (T425); anything else no-ops.
@@ -625,6 +832,8 @@ import TVCore
         pinnedSources = PinnedSources(defaults: library.playback)
         hiddenSources = HiddenSources(defaults: library.playback)
         landscapePosterSources = LandscapePosterSources(defaults: library.playback)
+        swipeVideoSources = SwipeVideoSources(defaults: library.playback)
+        liveSiteClassification = LiveSiteClassification(defaults: library.playback)
         #if os(macOS) || os(iOS)
         WebSniff.install(WKWebSniffer())
         #endif
@@ -681,6 +890,12 @@ import TVCore
         }
         subscriptions = entries
         documents = copies
+        // A live/on-demand move made before a subscription loaded lands on its sources now (R29).
+        for entry in entries {
+            if let document = copies[entry.address] {
+                liveSiteClassification.applyEntryOverride(address: entry.address, document: document)
+            }
+        }
         subscriptionErrors = [:]
         if persistsChanges, let legacyAddress {
             if let legacy, copies[legacyAddress] != nil { try? Self.save(legacy, to: file(for: entries[0])) }
@@ -735,6 +950,8 @@ import TVCore
         pinnedSources = PinnedSources(defaults: library.playback)
         hiddenSources = HiddenSources(defaults: library.playback)
         landscapePosterSources = LandscapePosterSources(defaults: library.playback)
+        swipeVideoSources = SwipeVideoSources(defaults: library.playback)
+        liveSiteClassification = LiveSiteClassification(defaults: library.playback)
         sourceOrder = SourceOrder(defaults: library.playback)
         favorites = Favorites(defaults: library.defaults)
         playlists = MusicPlaylists(defaults: library.defaults)
@@ -1117,6 +1334,8 @@ import TVCore
         pinnedSources.moveOrigin(from: old, to: new)
         hiddenSources.moveOrigin(from: old, to: new)
         landscapePosterSources.moveOrigin(from: old, to: new)
+        swipeVideoSources.moveOrigin(from: old, to: new)
+        liveSiteClassification.moveOrigin(from: old, to: new)
         sourceOrder.moveOrigin(from: old, to: new)
         SourceHealth.shared.moveOrigin(from: old, to: new)
         playbackHistory.moveOrigin(from: old, to: new)
@@ -1213,6 +1432,7 @@ import TVCore
     private func keep(_ value: Subscription, for entry: SubscriptionEntry) {
         let value = value.withTelegramDisplayNames().deduplicatingTelegramChannels()
         documents[entry.address] = value
+        liveSiteClassification.applyEntryOverride(address: entry.address, document: value)
         subscriptionErrors[entry.address] = nil
         if persistsChanges {
             let target = file(for: entry)
@@ -1284,6 +1504,8 @@ import TVCore
         guard let sync = cloudSync else { return }
         let favorites = favorites, history = playbackHistory, pinned = pinnedSources, hidden = hiddenSources, order = sourceOrder
         let landscapePosters = landscapePosterSources
+        let swipeVideos = swipeVideoSources
+        let liveClassification = liveSiteClassification
         let followed = followedShows
         sync.register("favorites", current: { favorites.syncValues }, apply: { favorites.adopt($0) })
         sync.register("followedShows", current: { followed.syncValues }, apply: { followed.adopt($0) })
@@ -1302,6 +1524,20 @@ import TVCore
                       apply: { hidden.adopt($0.sorted { ($0.stamp, $0.id) < ($1.stamp, $1.id) }.map(\.id)) })
         sync.register("landscapePosterSources", current: { Dictionary(landscapePosters.savedKeys.map { ($0, true) }, uniquingKeysWith: { first, _ in first }) },
                       apply: { landscapePosters.adopt($0.sorted { ($0.stamp, $0.id) < ($1.stamp, $1.id) }.map(\.id)) })
+        sync.register("swipeVideoSources", current: { Dictionary(swipeVideos.savedKeys.map { ($0, true) }, uniquingKeysWith: { first, _ in first }) },
+                      apply: { swipeVideos.adopt($0.sorted { ($0.stamp, $0.id) < ($1.stamp, $1.id) }.map(\.id)) })
+        // Live vs on-demand moves (R29), signed identities: moving a source on the phone moves it on the TV.
+        sync.register("liveSiteClassification", current: { Dictionary(liveClassification.savedKeys.map { ($0, true) }, uniquingKeysWith: { first, _ in first }) },
+                      apply: { [weak self] items in
+                          liveClassification.adopt(items.sorted { ($0.stamp, $0.id) < ($1.stamp, $1.id) }.map(\.id))
+                          // A move made on the other device before its subscription loaded lands here too.
+                          guard let self, self.liveSiteClassification === liveClassification else { return }
+                          for entry in self.subscriptions {
+                              if let document = self.documents[entry.address] {
+                                  liveClassification.applyEntryOverride(address: entry.address, document: document)
+                              }
+                          }
+                      })
         sync.register("sourceOrder", current: { CloudSync.ranks(order.savedKeys) }, apply: { order.adopt(CloudSync.ordered($0)) })
         // Only "on" is an item: a new device's default (off) is no change, so it can't switch the order off everywhere.
         sync.register("sourceOrderOn", current: { order.enabled ? ["on": true] : [:] }, apply: { if order.enabled == $0.isEmpty { order.enabled = !$0.isEmpty } })
@@ -1311,6 +1547,8 @@ import TVCore
         pinned.onChange = { sync.changed("pinnedSources") }
         hidden.onChange = { sync.changed("hiddenSources") }
         landscapePosters.onChange = { sync.changed("landscapePosterSources") }
+        swipeVideos.onChange = { sync.changed("swipeVideoSources") }
+        liveClassification.onChange = { sync.changed("liveSiteClassification") }
         order.onChange = { sync.changed("sourceOrder"); sync.changed("sourceOrderOn") }
     }
     private var syncedSubscriptions: [String: SyncedSubscription] {
@@ -1538,6 +1776,9 @@ import TVCore
         if channel.telegramPost != nil, telegramFeed?.playingPost == channel.telegramPost {
             return await upcomingTelegram(after: channel, isCurrent: isCurrent)
         }
+        if swipeActive(channel), nextEpisode(after: channel) == nil {
+            return await upcomingSwipe(after: channel, isCurrent: isCurrent)
+        }
         // Only while `channel` still plays: once the queue moves on, this was asked about the one before.
         if CloudFiles.isFile(channel.url) || channel.url.scheme == DownloadLibrary.scheme {
             return autoPlayNext && isCurrent(channel) ? nextFile(after: channel) : nil
@@ -1597,6 +1838,7 @@ import TVCore
     func advance(to next: Channel, from channel: Channel) {
         if advanceBilibili(to: next, from: channel) { return }
         if advanceTelegram(to: next, from: channel) { return }
+        if advanceSwipe(to: next, from: channel) { return }
         if CloudFiles.isFile(next.url) || next.url.scheme == DownloadLibrary.scheme, playing == channel { playing = next; return }
         guard playing == channel, let catalog = catalog(for: channel) else { return }
         cancelEpisodeSelection()
@@ -1655,6 +1897,10 @@ import TVCore
     func selectEpisode(_ episode: Episode, from channel: Channel, failed: ((String) -> Void)? = nil) {
         guard playing == channel, let catalog = catalog(for: channel),
               catalog.video.episodes.contains(episode) else { return }
+        // In a 刷视频 queue, the source picked in the controls becomes this title's source
+        // for its remaining episodes: stepping reads the playing episode's flag, so the
+        // pick sticks for this title, and the next list item (resolved afresh in
+        // `resolveSwipeItem`) resets to its own first source.
         // The same pick again while it resolves is one pick: restarting it only re-asks the source.
         if failed == nil, resolvingEpisode == episode { return }
         // The viewer's pick supersedes an automatic source switch still resolving another source.
@@ -1971,6 +2217,31 @@ struct SyncedSubscription: Codable, Equatable, Sendable {
             if !fresh.isEmpty || oldest == nil { return }
         }
     }
+}
+
+/// A list playing as a 刷视频 queue: the items in display order and the one playing. The
+/// current title's source （线路） is its first source, or the one picked by hand in the
+/// controls (read back from the playing episode); it resets on the next item.
+@MainActor final class SwipeFeed {
+    struct Item {
+        let video: Video
+        let client: CatalogClient
+    }
+    var items: [Item]
+    var index: Int
+    /// The next item resolved for the player's queue, and its place in the list.
+    var queued: (index: Int, detail: Video, episode: Episode, client: CatalogClient)?
+    var busy = false
+    /// Appends the list's next page at its end, returning the whole list; nil stops there.
+    let extend: (@MainActor () async -> [Item])?
+    init(items: [Item], index: Int, extend: (@MainActor () async -> [Item])? = nil) {
+        self.items = items; self.index = index; self.extend = extend
+    }
+    static func scope(_ item: Item) -> String {
+        EpisodeSkipSettings.scope(origin: item.client.site.origin(or: item.client.origin),
+                                  source: item.client.site.sourceKey, video: item.video.id)
+    }
+    var currentScope: String { Self.scope(items[index]) }
 }
 
 @MainActor final class BilibiliFeed {

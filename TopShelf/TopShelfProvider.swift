@@ -91,8 +91,9 @@ final class TopShelfProvider: TVTopShelfContentProvider {
         var request = URLRequest(url: parts.url!, cachePolicy: .reloadIgnoringLocalCacheData,
                                  timeoutInterval: fetchTimeout)
         request.setValue("application/json", forHTTPHeaderField: "Accept")
-        // The catalog Worker is behind Cloudflare, which 403s some default user agents.
-        request.setValue("XiMPlayer/1.8.34", forHTTPHeaderField: "User-Agent")
+        // The original Yingxia agent, never XiMPlayer: the catalog Worker 404s any
+        // agent containing "ximplayer" (see TMDBMatch.makeRequest in the app).
+        request.setValue("Yingxia/1.8.34", forHTTPHeaderField: "User-Agent")
         let configuration = URLSessionConfiguration.ephemeral
         configuration.timeoutIntervalForRequest = fetchTimeout
         configuration.timeoutIntervalForResource = fetchTimeout

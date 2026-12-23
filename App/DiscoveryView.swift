@@ -401,6 +401,14 @@ struct GlobalSearchView: View {
         .accessibilityLabel(layoutTitle).help(layoutTitle)
         .accessibilityIdentifier("search.layout")
         #endif
+        // 刷视频, right after the layout button, while one source's results alone are shown:
+        // the switch is that source's own (never a global one), so with every source mixed
+        // there is nothing here to switch and each result follows its own source's state.
+        if let selected = model.selectedSource,
+           let site = config.sites.first(where: { $0.key == selected }),
+           !site.isTelegram, !site.isCloudFiles, (site.raw["indexs"]?.int ?? 0) != 1 {
+            SwipeVideoButton(site: site, origin: config.origin).environment(store).searchAction()
+        }
         if model.busy {
             Button { model.stop() } label: { searchActionLabel(L10n.text("Stop"), symbol: "stop.fill") }.searchAction()
             let title = L10n.text(showsActivity ? "Hide Details" : "Show Details")
@@ -425,14 +433,28 @@ struct GlobalSearchView: View {
     }
 
     @ViewBuilder private func resultLinks(_ posters: [SearchPoster], _ config: Subscription) -> some View {
-        ForEach(posters) { item in
-            RouteLink {
-                CatalogDestination(video: item.video, client: CatalogClient(site: item.site, origin: config.origin, jarURL: config.spiderURL))
-                    .onAppear { rememberQuery() }
-            } label: {
-                if listed { searchRow(item) } else { searchPoster(item) }
+        ForEach(Array(posters.enumerated()), id: \.element.id) { index, item in
+            let client = CatalogClient(site: item.site, origin: config.origin, jarURL: config.spiderURL)
+            // 刷视频 on for this result's source: the tap plays the results as a queue.
+            if store.swipeOn(client), !item.video.isFolder, item.video.action == nil {
+                Button {
+                    rememberQuery()
+                    store.openSwipeQueue(items: posters.map {
+                        SwipeFeed.Item(video: $0.video, client: CatalogClient(site: $0.site, origin: config.origin, jarURL: config.spiderURL))
+                    }, at: index)
+                } label: {
+                    if listed { searchRow(item) } else { searchPoster(item) }
+                }
+                .cardButton().id(item.id)
+            } else {
+                RouteLink {
+                    CatalogDestination(video: item.video, client: client)
+                        .onAppear { rememberQuery() }
+                } label: {
+                    if listed { searchRow(item) } else { searchPoster(item) }
+                }
+                .cardButton().id(item.id)
             }
-            .cardButton().id(item.id)
         }
     }
 
@@ -964,6 +986,18 @@ struct RecommendationsView: View {
                 .accessibilityLabel(L10n.text(model.busy ? "Loading…" : "Refresh"))
                 .help(L10n.text("Refresh"))
                 #endif
+                // 刷视频 for this source, at the top right as on its own page: on, a cover in
+                // these recommendations (or the open category) plays full screen, queue = the
+                // list shown. Telegram already plays as a feed, cloud files as files, and an
+                // index source only names titles, so none of those switches.
+                if !site.isTelegram && !site.isCloudFiles && (site.raw["indexs"]?.int ?? 0) != 1 {
+                    SwipeVideoButton(site: site, origin: config.origin).environment(store)
+                    #if os(tvOS)
+                        .glassPill()
+                    #else
+                        .controlButton()
+                    #endif
+                }
             }
         }
     }
@@ -1105,9 +1139,14 @@ struct RecommendationsView: View {
                         case .search(let keyword):
                             Button { store.searchVideos(keyword) } label: { PosterCard(recommendation: item) }.cardButton()
                         case .detail(let video):
-                            RouteLink {
-                                CatalogDestination(video: video, client: CatalogClient(site: loadedSite, origin: config.origin, jarURL: config.spiderURL))
-                            } label: { PosterCard(recommendation: item) }.cardButton()
+                            let client = CatalogClient(site: loadedSite, origin: config.origin, jarURL: config.spiderURL)
+                            if store.swipeOn(client), !video.isFolder, video.action == nil {
+                                Button { openSwipeRecommendations(video, client: client) } label: { PosterCard(recommendation: item) }.cardButton()
+                            } else {
+                                RouteLink {
+                                    CatalogDestination(video: video, client: client)
+                                } label: { PosterCard(recommendation: item) }.cardButton()
+                            }
                         }
                     }
                 }
@@ -1214,7 +1253,11 @@ struct RecommendationsView: View {
                                 case .search(let keyword):
                                     Button { store.searchVideos(keyword) } label: { cover }.cardButton()
                                 case .detail(let video):
-                                    RouteLink { CatalogDestination(video: video, client: client) } label: { cover }.cardButton()
+                                    if store.swipeOn(client), !video.isFolder, video.action == nil {
+                                        Button { openSwipeRecommendations(video, client: client) } label: { cover }.cardButton()
+                                    } else {
+                                        RouteLink { CatalogDestination(video: video, client: client) } label: { cover }.cardButton()
+                                    }
                                 }
                             }
                     }
@@ -1281,7 +1324,11 @@ struct RecommendationsView: View {
                             case .search(let keyword):
                                 Button { store.searchVideos(keyword) } label: { cover }.tmdbCardButton()
                             case .detail(let video):
-                                RouteLink { CatalogDestination(video: video, client: client) } label: { cover }.tmdbCardButton()
+                                if store.swipeOn(client), !video.isFolder, video.action == nil {
+                                    Button { openSwipeRecommendations(video, client: client) } label: { cover }.tmdbCardButton()
+                                } else {
+                                    RouteLink { CatalogDestination(video: video, client: client) } label: { cover }.tmdbCardButton()
+                                }
                             }
                         }
                     }
@@ -1342,6 +1389,27 @@ struct RecommendationsView: View {
         }
     }
 
+    /// 刷视频 on for this source: the recommendations' playable titles, in display order,
+    /// are the queue.
+    private func openSwipeRecommendations(_ video: Video, client: CatalogClient) {
+        let videos = model.items.compactMap { item -> Video? in
+            if case .detail(let video) = item.destination { return video }
+            return nil
+        }
+        guard let index = videos.firstIndex(where: { $0.id == video.id }) else { return }
+        store.openSwipeQueue(items: videos.map { SwipeFeed.Item(video: $0, client: client) }, at: index)
+    }
+
+    /// 刷视频 on: this category's shown list is the queue, growing by a page at its end.
+    private func openSwipeCategory(_ video: Video, client: CatalogClient) {
+        guard let index = browser.videos.firstIndex(where: { $0.id == video.id }) else { return }
+        let browser = browser
+        store.openSwipeQueue(items: browser.videos.map { SwipeFeed.Item(video: $0, client: client) }, at: index) {
+            await browser.loadMore(client: client)
+            return browser.videos.map { SwipeFeed.Item(video: $0, client: client) }
+        }
+    }
+
     @ViewBuilder private func categoryContent(_ loadedSite: Site) -> some View {
         let client = CatalogClient(site: loadedSite, origin: config.origin, jarURL: config.spiderURL)
         let isIndex = (loadedSite.raw["indexs"]?.int ?? 0) == 1
@@ -1359,6 +1427,8 @@ struct RecommendationsView: View {
                     Group {
                         if isIndex {
                             Button { store.searchVideos(video.name) } label: { PosterCard(video: video) }.cardButton()
+                        } else if store.swipeOn(client), !video.isFolder, video.action == nil {
+                            Button { openSwipeCategory(video, client: client) } label: { PosterCard(video: video) }.cardButton()
                         } else {
                             RouteLink { CatalogDestination(video: video, client: client) } label: { PosterCard(video: video) }.cardButton()
                         }

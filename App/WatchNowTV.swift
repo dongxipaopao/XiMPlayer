@@ -561,10 +561,14 @@ struct WatchNowTVCategoryRail: View {
             } else {
                 WatchNowTVRail(title: title, seeAll: row == nil ? nil : WatchNowTVSeeAll(height: WatchNowTVCover.height, route: seeAll)) {
                     if let row {
-                        ForEach(row.videos.prefix(20)) { video in
+                        ForEach(Array(row.videos.prefix(20).enumerated()), id: \.offset) { index, video in
                             let cover = WatchNowTVCover(title: video.name, detail: video.remarks, poster: video.poster, headers: video.posterHeaders)
                             if isIndex {
                                 Button { store.searchVideos(video.name) } label: { cover }.cardButton()
+                            } else if store.swipeOn(client), !video.isFolder, video.action == nil {
+                                Button {
+                                    store.openSwipeQueue(items: row.videos.prefix(20).map { SwipeFeed.Item(video: $0, client: client) }, at: index)
+                                } label: { cover }.cardButton()
                             } else {
                                 RouteLink { CatalogDestination(video: video, client: client) } label: { cover }.cardButton()
                             }

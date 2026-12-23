@@ -245,9 +245,38 @@ extension Store {
 }
 
 extension Store {
-    /// The category a subscription is listed under (T541).
+    /// The category a subscription is listed under (T541). A live spider lists under Live
+    /// Sources by itself, and the viewer's 移动到直播 / 移回点播 moves override either way (R29):
+    /// a subscription whose sources are all live-classified is live, one moved back lands in
+    /// its base category (Python for a `.py`), not back in Live by its name.
     func category(of entry: SubscriptionEntry) -> SubscriptionCategory {
-        SubscriptionCategory.of(address: entry.address, document: documents[entry.address])
+        _ = liveSiteClassification.revision
+        let document = documents[entry.address]
+        if liveSiteClassification.isLiveSubscription(address: entry.address, document: document) { return .live }
+        if let document, !document.sites.isEmpty {
+            return SubscriptionCategory.base(address: entry.address, document: document)
+        }
+        // Not loaded yet: the viewer's move, else what its address says.
+        return liveSiteClassification.canMoveSubscription(address: entry.address, document: document)
+            && categoryWasMovedBack(entry)
+            ? SubscriptionCategory.base(address: entry.address, document: document)
+            : SubscriptionCategory.of(address: entry.address, document: document)
+    }
+    /// Moved back to on-demand before it ever loaded: not live above, but its address
+    /// (`live_all.py`) would still say Live without this.
+    private func categoryWasMovedBack(_ entry: SubscriptionEntry) -> Bool {
+        SubscriptionCategory.of(address: entry.address, document: nil) == .live
+            && !liveSiteClassification.isLiveSubscription(address: entry.address, document: nil)
+    }
+    /// The long-press move in a category's source list, above Remove (R29).
+    func canMoveSubscriptionToLive(_ entry: SubscriptionEntry) -> Bool {
+        liveSiteClassification.canMoveSubscription(address: entry.address, document: documents[entry.address])
+    }
+    func isLiveSubscription(_ entry: SubscriptionEntry) -> Bool {
+        liveSiteClassification.isLiveSubscription(address: entry.address, document: documents[entry.address])
+    }
+    func toggleLiveSubscription(_ entry: SubscriptionEntry) {
+        liveSiteClassification.toggleSubscription(address: entry.address, document: documents[entry.address])
     }
     func subscriptions(in category: SubscriptionCategory) -> [SubscriptionEntry] {
         subscriptions.filter { self.category(of: $0) == category }
@@ -2059,6 +2088,17 @@ struct SubscriptionCategoryPage: View {
                                 }
                             } label: { Label(L10n.text("Copy To"), systemImage: "square.on.square") }
                         }
+                        // Above Remove (R29): a live spider already lists under Live Sources; any
+                        // source here can move there, or back to on-demand when it is there.
+                        if store.canMoveSubscriptionToLive(entry) {
+                            Button { store.toggleLiveSubscription(entry) } label: {
+                                if store.isLiveSubscription(entry) {
+                                    Label(L10n.text("Move to On-Demand"), systemImage: "play.rectangle")
+                                } else {
+                                    Label(L10n.text("Move to Live"), systemImage: "dot.radiowaves.left.and.right")
+                                }
+                            }
+                        }
                         // Red, icon too: the form's accent would draw the trash in blue beside a red title.
                         Button(role: .destructive) { removing = entry } label: { Label(L10n.text("Remove"), systemImage: "trash") }
                             .tint(.red)
@@ -3118,7 +3158,7 @@ struct TVSubscriptionCategoryPage: View {
                 ForEach(entries) { entry in
                     let failed = store.subscriptionErrors[entry.address] != nil
                     TVSettingsLink(title: entry.title, value: store.subscriptionValue(entry), warning: failed) { TVSubscriptionPage(entry: entry) }
-                        // Long press: on or off, copy into another profile (the original stays), remove.
+                        // Long press: on or off, copy into another profile (the original stays), move to Live or back, remove.
                         .contextMenu {
                             Button {
                                 Task { await store.setSubscription(entry, enabled: !entry.enabled) }
@@ -3135,6 +3175,16 @@ struct TVSubscriptionCategoryPage: View {
                                         }
                                     }
                                 } label: { Label(L10n.text("Copy To"), systemImage: "square.on.square") }
+                            }
+                            // Above Remove (R29), as on the phone: move to Live, or back to on-demand.
+                            if store.canMoveSubscriptionToLive(entry) {
+                                Button { store.toggleLiveSubscription(entry) } label: {
+                                    if store.isLiveSubscription(entry) {
+                                        Label(L10n.text("Move to On-Demand"), systemImage: "play.rectangle")
+                                    } else {
+                                        Label(L10n.text("Move to Live"), systemImage: "dot.radiowaves.left.and.right")
+                                    }
+                                }
                             }
                             Button(role: .destructive) { removing = entry } label: { Label(L10n.text("Remove"), systemImage: "trash") }
                         }

@@ -1038,8 +1038,10 @@ struct TMDBArtwork: View {
     static func load(_ url: URL, maxPixels: Int, headers: [String: String] = [:]) async -> CGImage? {
         if let cached = cache.object(forKey: url as NSURL) { return cached.image }
         var request = URLRequest(url: url)
-        // R29: name the app; some image hosts 403 default user agents, blanking detail artwork.
-        request.setValue("XiMPlayer/1.8.34", forHTTPHeaderField: "User-Agent")
+        // The original Yingxia agent, never XiMPlayer: the TMDB Worker's cover proxy
+        // 404s any agent containing "ximplayer" (see TMDBMatch.makeRequest), and the
+        // renamed app's default agent would blank detail artwork the same way.
+        request.setValue(TMDBMatch.userAgent, forHTTPHeaderField: "User-Agent")
         for (field, value) in headers { request.setValue(value, forHTTPHeaderField: field) }
         guard let (data, _) = try? await URLSession.shared.data(for: request),
               let source = CGImageSourceCreateWithData(data as CFData, nil),

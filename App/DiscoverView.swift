@@ -12,6 +12,10 @@ import TVCore
     private(set) var loaded = false
     /// The featured charts answered once, with titles or not: until then the carousel doesn't fall back to trending.
     private(set) var featuredAnswered = false
+    /// The hero feeds' first round answered (titles, a trending fallback, or neither):
+    /// the page stops reserving the hero's slot then, instead of holding a hero-sized
+    /// blank until every shelf and every hero retry has finished.
+    private(set) var heroSettled = false
     /// Douban's hot lists, only fetched while their section is shown. A list that fails is just left out.
     private(set) var douban: [DoubanCatalog.Feed: [DoubanCatalog.Item]] = [:]
     private var doubanLoading = false
@@ -37,6 +41,8 @@ import TVCore
             }
         }
         featuredAnswered = pages[.featured] != nil
+        // A cached hero shows at once; without one the first round settles it.
+        heroSettled = pages[.featured] != nil
     }
     private func keepHero(_ feed: TMDBCatalog.Feed, _ page: TMDBCatalog.Page) { keep(feed, page) }
     private func keep(_ feed: TMDBCatalog.Feed, _ page: TMDBCatalog.Page) {
@@ -61,22 +67,29 @@ import TVCore
         // must land even when featured fails — R29 only set it on success, so the
         // trending fallback never armed and the first shelf slid under the capsule.
         let heroTask = Task { @MainActor in
-            if !heroPending.isEmpty {
-                for attempt in 0..<3 {
-                    let missing = heroPending.filter { pages[$0] == nil || refresh && attempt == 0 }
-                    if missing.isEmpty { break }
-                    if attempt > 0 { try? await Task.sleep(for: .seconds(1)) }
-                    await withTaskGroup(of: (TMDBCatalog.Feed, TMDBCatalog.Page?).self) { group in
-                        for feed in missing { group.addTask { (feed, try? await TMDBCatalog.page(feed, timeout: 15)) } }
-                        for await (feed, page) in group where !Task.isCancelled {
-                            if let page, !page.items.isEmpty {
-                                pages[feed] = page; failures.remove(feed); keepHero(feed, page)
-                            }
+            if heroPending.isEmpty { featuredAnswered = true; heroSettled = true }
+            for attempt in 0..<3 {
+                let missing = heroPending.filter { pages[$0] == nil || refresh && attempt == 0 }
+                if missing.isEmpty { break }
+                if attempt > 0 { try? await Task.sleep(for: .seconds(1)) }
+                await withTaskGroup(of: (TMDBCatalog.Feed, TMDBCatalog.Page?).self) { group in
+                    for feed in missing { group.addTask { (feed, try? await TMDBCatalog.page(feed, timeout: 15)) } }
+                    for await (feed, page) in group where !Task.isCancelled {
+                        if let page, !page.items.isEmpty {
+                            pages[feed] = page; failures.remove(feed); keepHero(feed, page)
                         }
                     }
                 }
-                featuredAnswered = true
+                // The first round settles the hero, as the original page did when the
+                // featured feed answered either way: the trending fallback arms at once
+                // and the reserved hero slot is released. Retries carry on behind the
+                // page; a late success still brings the carousel in. Waiting for all
+                // three rounds (up to ~47 s of timeouts) was the hero-sized blank,
+                // and shrinking the slot meanwhile let the small shelves jump up
+                // under the capsule and over each other's captions.
+                if attempt == 0 { featuredAnswered = true; heroSettled = true }
             }
+            featuredAnswered = true; heroSettled = true
         }
         await withTaskGroup(of: (TMDBCatalog.Feed, TMDBCatalog.Page?).self) { group in
             for feed in pending where !Self.heroFeeds.contains(feed) {
@@ -189,9 +202,18 @@ struct DiscoverLibraryView: View {
     @ViewBuilder private var pageBody: some View {
         // Turning Featured Titles off in Edit Layout also drops its backdrop, trailer and colours (#447).
         let heroShown = visible(.hero)
+        // The hero's first round has not answered: its slot is reserved at full hero
+        // height (the original page's spinner), so the shelves below — Douban's small
+        // covers included — start under the slot and never jump up under the source
+        // capsule or over the hero's captions when the carousel lands. The slot is
+        // released as soon as that round answers, titles or not (`heroSettled`), so
+        // a dead hero feed cannot hold a hero-sized blank over the page.
+        let waitingHero = heroShown && featured.isEmpty && !model.heroSettled
         // Edit Layout and the TMDB note sit at the foot of the page: under the spinner they showed for a moment on every
         // first visit, then the shelves pushed them away (#2036).
-        let waiting = featured.isEmpty && (model.loading || !model.loaded)
+        let waiting = waitingHero || (featured.isEmpty && model.douban.isEmpty
+                                       && model.pages.values.allSatisfy { $0.items.isEmpty }
+                                       && (model.loading || !model.loaded))
         GeometryReader { proxy in
             let heroHeight = DiscoverLayout.heroHeight(proxy.size.width)
             ZStack(alignment: .top) {
@@ -205,11 +227,12 @@ struct DiscoverLibraryView: View {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 30) {
                         if waiting {
-                            // R30: shelves already on screen (Douban) shrink the wait to a
-                            // compact spinner instead of a hero-sized blank pushing them down.
-                            let shelvesShown = !model.douban.isEmpty || model.pages.values.contains { !$0.items.isEmpty }
+                            // Full hero height while the hero is undecided, however many
+                            // shelves have already loaded beneath it: a shrunken slot is
+                            // what let the small covers slide up under the capsule and
+                            // then jump back down when the big picture arrived.
                             ProgressView().frame(maxWidth: .infinity)
-                                .frame(height: shelvesShown || !heroShown ? 180 : min(proxy.size.width * 1.5, 660))
+                                .frame(height: waitingHero ? heroHeight : 180)
                         }
                         ForEach(orderedSections.filter(visible)) { section in
                             sectionView(section, width: proxy.size.width)
@@ -256,13 +279,17 @@ struct DiscoverLibraryView: View {
                     }
                     .id("discover.top")
                     .padding(.bottom, 28)
-                    // Without hero titles the first shelf sits under the source capsule /
-                    // toolbar (R29 fixed tvOS only; the phone overlapped the same way, R30).
-                    // While waiting the spinner already reserves the space.
+                    // With hero titles (or their reserved slot) the carousel itself is
+                    // the page's top and the capsule floats over its backdrop, clear of
+                    // the title at its foot, as the original page draws it. Without
+                    // them the first shelf must clear the capsule: on tvOS the overlay
+                    // row ends at 114 pt, so 150; on iOS the page no longer ignores
+                    // the top safe area (below), so the shelf starts under the
+                    // toolbar's capsule by construction and only needs a gutter.
                     #if os(tvOS)
                     .padding(.top, heroShown && !featured.isEmpty || waiting ? 0 : 150)
                     #elseif os(iOS)
-                    .padding(.top, heroShown && !featured.isEmpty || waiting ? 0 : 64)
+                    .padding(.top, heroShown && !featured.isEmpty || waiting ? 0 : 16)
                     #endif
                     .modifier(DiscoverScrollReader(space: "discoverScroll"))
                 }
@@ -292,7 +319,7 @@ struct DiscoverLibraryView: View {
             #if os(macOS)
             // The reader's own frame ignoring the safe area isn't enough on the Mac: what it holds still starts below the
             // window toolbar, leaving a band over the hero.
-            .ignoresSafeArea(edges: heroShown ? .top : [])
+            .ignoresSafeArea(edges: heroShown && (!featured.isEmpty || waiting) ? .top : [])
             #endif
         }
         .modifier(DiscoverHeroTheme(state: heroState, hero: heroShown))
@@ -427,8 +454,11 @@ struct DiscoverLibraryView: View {
         #if os(tvOS)
         .ignoresSafeArea()
         #else
-        // Only the hero runs under the status and navigation bars; without it the first shelf starts below them.
-        .ignoresSafeArea(edges: heroShown ? .top : [])
+        // Only the hero (or its reserved slot while it loads) runs under the status and
+        // navigation bars. Hero section shown but no hero titles — every TMDB feed
+        // failed — must not ignore the top either: the first shelf then started under
+        // the source capsule, its covers and captions overlapped by it.
+        .ignoresSafeArea(edges: heroShown && (!featured.isEmpty || waiting) ? .top : [])
         #endif
         #if os(macOS)
         .heroUnderToolbar(heroShown && !pastHero)
@@ -2573,15 +2603,15 @@ private struct ContentSourceMenu: View {
     /// R29: live spiders (live_all.py) and sources moved to live list with the
     /// playlists, not among on-demand sources. Long-press moves one either way.
     private func isLiveSite(_ site: Site) -> Bool {
-        LiveSiteClassification.isLive(site, origin: store.subscription?.origin)
+        store.liveSiteClassification.isLive(site, origin: store.subscription?.origin)
     }
     @ViewBuilder private func siteMenu(_ site: Site) -> some View {
         if isLiveSite(site) {
-            Button { LiveSiteClassification.toggle(site, origin: store.subscription?.origin) } label: {
+            Button { store.liveSiteClassification.toggle(site, origin: store.subscription?.origin) } label: {
                 Label(L10n.text("Move to On-Demand"), systemImage: "play.rectangle")
             }
         } else {
-            Button { LiveSiteClassification.toggle(site, origin: store.subscription?.origin) } label: {
+            Button { store.liveSiteClassification.toggle(site, origin: store.subscription?.origin) } label: {
                 Label(L10n.text("Move to Live"), systemImage: "dot.radiowaves.left.and.right")
             }
         }

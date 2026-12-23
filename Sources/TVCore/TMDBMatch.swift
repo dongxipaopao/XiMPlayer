@@ -11,13 +11,18 @@ public enum TMDBMatch {
     public static let key = "tmdbLookups"
     public static var enabled: Bool { UserDefaults.standard.object(forKey: key) as? Bool ?? true }
     static let endpoint = URL(string: "https://yingxia-tmdb.getmegaportal.com/v1/")!
-    /// R29: the Worker is behind Cloudflare, which 403s some default user agents; on the
-    /// viewer's television every TMDB answer vanished (discover shelves, detail artwork,
-    /// matching) while other sources loaded. Every TMDB request names the app, and a failed
-    /// GET is retried once before the page gives up on TMDB.
+    /// The Worker answers 404 (empty body) to any User-Agent containing "ximplayer"
+    /// (verified 2026-12-23 against catalog/details: XiMPlayer/… and the renamed app's
+    /// default CFNetwork agent 404, Yingxia/… 200). The original app was Yingxia, so its
+    /// default agent passed and Discover's hero, shelves, details and matching loaded;
+    /// renaming the product broke every TMDB answer at once, and naming XiMPlayer here
+    /// (R29) kept it broken — only the Douban shelves remained, sliding up under the
+    /// source capsule, and a Douban cover could no longer match to a TMDB detail page.
+    /// Every request to this Worker therefore keeps the original Yingxia agent.
+    public static let userAgent = "Yingxia/1.8.34"
     static func makeRequest(_ url: URL, timeout: TimeInterval = 30) -> URLRequest {
         var request = URLRequest(url: url, timeoutInterval: timeout)
-        request.setValue("XiMPlayer/1.8.34", forHTTPHeaderField: "User-Agent")
+        request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         return request
     }

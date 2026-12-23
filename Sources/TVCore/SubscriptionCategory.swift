@@ -24,13 +24,29 @@ public enum SubscriptionCategory: String, CaseIterable, Identifiable, Sendable {
         }
     }
 
-    /// Telegram: every source is a Telegram channel. CatPawOpen: the subscription is a CatPawOpen bundle. Python: every
-    /// source is a Python script. Live: live playlists and no sources. Everything else, mixed subscriptions included, is
-    /// TVBox. A subscription not loaded yet (or off, or failed before its first copy) is told by its address, and moves
-    /// by its content once it loads.
+    /// Telegram: every source is a Telegram channel. CatPawOpen: the subscription is a CatPawOpen bundle. Live: live
+    /// playlists and no sources, or every source a live spider (`live_all.py` and kin, R29) — a subscription mixing a
+    /// live spider with on-demand sources stays with those, and Discover still lists the spider with the live sources.
+    /// Python: every source is a Python script. Everything else, mixed subscriptions included, is TVBox. A subscription
+    /// not loaded yet (or off, or failed before its first copy) is told by its address, and moves by its content once
+    /// it loads. The viewer's own moves override this; see `LiveSiteClassification` and `Store.category(of:)`.
     public static func of(address: String, document: Subscription?) -> SubscriptionCategory {
         guard let document else { return byAddress(address) }
         if document.sites.isEmpty { return document.lives.isEmpty ? byAddress(address) : .live }
+        if document.sites.allSatisfy(\.isTelegram) { return .telegram }
+        if document.sites.allSatisfy(\.isCatPawOpen) { return .catPaw }
+        if document.sites.allSatisfy({ LiveSiteClassification.isAutoLive($0) }) { return .live }
+        if document.sites.allSatisfy({ $0.runtime == .python }) { return .python }
+        return .tvbox
+    }
+
+    /// The category with live classification left out: where a subscription the viewer moved
+    /// back to on-demand lands (a live spider returns to Python, not to Live by its name).
+    public static func base(address: String, document: Subscription?) -> SubscriptionCategory {
+        guard let document else {
+            return LiveSiteClassification.isAutoLiveAddress(address) ? .python : byAddress(address)
+        }
+        if document.sites.isEmpty { return document.lives.isEmpty ? base(address: address, document: nil) : .live }
         if document.sites.allSatisfy(\.isTelegram) { return .telegram }
         if document.sites.allSatisfy(\.isCatPawOpen) { return .catPaw }
         if document.sites.allSatisfy({ $0.runtime == .python }) { return .python }
@@ -41,7 +57,7 @@ public enum SubscriptionCategory: String, CaseIterable, Identifiable, Sendable {
         guard let url = URL(string: address) else { return .tvbox }
         if TelegramSource.channel(url) != nil { return .telegram }
         let path = url.path.lowercased()
-        if path.hasSuffix(".py") { return .python }
+        if path.hasSuffix(".py") { return LiveSiteClassification.isAutoLiveAddress(address) ? .live : .python }
         if path.hasSuffix(".m3u") || path.hasSuffix(".m3u8") || path.hasSuffix(".txt") { return .live }
         return .tvbox
     }

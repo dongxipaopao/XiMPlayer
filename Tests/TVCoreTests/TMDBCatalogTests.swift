@@ -28,6 +28,16 @@ private final class CatalogProtocol: URLProtocol, @unchecked Sendable {
 }
 
 struct TMDBCatalogTests {
+    /// The catalog Worker 404s any User-Agent containing "ximplayer" (the renamed
+    /// app's default agent included); the original Yingxia agent is answered.
+    /// Naming XiMPlayer here emptied Discover's hero and shelves wholesale.
+    @Test func workerRequestsKeepTheOriginalYingxiaAgent() {
+        let request = TMDBMatch.makeRequest(URL(string: "https://yingxia-tmdb.getmegaportal.com/v1/catalog")!)
+        let agent = request.value(forHTTPHeaderField: "User-Agent") ?? ""
+        #expect(agent.hasPrefix("Yingxia/"))
+        #expect(!agent.lowercased().contains("ximplayer"))
+    }
+
     private func session() -> URLSession {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [CatalogProtocol.self]

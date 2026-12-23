@@ -825,6 +825,7 @@ private struct BilibiliCommentRow: View {
 
 /// The videos Bilibili suggests beside this one.
 struct BilibiliRelatedRow: View {
+    @Environment(Store.self) private var store
     let bvid: String
     let client: CatalogClient
     @State private var videos: [Video] = []
@@ -854,9 +855,16 @@ struct BilibiliRelatedRow: View {
 
     private var tiles: some View {
         LazyHStack(alignment: .top, spacing: railSpacing) {
-            ForEach(videos) { video in
-                RouteLink { CatalogDestination(video: video, client: client) } label: { BilibiliVideoTile(video: video) }
-                    .cardButton()
+            ForEach(Array(videos.enumerated()), id: \.offset) { index, video in
+                // With 刷视频 on for this source, the row is the queue, as on its list page.
+                if store.swipeVideoSources.contains(client.site, origin: client.origin) {
+                    Button {
+                        store.openSwipeQueue(items: videos.map { SwipeFeed.Item(video: $0, client: client) }, at: index)
+                    } label: { BilibiliVideoTile(video: video) }.cardButton()
+                } else {
+                    RouteLink { CatalogDestination(video: video, client: client) } label: { BilibiliVideoTile(video: video) }
+                        .cardButton()
+                }
             }
         }
         .padding(.vertical, 12)
@@ -1045,9 +1053,15 @@ struct BilibiliShelves: View {
             ForEach(shelves) { item in
                 if !item.videos.isEmpty {
                     WatchNowPhoneShelf(title: item.title, action: { open(item.id) }) {
-                        ForEach(item.videos) { video in
-                            RouteLink { CatalogDestination(video: video, client: client) } label: { BilibiliVideoTile(video: video) }
-                                .cardButton()
+                        ForEach(Array(item.videos.enumerated()), id: \.offset) { index, video in
+                            if store.swipeVideoSources.contains(client.site, origin: client.origin) {
+                                Button {
+                                    store.openSwipeQueue(items: item.videos.map { SwipeFeed.Item(video: $0, client: client) }, at: index)
+                                } label: { BilibiliVideoTile(video: video) }.cardButton()
+                            } else {
+                                RouteLink { CatalogDestination(video: video, client: client) } label: { BilibiliVideoTile(video: video) }
+                                    .cardButton()
+                            }
                         }
                     }
                     .accessibilityIdentifier("bilibili.shelf." + item.id)
@@ -1082,11 +1096,19 @@ struct BilibiliShelves: View {
             ForEach(shelves) { item in
                 if !item.videos.isEmpty {
                     WatchNowTVRail(title: item.title, seeAll: WatchNowTVSeeAll(height: WatchNowTVCover.landscapeHeight) { open(item.id) }) {
-                        ForEach(item.videos) { video in
-                            RouteLink { CatalogDestination(video: video, client: client) } label: {
-                                WatchNowTVCover(title: video.name, detail: video.remarks, poster: video.poster, headers: video.posterHeaders, landscape: true)
+                        ForEach(Array(item.videos.enumerated()), id: \.offset) { index, video in
+                            if store.swipeVideoSources.contains(client.site, origin: client.origin) {
+                                Button {
+                                    store.openSwipeQueue(items: item.videos.map { SwipeFeed.Item(video: $0, client: client) }, at: index)
+                                } label: {
+                                    WatchNowTVCover(title: video.name, detail: video.remarks, poster: video.poster, headers: video.posterHeaders, landscape: true)
+                                }.cardButton()
+                            } else {
+                                RouteLink { CatalogDestination(video: video, client: client) } label: {
+                                    WatchNowTVCover(title: video.name, detail: video.remarks, poster: video.poster, headers: video.posterHeaders, landscape: true)
+                                }
+                                .cardButton()
                             }
-                            .cardButton()
                         }
                     }
                 }
@@ -1911,9 +1933,17 @@ struct BilibiliTVVideoPage<Play: View, Parts: View, Status: View>: View {
 
     private var relatedRow: some View {
         row(L10n.text("Related Videos"), spacing: 40) {
-            ForEach(related) { video in
-                RouteLink { CatalogDestination(video: video, client: client) } label: { BilibiliVideoTile(video: video) }
-                    .cardButton()
+            ForEach(Array(related.enumerated()), id: \.offset) { index, video in
+                // With 刷视频 on for this source, the row is the queue, as on its list page
+                // (the same rule the phone's related row follows).
+                if store.swipeVideoSources.contains(client.site, origin: client.origin) {
+                    Button {
+                        store.openSwipeQueue(items: related.map { SwipeFeed.Item(video: $0, client: client) }, at: index)
+                    } label: { BilibiliVideoTile(video: video) }.cardButton()
+                } else {
+                    RouteLink { CatalogDestination(video: video, client: client) } label: { BilibiliVideoTile(video: video) }
+                        .cardButton()
+                }
             }
         }
     }
@@ -2228,7 +2258,7 @@ struct BilibiliEntryView: View {
     @State private var previewFailures = 0
     @State private var lastPreview = Date.distantPast
 
-    private enum EntryFocus: Hashable { case tab(BilibiliHome.Category), swipeVideos, card(String) }
+    private enum EntryFocus: Hashable { case tab(BilibiliHome.Category), card(String) }
     #endif
 
     var body: some View {
@@ -2260,31 +2290,6 @@ struct BilibiliEntryView: View {
                         }
                     }
                 }
-                #endif
-                // 刷视频: one tap into this category's feed at the first video; from there the
-                // player's up/down step (swipe on iOS, remote on tvOS) walks the same list.
-                HStack(spacing: 12) {
-                    Button {
-                        if let first = videos.first { Task { await open(first) } }
-                    } label: {
-                        Label(L10n.text("Swipe Videos"), systemImage: "rectangle.stack.fill")
-                        #if os(tvOS)
-                            .font(.system(size: 30, weight: .semibold))
-                            .frame(maxWidth: .infinity).frame(height: 64)
-                        #endif
-                    }
-                    #if os(tvOS)
-                    .buttonStyle(BilibiliTVTabStyle(selected: true))
-                    .focused($focus, equals: .swipeVideos)
-                    #else
-                    .buttonStyle(.borderedProminent)
-                    #endif
-                    .disabled(videos.isEmpty || loading || opening != nil)
-                    .accessibilityIdentifier("bilibili.swipeVideos")
-                    Spacer(minLength: 0)
-                }
-                #if os(tvOS)
-                .focusSection()
                 #endif
                 if category == .subscriptions {
                     BilibiliCreatorStrip(selected: $creator)

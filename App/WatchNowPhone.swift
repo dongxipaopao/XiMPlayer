@@ -526,10 +526,14 @@ struct WatchNowPhoneCategoryRail: View {
                     WatchNowPhoneHeading(title: title, route: seeAll)
                     if let row {
                         WatchNowPhoneRow {
-                            ForEach(row.videos.prefix(20)) { video in
+                            ForEach(Array(row.videos.prefix(20).enumerated()), id: \.offset) { index, video in
                                 let cover = WatchNowPhoneCover(title: video.name, detail: video.remarks, poster: video.poster, headers: video.posterHeaders)
                                 if isIndex {
                                     Button { store.searchVideos(video.name) } label: { cover }.tmdbCardButton()
+                                } else if store.swipeOn(client), !video.isFolder, video.action == nil {
+                                    Button {
+                                        store.openSwipeQueue(items: row.videos.prefix(20).map { SwipeFeed.Item(video: $0, client: client) }, at: index)
+                                    } label: { cover }.tmdbCardButton()
                                 } else {
                                     RouteLink { CatalogDestination(video: video, client: client) } label: { cover }.tmdbCardButton()
                                 }

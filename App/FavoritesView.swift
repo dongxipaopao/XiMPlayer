@@ -75,7 +75,7 @@ struct FavoritesView: View {
         VStack(alignment: .leading, spacing: Layout.headerSpacing) {
             SectionHeader(title: L10n.text("Films"))
             LazyVGrid(columns: Layout.posterColumns, spacing: Layout.gridRowSpacing) {
-                ForEach(filmVideos, id: \.self) { video in FavoriteFilmCard(video: video) }
+                ForEach(filmVideos, id: \.self) { video in FavoriteFilmCard(video: video, queue: filmVideos) }
                 ForEach(filmTitles) { title in discoverCard(title) }
             }
         }
@@ -88,7 +88,7 @@ struct FavoritesView: View {
                 VStack(alignment: .leading, spacing: Layout.headerSpacing) {
                     SectionHeader(title: L10n.text("TV Series"))
                     LazyVGrid(columns: Layout.posterColumns, spacing: Layout.gridRowSpacing) {
-                        ForEach(seriesVideos, id: \.self) { video in FavoriteFilmCard(video: video) }
+                        ForEach(seriesVideos, id: \.self) { video in FavoriteFilmCard(video: video, queue: seriesVideos) }
                         ForEach(seriesTitles) { title in discoverCard(title) }
                     }
                 }
@@ -129,17 +129,35 @@ struct FavoriteVideoOpener<Label: View>: View {
     @Environment(Store.self) private var store
     @Environment(\.stripDrag) private var drag
     private let video: FavoriteVideo
+    /// The list this card sits in, in display order: with 刷视频 on for the title's source
+    /// the tap plays that list as a queue instead of opening the detail page.
+    private let queue: [FavoriteVideo]
     private let label: Label
 
-    init(video: FavoriteVideo, @ViewBuilder label: () -> Label) {
+    init(video: FavoriteVideo, queue: [FavoriteVideo] = [], @ViewBuilder label: () -> Label) {
         self.video = video
+        self.queue = queue
         self.label = label()
     }
 
     var body: some View {
         if let listing = video.listingVideo(), let client = store.catalogClient(for: video) {
-            RouteLink { VideoDetailView(video: listing, client: client) } label: { label }
+            if store.swipeOn(client), !listing.isFolder, listing.action == nil {
+                Button {
+                    guard drag?.active != true else { return }
+                    let listed = queue.isEmpty ? [video] : queue
+                    let items = listed.compactMap { item -> SwipeFeed.Item? in
+                        guard let video = item.listingVideo(), let client = store.catalogClient(for: item) else { return nil }
+                        return SwipeFeed.Item(video: video, client: client)
+                    }
+                    let index = items.firstIndex { $0.video.id == listing.id && $0.client.site.sourceKey == client.site.sourceKey } ?? 0
+                    store.openSwipeQueue(items: items, at: index)
+                } label: { label }
                 .buttonStyle(IgnoreStripDragCardStyle(drag: drag))
+            } else {
+                RouteLink { VideoDetailView(video: listing, client: client) } label: { label }
+                    .buttonStyle(IgnoreStripDragCardStyle(drag: drag))
+            }
         } else {
             Button {
                 if drag?.active != true { store.reportMissingFavoriteSource() }
@@ -165,6 +183,7 @@ private struct IgnoreStripDragCardStyle: PrimitiveButtonStyle {
 /// A saved film. The heart is a sibling of the poster button, so it does not open the title.
 struct FavoriteFilmCard: View {
     let video: FavoriteVideo
+    var queue: [FavoriteVideo] = []
     @State private var hovering = false
     private var heartRevealed: Bool {
         #if os(macOS)
@@ -176,7 +195,7 @@ struct FavoriteFilmCard: View {
 
     var body: some View {
         ZStack(alignment: .topLeading) {
-            FavoriteVideoOpener(video: video) {
+            FavoriteVideoOpener(video: video, queue: queue) {
                 if let listing = video.listingVideo() {
                     PosterCard(video: listing)
                 } else {
