@@ -1528,10 +1528,13 @@ struct PanSouBrowseView: View {
                     LazyVStack(alignment: .leading, spacing: 10) {
                         ForEach(shown) { group in
                             Group {
+                                // A text row, not a cover: the whole row takes the tvOS
+                                // focus lift (rowCardButton), not just part of it as the
+                                // cover-style cardButton did.
                                 if store.swipeVideoSources.contains(site, origin: origin) {
-                                    Button { openSwipe(group) } label: { rowLabel(group) }.cardButton()
+                                    Button { openSwipe(group) } label: { rowLabel(group) }.rowCardButton()
                                 } else {
-                                    RouteLink { CatalogDestination(video: group.video, client: client) } label: { rowLabel(group) }.cardButton()
+                                    RouteLink { CatalogDestination(video: group.video, client: client) } label: { rowLabel(group) }.rowCardButton()
                                 }
                             }
                         }
