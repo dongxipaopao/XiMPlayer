@@ -42,6 +42,7 @@ struct RootView: View {
     @Environment(\.horizontalSizeClass) private var sizeClass
     #if os(iOS)
     @Environment(\.verticalSizeClass) private var verticalSizeClass
+    @Environment(\.colorScheme) private var colorScheme
     #endif
     // Untyped so it can hold both More-tab sections and Route pages.
     @State private var morePath = NavigationPath()
@@ -182,9 +183,14 @@ struct RootView: View {
         .onChange(of: store.playing) { _, channel in if channel != nil { store.music.stop() } }
         .modifier(PlayerPresentation(playing: $store.playing))
         #if os(iOS)
-        // At the scene root, outside every TabView/NavigationStack: the only place the
-        // status-bar preference is honoured for a page pushed in a stack (see Store).
-        .statusBarHidden(store.statusBarHidden)
+        // App-wide through UIKit, not SwiftUI's preference: the TabView/NavigationStack
+        // containers swallow `statusBarHidden` wherever it sits (R32/R33, see Store), so
+        // the iOS Info.plist turns view-controller-based appearance off and this drives
+        // UIApplication's status bar from the store. The style follows the app theme,
+        // which is what the preference used to pick per page.
+        .onChange(of: store.statusBarHidden, initial: true) { _, _ in applyStatusBar() }
+        .onChange(of: colorScheme) { _, _ in applyStatusBar() }
+        .onChange(of: scenePhase) { _, phase in if phase == .active { applyStatusBar() } }
         #endif
         #if os(tvOS) || os(macOS)
         // What another device sent, while it opens.
@@ -205,6 +211,15 @@ struct RootView: View {
             Button(L10n.text("OK"), role: .cancel) { store.error = nil }
         } message: { Text(store.error ?? "") }
     }
+
+    #if os(iOS)
+    private func applyStatusBar() {
+        // Deprecated since iOS 9 in favour of per-view-controller appearance, and the only
+        // switch that works app-wide once that is off in the Info.plist (see above).
+        UIApplication.shared.setStatusBarHidden(store.statusBarHidden, with: .fade)
+        UIApplication.shared.statusBarStyle = colorScheme == .dark ? .lightContent : .darkContent
+    }
+    #endif
 
     #if !os(macOS)
     #if os(iOS)

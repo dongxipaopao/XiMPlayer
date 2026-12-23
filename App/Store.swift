@@ -28,11 +28,21 @@ import TVCore
     private(set) var landscapePosterSources: LandscapePosterSources
     /// The sources whose pages are in 刷视频 mode: a cover tap plays full screen, queue = the list.
     private(set) var swipeVideoSources: SwipeVideoSources
-    /// The system status bar is hidden (iOS full-screen playback). Held here and applied at the
-    /// scene root (`RootView`): a watch page sits inside a NavigationStack, whose container
-    /// swallows a child view's `statusBarHidden` preference, so the player's own modifier
-    /// never hid the time and silent-mode bell in Full Screen (R32).
-    var statusBarHidden = false
+    /// The system status bar is hidden (iOS full-screen playback). Held here as a set of
+    /// owners — one token per player instance that fills the screen — and applied app-wide
+    /// in `RootView` through UIKit (`UIViewControllerBasedStatusBarAppearance` is off in
+    /// the iOS Info.plist). SwiftUI's `statusBarHidden` preference never hid the time and
+    /// silent-mode bell in Full Screen wherever it sat: on the player (R32), on the watch
+    /// page root (R32), or at the scene root outside the TabView/NavigationStack (R33) —
+    /// the containers answer the status-bar query from their selected/top view controller,
+    /// so an ancestor's preference is never consulted. A set, not a Bool: going Full
+    /// Screen rebuilds the watch page's player, and the old instance's `onDisappear`
+    /// resetting a shared Bool after the new instance set it left the bar shown.
+    private var statusBarHiddenOwners: Set<UUID> = []
+    var statusBarHidden: Bool { !statusBarHiddenOwners.isEmpty }
+    func setStatusBarHidden(_ hidden: Bool, owner: UUID) {
+        if hidden { statusBarHiddenOwners.insert(owner) } else { statusBarHiddenOwners.remove(owner) }
+    }
     /// The sources that list with the live sources instead of on-demand (R29): live spiders by
     /// themselves, the rest by the viewer's long-press moves, kept the same on both ends.
     private(set) var liveSiteClassification: LiveSiteClassification

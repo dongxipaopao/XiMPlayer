@@ -4314,10 +4314,10 @@ struct VideoDetailView: View {
         // The clock and battery stay above the player, light on its black as iOS picks in either appearance (#514);
         // in Full Screen the player shows them with its controls (#901).
         .toolbar(.hidden, for: .navigationBar)
-        // The status bar follows Full Screen through the scene root (`Store.statusBarHidden`,
+        // The status bar follows Full Screen app-wide through UIKit (`Store.statusBarHidden`,
         // applied in RootView): this page is a NavigationStack child, and the container
-        // swallows a child view's `statusBarHidden` preference wherever on the page it sits,
-        // which is why R32's page-root modifier still left the time and bell over the picture.
+        // swallows a child view's SwiftUI `statusBarHidden` preference wherever on the page
+        // it sits, which is why R32/R33 still left the time and bell over the picture.
         .background { EdgeSwipeBack(enabled: !fullScreen, pictureHeight: playerHeight, goBack: { dismiss() }) }
         .toolbar(watchTabBarHidden ? .hidden : .automatic, for: .tabBar)
         .onAppear {

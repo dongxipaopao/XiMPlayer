@@ -36,6 +36,10 @@ struct PlaybackView: View {
     /// A watch page starts playing by itself, so its controls wait for a tap (`-qaPlayerControls` keeps them up).
     @State private var quietStart = !UserDefaults.standard.bool(forKey: "qaPlayerControls")
     #endif
+    #if os(iOS)
+    /// This instance's token in the store's status-bar owners (see `Store.statusBarHidden`).
+    @State private var statusBarOwner = UUID()
+    #endif
     @State private var showsEpisodes = false
     @State private var showsChannels = false
     /// A UIKit sheet over the player (subtitle search, T432) gives this view a second onAppear when it closes; the video must not start again.
@@ -256,21 +260,19 @@ struct PlaybackView: View {
         // The home indicator fades with the controls while the picture fills the screen (#650); a swipe up
         // brings it back first, as in other video apps. A watch page's player leaves it to the page.
         .persistentSystemOverlays(playerLayout != .inline && !chromeVisible ? .hidden : .automatic)
-        // R32: full screen, the system status bar stays hidden, controls or not (its time
-        // and silent-mode bell sat over the picture; with it came the Dynamic Island's Now
+        // Full screen, the system status bar stays hidden, controls or not (its time and
+        // silent-mode bell sat over the picture; with it came the Dynamic Island's Now
         // Playing activity each time the controls showed, #1149). The controls carry their
-        // own time and battery (`statusBadge`, `titleStatus`, #901). This sits on the
-        // presentation root, not buried in MobilePlayerView: deep in a watch page the
-        // inline `false` stuck and Full Screen never hid it. A watch page inline shows it.
-        .statusBarHidden(playerLayout != .inline)
-        // The cover's own root honours the modifier above; a watch page's player is a
-        // NavigationStack child, whose preference the container swallows, so the same
-        // value is also driven into the scene root through the store (R33).
+        // own time and battery (`statusBadge`, `titleStatus`, #901). No SwiftUI
+        // `statusBarHidden` modifier here: the TabView/NavigationStack containers swallow
+        // that preference wherever it sits (R32/R33, see `Store.statusBarHidden`), so this
+        // instance registers as an owner in the store and `RootView` applies it app-wide
+        // through UIKit. A watch page inline is not an owner and shows the bar.
         .onChange(of: playerLayout != .inline, initial: true) { _, hidden in
-            store.statusBarHidden = hidden
+            store.setStatusBarHidden(hidden, owner: statusBarOwner)
         }
-        .onAppear { store.statusBarHidden = playerLayout != .inline }
-        .onDisappear { store.statusBarHidden = false }
+        .onAppear { store.setStatusBarHidden(playerLayout != .inline, owner: statusBarOwner) }
+        .onDisappear { store.setStatusBarHidden(false, owner: statusBarOwner) }
         #else
         .preferredColorScheme(.dark)
         #endif
