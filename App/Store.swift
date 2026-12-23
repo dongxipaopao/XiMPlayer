@@ -29,15 +29,17 @@ import TVCore
     /// The sources whose pages are in 刷视频 mode: a cover tap plays full screen, queue = the list.
     private(set) var swipeVideoSources: SwipeVideoSources
     /// The system status bar is hidden (iOS full-screen playback). Held here as a set of
-    /// owners — one token per player instance that fills the screen — and applied app-wide
-    /// in `RootView` through UIKit (`UIViewControllerBasedStatusBarAppearance` is off in
-    /// the iOS Info.plist). SwiftUI's `statusBarHidden` preference never hid the time and
-    /// silent-mode bell in Full Screen wherever it sat: on the player (R32), on the watch
-    /// page root (R32), or at the scene root outside the TabView/NavigationStack (R33) —
-    /// the containers answer the status-bar query from their selected/top view controller,
-    /// so an ancestor's preference is never consulted. A set, not a Bool: going Full
-    /// Screen rebuilds the watch page's player, and the old instance's `onDisappear`
-    /// resetting a shared Bool after the new instance set it left the bar shown.
+    /// owners — one token per player instance that fills the screen — and reported by the
+    /// window-root container (`App/StatusBarContainer.swift`), with `PlaybackView`'s own
+    /// SwiftUI modifier answering for a presented cover. SwiftUI's preference alone never
+    /// hid the time and silent-mode bell in Full Screen wherever it sat: on the player
+    /// (R32), on the watch page root (R32), or at the scene root (R33) — the
+    /// TabView/NavigationStack containers answer from their selected/top view controller.
+    /// R34's app-level `UIApplication.setStatusBarHidden` was a no-op on current iOS and
+    /// turning view-controller-based appearance off also killed the compact-landscape
+    /// auto-hide the original XiPlayer relied on. A set, not a Bool: going Full Screen
+    /// rebuilds the watch page's player, and the old instance's `onDisappear` resetting a
+    /// shared Bool after the new instance set it left the bar shown.
     private var statusBarHiddenOwners: Set<UUID> = []
     var statusBarHidden: Bool { !statusBarHiddenOwners.isEmpty }
     func setStatusBarHidden(_ hidden: Bool, owner: UUID) {

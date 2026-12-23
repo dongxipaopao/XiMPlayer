@@ -183,11 +183,11 @@ struct RootView: View {
         .onChange(of: store.playing) { _, channel in if channel != nil { store.music.stop() } }
         .modifier(PlayerPresentation(playing: $store.playing))
         #if os(iOS)
-        // App-wide through UIKit, not SwiftUI's preference: the TabView/NavigationStack
-        // containers swallow `statusBarHidden` wherever it sits (R32/R33, see Store), so
-        // the iOS Info.plist turns view-controller-based appearance off and this drives
-        // UIApplication's status bar from the store. The style follows the app theme,
-        // which is what the preference used to pick per page.
+        // The window-root container answers the status-bar query from the store
+        // (App/StatusBarContainer.swift): SwiftUI's preference is swallowed by the
+        // TabView/NavigationStack containers (R32/R33) and R34's deprecated
+        // UIApplication setter is a no-op on current iOS. Here we only tell UIKit to
+        // ask again when the owners or the theme change; the style follows the theme.
         .onChange(of: store.statusBarHidden, initial: true) { _, _ in applyStatusBar() }
         .onChange(of: colorScheme) { _, _ in applyStatusBar() }
         .onChange(of: scenePhase) { _, phase in if phase == .active { applyStatusBar() } }
@@ -214,10 +214,8 @@ struct RootView: View {
 
     #if os(iOS)
     private func applyStatusBar() {
-        // Deprecated since iOS 9 in favour of per-view-controller appearance, and the only
-        // switch that works app-wide once that is off in the Info.plist (see above).
-        UIApplication.shared.setStatusBarHidden(store.statusBarHidden, with: .fade)
-        UIApplication.shared.statusBarStyle = colorScheme == .dark ? .lightContent : .darkContent
+        StatusBarContainer.install()
+        StatusBarContainer.refresh(style: colorScheme == .dark ? .lightContent : .darkContent)
     }
     #endif
 

@@ -17,7 +17,7 @@ settings:
     # https://developer.apple.com/forums/thread/802729
     OTHER_SWIFT_FLAGS: $(inherited) -Xfrontend -disable-dynamic-actor-isolation
     MARKETING_VERSION: '1.8.34'
-    CURRENT_PROJECT_VERSION: '154'
+    CURRENT_PROJECT_VERSION: '155'
     # The package build that first carried this MARKETING_VERSION: it is the version's R1, and every later build
     # on the same base raises the R revision (Settings shows "1.8.32 R1"). Change it with MARKETING_VERSION.
     XI_BASE_BUILD: '121'
@@ -190,11 +190,12 @@ targets:
     info:
       properties:
         ITSAppUsesNonExemptEncryption: false
-        # The status bar is the app's, not each view controller's: SwiftUI's statusBarHidden
-        # preference is swallowed by the TabView/NavigationStack containers and never hid the
-        # time in Full Screen (R32/R33). RootView drives UIApplication's status bar from
-        # Store.statusBarHidden instead (see Store.swift); the style follows the app theme.
-        UIViewControllerBasedStatusBarAppearance: false
+        # View-controller-based, as the original XiPlayer had it (no key): iOS then hides
+        # the bar itself in compact-height landscape, and the window-root container
+        # (App/StatusBarContainer.swift) answers for full-screen playback. R34 turned
+        # this off and drove the deprecated UIApplication setter, which is a no-op on
+        # current iOS and also killed the landscape auto-hide, so the time stayed.
+        UIViewControllerBasedStatusBarAppearance: true
         UIStatusBarHidden: false
         # Let UIKit and Core Animation use ProMotion rates during gestures and transitions.
         CADisableMinimumFrameDurationOnPhone: true

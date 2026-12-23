@@ -231,6 +231,18 @@ import TVServices
 
 #if os(iOS)
 final class AppDelegate: NSObject, UIApplicationDelegate {
+    /// Wrap the window root so it answers the status-bar query (App/StatusBarContainer.swift).
+    /// The window may not exist yet at launch, so retry briefly; RootView also installs.
+    func application(_ application: UIApplication,
+                     didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
+        for delay in [0.0, 0.1, 0.5, 1.0] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+                MainActor.assumeIsolated { StatusBarContainer.install() }
+            }
+        }
+        return true
+    }
+
     /// The player's rotate button narrows this to landscape (see PlayerOrientation).
     func application(_ application: UIApplication, supportedInterfaceOrientationsFor window: UIWindow?) -> UIInterfaceOrientationMask {
         MainActor.assumeIsolated { PlayerOrientation.mask }

@@ -263,11 +263,13 @@ struct PlaybackView: View {
         // Full screen, the system status bar stays hidden, controls or not (its time and
         // silent-mode bell sat over the picture; with it came the Dynamic Island's Now
         // Playing activity each time the controls showed, #1149). The controls carry their
-        // own time and battery (`statusBadge`, `titleStatus`, #901). No SwiftUI
-        // `statusBarHidden` modifier here: the TabView/NavigationStack containers swallow
-        // that preference wherever it sits (R32/R33, see `Store.statusBarHidden`), so this
-        // instance registers as an owner in the store and `RootView` applies it app-wide
-        // through UIKit. A watch page inline is not an owner and shows the bar.
+        // own time and battery (`statusBadge`, `titleStatus`, #901). Two answers agree:
+        // this instance registers as an owner in the store, which the window-root
+        // container reports for the watch page inside its TabView/NavigationStack
+        // (where SwiftUI's preference is swallowed, R32/R33), and the modifier below
+        // answers for a presented cover's own hosting controller (direct play, live,
+        // TG feed, 刷视频, trailer). A watch page inline is neither and shows the bar.
+        .statusBarHidden(playerLayout != .inline)
         .onChange(of: playerLayout != .inline, initial: true) { _, hidden in
             store.setStatusBarHidden(hidden, owner: statusBarOwner)
         }
