@@ -3165,7 +3165,9 @@ struct VideoDetailView: View {
     private func selectFlag(_ flag: String) {
         selectedFlag = flag
         selectedTitle = nil
+        #if !os(tvOS)
         episodePage = nil
+        #endif
         let line = (detail?.episodes ?? []).filter { $0.flag == flag }
         if DriveShareProbe.isPlaceholderOnly(line), shareHealth[flag] != .dead, !healedFlags.contains(flag) {
             healedFlags.insert(flag)
