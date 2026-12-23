@@ -1397,65 +1397,6 @@ private struct HiddenSourceRow: View {
 
 /// A source's page, with the name in the bar opening a list of sources to switch to in place. The page below is
 /// rebuilt for the chosen source (`.id`), so nothing of the previous source's categories or search carries over.
-/// A Telegram channel page's "Swipe Videos" entry (T559): the channel's video posts full screen, newest first,
-/// swiping (iOS) or pressing Up/Down (tvOS) to move through them.
-private struct TelegramFeedButton: View {
-    @Environment(Store.self) private var store
-    @Environment(\.openURL) private var openURL
-    let site: Site
-    @State private var opening = false
-    @State private var problem: String?
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Button { open() } label: {
-                HStack(spacing: 10) {
-                    if opening { ProgressView().appControlSize(.regular) } else { Image(systemName: "play.fill") }
-                    Text(L10n.text("Swipe Videos"))
-                }
-                .frame(maxWidth: .infinity)
-            }
-            .disabled(opening)
-            #if os(tvOS)
-            .glassPill()
-            #else
-            .controlButton(prominent: true)
-            #endif
-            .accessibilityIdentifier("site.telegramFeed")
-            if let problem {
-                Text(problem).font(.subheadline).foregroundStyle(.secondary)
-                if let address = TelegramSource.channelAddress(in: problem) {
-                    Button { openURL(address) } label: { Label(L10n.text("Open in Telegram"), systemImage: "paperplane") }
-                        .controlButton()
-                }
-            }
-        }
-    }
-
-    private func open() {
-        guard let channel = TelegramSource.channel(of: site) else { return }
-        opening = true
-        problem = nil
-        Task { @MainActor in
-            defer { opening = false }
-            let host = TelegramSource.host(of: site)
-            do {
-                let page = try await TelegramSource.feed(channel: channel, host: host)
-                guard let first = page.posts.first, let start = TelegramSource.feedChannel(first, channel: channel, host: host) else {
-                    problem = L10n.text("This channel has no directly playable video posts yet.")
-                    return
-                }
-                let feed = TelegramFeed(channel: channel, host: host, posts: page.posts, index: 0, oldest: page.oldest)
-                feed.playingPost = start.telegramPost
-                store.telegramFeed = feed
-                store.playing = start
-            } catch {
-                problem = error.localizedDescription
-            }
-        }
-    }
-}
-
 struct SiteView: View {
     let origin: URL
     let jarURL: URL?
@@ -1816,7 +1757,7 @@ struct SiteBrowseView: View {
     /// magnifier's focus section, keeps the capsule the page's entry focus and the magnifier on its right-only rule.
     /// The 刷视频 switch shows beside the covers-layout button (in Discover, where that
     /// button is not drawn, beside the source capsule instead).
-    private var showsSwipeButton: Bool { !isIndex && !site.isCloudFiles && !site.isPanSou && !site.isTelegram }
+    private var showsSwipeButton: Bool { !isIndex && !site.isCloudFiles && !site.isPanSou }
     @ViewBuilder private var tvSourceTitle: some View {
         if folder == nil, !isBilibiliSpace, !showsBilibiliTVSpace {
             HStack(spacing: 16) {
@@ -1953,8 +1894,6 @@ struct SiteBrowseView: View {
                         #endif
                         if site.isBilibili && !isBilibiliSpace && !BilibiliAccount.load().signedIn { BilibiliSignInBanner() }
                         if folder == nil, store.hiddenSources.contains(site, origin: origin) { HiddenSourceBanner(site: site, origin: origin) }
-                        // A Telegram channel's swipe feed (T559): its video posts full screen, swiping or Up/Down to move on.
-                        if site.isTelegram, folder == nil { TelegramFeedButton(site: site) }
                         // An UP主's space (#256): who they are, Follow, and their uploads by order or their collections.
                         if site.isBilibili, let folder, let mid = BilibiliAPI.creator(category: folder.id) {
                             BilibiliSpaceHeader(mid: mid, name: folder.name, client: client,
@@ -2165,7 +2104,7 @@ struct SiteBrowseView: View {
                     if !isIndex && !site.isCloudFiles && !site.isPanSou {
                         PosterLayoutButton(site: site, origin: origin).environment(store)
                     }
-                    if !isIndex && !site.isCloudFiles && !site.isPanSou && !site.isTelegram {
+                    if !isIndex && !site.isCloudFiles && !site.isPanSou {
                         SwipeVideoButton(site: site, origin: origin).environment(store)
                     }
                 }
@@ -2281,6 +2220,11 @@ struct SiteBrowseView: View {
     /// A Telegram post's card (T559): a post with a directly playable video starts the channel's feed from that post,
     /// full screen; anything else (net-disk lines, no video) keeps its ordinary detail page.
     private func openTelegram(_ video: Video) {
+        // 刷视频 off for this channel: a post tap opens its detail page, as on other sources.
+        guard swipeOn else {
+            openRoute?(Route { AnyView(CatalogDestination(video: video, client: client)) })
+            return
+        }
         guard let channel = TelegramSource.channel(of: site), let postID = Int(video.id) else { return }
         telegramOpening = video.id
         Task { @MainActor in
@@ -5774,8 +5718,10 @@ extension SiteBrowseView {
     var widePosters: Bool { store.landscapePosterSources.contains(site, origin: origin) }
 
     /// 刷视频 on for this source: cover taps play the list as a queue instead of opening details.
-    /// Telegram channels already play as a feed and cloud files as files, so neither switches.
-    var swipeOn: Bool { !site.isTelegram && !site.isCloudFiles && store.swipeVideoSources.contains(site, origin: origin) }
+    /// A Telegram channel's switch (top right, as on other sources) gates its feed the same way:
+    /// on, a post tap plays the channel feed full screen; off, it opens the detail page.
+    /// Cloud files play as files, so they do not switch.
+    var swipeOn: Bool { !site.isCloudFiles && store.swipeVideoSources.contains(site, origin: origin) }
 
     /// Between a landscape cover's caption and the next row's cover: phones and the Mac read tighter than the TV wall.
     static var landscapeRowSpacing: CGFloat {
