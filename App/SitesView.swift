@@ -3090,8 +3090,8 @@ struct VideoDetailView: View {
     @State private var selectedTitle: String?
     /// Drive share lines' link health （夸克/UC/百度/迅雷）, probed as the detail opens.
     @State private var shareHealth: [String: DriveShareHealth] = [:]
-    /// R32: a placeholder-only detail already re-expanded itself once on this page.
-    @State private var healedPlaceholder = false
+    /// R32: lines whose placeholder detail already re-expanded itself on this page.
+    @State private var healedFlags: Set<String> = []
     /// 倒序: the episode lists show the last episode first. Remembered for every video.
     @AppStorage("episodesReversed") private var reversesEpisodes = false
     /// Play takes over focus from the loading placeholder; otherwise nothing is focused once details load.
@@ -3157,20 +3157,36 @@ struct VideoDetailView: View {
         let titles = episodeTitles
         return titles.contains(selectedTitle ?? "\u{0}") ? selectedTitle : titles.first
     }
+    /// R32: switching drive line （夸克/百度/UC) refreshes the playlist at once.
+    /// The title-capsule filter resets with the line (it used to keep filtering
+    /// the new line by the old line's title, so the list looked unchanged), the
+    /// episode page resets, and a line that never expanded past its bare-share
+    /// placeholder re-expands itself instead of waiting for a page re-entry.
+    private func selectFlag(_ flag: String) {
+        selectedFlag = flag
+        selectedTitle = nil
+        episodePage = nil
+        let line = (detail?.episodes ?? []).filter { $0.flag == flag }
+        if DriveShareProbe.isPlaceholderOnly(line), shareHealth[flag] != .dead, !healedFlags.contains(flag) {
+            healedFlags.insert(flag)
+            startRequest(key: "detail-heal") { await loadDetail(force: true) }
+        }
+    }
     /// The title capsules under the source row: choosing a title shows only its episodes.
     @ViewBuilder private var titlePicker: some View {
-        if episodeTitles.count > 1 {
+        let titles = episodeTitles
+        if titles.count > 1 {
             #if os(tvOS)
             ChipRow {
                 HStack(spacing: 8) {
-                    ForEach(episodeTitles, id: \.self) { title in
+                    ForEach(titles, id: \.self) { title in
                         Chip(title: title, selected: title == activeTitle, maxWidth: 320) { selectedTitle = title }
                             .accessibilityIdentifier("discover.sources.title.\(title)")
                     }
                 }
             }.tvFocusSection()
             #else
-            SourceStrip(items: episodeTitles.map { .init(id: $0, name: $0) }, selection: activeTitle ?? "") { selectedTitle = $0 }
+            SourceStrip(items: titles.map { .init(id: $0, name: $0) }, selection: activeTitle ?? "") { selectedTitle = $0 }
             #endif
         }
     }
@@ -3590,9 +3606,9 @@ struct VideoDetailView: View {
                 // bare placeholder from a failed expansion — reload the detail
                 // once, bypassing cache, so the playlist expands to the real
                 // episodes instead of staying at one 「夸克」 entry.
-                if result == .alive, !healedPlaceholder,
+                if result == .alive, !healedFlags.contains(flag),
                    let episodes = detail?.episodes, DriveShareProbe.isPlaceholderOnly(episodes) {
-                    healedPlaceholder = true
+                    healedFlags.insert(flag)
                     startRequest(key: "detail-heal") { await loadDetail(force: true) }
                 }
             }
@@ -3998,7 +4014,7 @@ struct VideoDetailView: View {
                 HStack(spacing: 8) {
                     ForEach(flags, id: \.self) { flag in
                         Chip(title: flag.isEmpty ? L10n.text("Play") : flag, selected: flag == activeFlag, maxWidth: 360) {
-                            selectedFlag = flag
+                            selectFlag(flag)
                         }
                         .accessibilityIdentifier("discover.sources.flag.\(flag.isEmpty ? "play" : flag)")
                     }
@@ -4010,10 +4026,7 @@ struct VideoDetailView: View {
             Menu {
                 ForEach(flags, id: \.self) { flag in
                     Button {
-                        selectedFlag = flag
-                        #if !os(tvOS)
-                        episodePage = nil
-                        #endif
+                        selectFlag(flag)
                     } label: {
                         if flag == activeFlag {
                             Label(flag.isEmpty ? L10n.text("Play") : flag, systemImage: "checkmark")
@@ -4766,7 +4779,7 @@ extension VideoDetailView {
             HStack(alignment: .center, spacing: 8) {
                 Text(L10n.text("Drive Source")).font(.subheadline).foregroundStyle(.secondary)
                 SourceStrip(items: flags.map { .init(id: $0, name: $0.isEmpty ? L10n.text("Play") : $0) }, selection: activeFlag) { flag in
-                selectedFlag = flag; episodePage = nil
+                selectFlag(flag)
                 guard watchChannel != nil, let episodes = detail?.episodes else { return }
                 let playing = episodes.first { $0.id == currentEpisodeID }
                 // The same episode on the new line, by the same rules automatic line fallback uses (#2560):

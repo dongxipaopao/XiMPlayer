@@ -74,7 +74,7 @@ struct PlaybackView: View {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { liveRail = false } }
     /// A video opened from the Bilibili page: Up and Down play the one before or after it in that list.
     /// On-demand video starts with the controls and progress bar hidden; the centre press brings them (a listed live channel keeps its own rules).
-    private var quietVOD: Bool { bilibiliSteps || telegramSteps || swipeSteps || !liveListed }
+    private var quietVOD: Bool { bilibiliSteps || telegramSteps || swipeSteps || !liveListed || liveVOD }
     private var bilibiliSteps: Bool { channel.bilibiliPart != nil && channel.bilibiliPart == store.bilibiliFeed?.playingPart }
     /// A Telegram channel's video-feed post plays (T559): Up and Down move through the feed, and the picture opens bare.
     private var telegramSteps: Bool { channel.telegramPost != nil && channel.telegramPost == store.telegramFeed?.playingPost }
@@ -107,12 +107,12 @@ struct PlaybackView: View {
 
     private var chromeVisible: Bool {
         #if os(iOS)
-        // The player opens on the bare picture, in any layout: a tap brings the controls. Loading still shows them
-        // (the close button), and they leave when the picture starts.
-        if quietStart { return session.error != nil || (playerLayout != .inline && session.loading && channel.bilibiliPart == nil && channel.telegramPost == nil) }
+        // R32: playback starts on the bare picture, loading included — a tap brings
+        // the controls, and only a failure (or VoiceOver) forces them up. Loading
+        // used to force them, so every start and every switch flashed the bar.
+        if quietStart { return session.error != nil || UIAccessibility.isVoiceOverRunning }
         #endif
-        // A Bilibili or Telegram feed video opens on the bare picture, loading included: a tap on the screen brings the controls.
-        return showsChrome || session.error != nil || (session.loading && channel.bilibiliPart == nil && channel.telegramPost == nil)
+        return showsChrome || session.error != nil
     }
 
     var body: some View {
@@ -214,7 +214,9 @@ struct PlaybackView: View {
             }
             .animation(.easeInOut(duration: 0.3), value: transportBar.visible)
             .onChange(of: transportBar.visible) { _, visible in if !visible { bilibiliWake = false } }
-            .onChange(of: channel.bilibiliPart) { _, _ in bilibiliWake = false }
+            // R32: any switch (auto next, queue advance, episode pick) starts bare;
+            // only the centre press wakes the bar again.
+            .onChange(of: channel) { _, _ in bilibiliWake = false }
             #elseif os(iOS)
             MobilePlayerView(channel: channel, session: session, pip: pip,
                              waiting: waitContent, chromeVisible: chromeVisible, toggleChrome: toggleChrome, poke: poke, hold: holdChrome,
@@ -273,14 +275,14 @@ struct PlaybackView: View {
         #if os(macOS)
         .frame(minWidth: 880, minHeight: 540)
         #endif
-        #if !os(tvOS)
+        #if os(macOS)
         .onContinuousHover { _ in poke() }
+        #endif
         #if os(iOS)
         // The controls stay up while paused and start their countdown again on play.
         .onChange(of: session.paused) { _, paused in if paused { hideTask?.cancel() } else if showsChrome { scheduleHide() } }
-        #else
+        #elseif os(macOS)
         .simultaneousGesture(TapGesture().onEnded { poke() })
-        #endif
         #endif
         .onAppear {
             #if os(iOS)
@@ -316,7 +318,11 @@ struct PlaybackView: View {
             if !Task.isCancelled { toggleFullScreen() }
         }
         #endif
-        .onChange(of: channel) { _, channel in startCatalogPlayback(session, channel: channel, store: store); showOnStart(opening: false) }
+        .onChange(of: channel) { _, channel in
+            startCatalogPlayback(session, channel: channel, store: store); showOnStart(opening: false)
+            // R32: a switch shows only the new video's name, never the controls.
+            store.showToast(channel.name)
+        }
         #if !os(macOS)
         // A live channel that cannot play moves on to the next one (a few in a row at most); a channel that plays resets the count.
         .onChange(of: session.error != nil, initial: true) { _, failed in
@@ -484,16 +490,12 @@ struct PlaybackView: View {
         scheduleHide()
     }
 
-    /// Opening the player shows the controls for a moment, except at the top of a watch page, which plays by itself.
-    /// Another episode taking over the open player (auto-play at the end of one, Next) leaves them as they were: still
-    /// up for a viewer who just used them, and not over the picture each time an episode ends by itself (#875).
+    /// R32: every start and every switch opens on the bare picture (刷视频 included);
+    /// the controls come only from a tap on the screen. This replaces #875's
+    /// keep-as-they-were, which carried the bar onto the next video.
     private func showOnStart(opening: Bool = true) {
         #if os(iOS)
-        if channel.bilibiliPart != nil, !UserDefaults.standard.bool(forKey: "qaPlayerControls") {
-            hideTask?.cancel(); showsChrome = false
-            return
-        }
-        if playerLayout == .inline || opening, !UserDefaults.standard.bool(forKey: "qaPlayerControls") {
+        if !UserDefaults.standard.bool(forKey: "qaPlayerControls") {
             hideTask?.cancel(); quietStart = true; showsChrome = false
             return
         }
@@ -543,7 +545,8 @@ struct PlaybackView: View {
     private func toggleFullScreen() {
         let size = session.player.currentItem?.presentationSize ?? .zero
         watch?.toggleFullScreen(size.height == 0 || size.width >= size.height)
-        poke()
+        // R32: entering/leaving Full Screen is not a tap; no controls either way.
+        hideTask?.cancel(); quietStart = true; showsChrome = false
     }
 
     /// A tap on the picture shows the controls, or hides them at once.
@@ -981,7 +984,10 @@ final class TitleSafePlayerController: AVPlayerViewController {
         }
         // The back press took the controls away with showsPlaybackControls = false; AVKit ignores the centre press
         // while it is false, so the bar never came back (T415). Any press but back gives them back first.
-        if backHidesBar, !guardBilibiliSelect, !showsPlaybackControls, presses.contains(where: { $0.type != .menu }) { showsPlaybackControls = true }
+        // R32: only the centre/play-pause press wakes the bar; up/down switch
+        // episodes or channels without flashing it.
+        if backHidesBar, !guardBilibiliSelect, !showsPlaybackControls,
+           presses.contains(where: { $0.type == .select || $0.type == .playPause }) { showsPlaybackControls = true }
         #if DEBUG
         for press in presses where press.type == .downArrow || press.type == .rightArrow || press.type == .upArrow || press.type == .select { qaPlayerPost("press \(press.type == .downArrow ? "down" : press.type == .upArrow ? "up" : press.type == .select ? "select" : "right") began") }
         #endif

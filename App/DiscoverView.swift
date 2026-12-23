@@ -2344,8 +2344,14 @@ struct DiscoverView: View {
             DiscoverLibraryView(sourceTitle: title, onSwitchSource: { choosing = true }, menuBackedOut: $menuBackedOut)
         case .site(let key):
             if let config = store.subscription, let site = sites.first(where: { content.matches($0, fallbackOrigin: config.origin) }) {
-                SiteView(site: site, origin: config.origin, jarURL: config.spiderURL).id(key)
-                    .environment(\.inDiscover, true)
+                // R32: a live-classified source opens its channel list, the same
+                // as in the Live section, not the on-demand source page.
+                if store.liveSiteClassification.isLive(site, origin: config.origin) {
+                    LiveChannelsView(source: LiveSource(name: site.name, url: config.origin), site: site).id(key)
+                } else {
+                    SiteView(site: site, origin: config.origin, jarURL: config.spiderURL).id(key)
+                        .environment(\.inDiscover, true)
+                }
             }
         case .live(let url):
             if let source = lives.first(where: { $0.url.absoluteString == url }) {

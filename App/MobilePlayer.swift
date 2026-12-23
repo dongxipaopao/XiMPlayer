@@ -434,6 +434,9 @@ struct MobilePlayerView: View {
         case .ended where stepSliding:
             stepSliding = false
             if abs(stepMoved) > 60 {
+                // R32: switching by swipe never carries the controls onto the
+                // next video; only its name shows.
+                hideChrome()
                 if swipeSteps { store.stepSwipe(stepMoved < 0 ? 1 : -1) }
                 else if bilibiliSteps { store.stepBilibili(stepMoved < 0 ? 1 : -1) }
                 else if telegramSteps { store.stepTelegram(stepMoved < 0 ? 1 : -1) }

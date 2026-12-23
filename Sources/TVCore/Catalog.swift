@@ -534,6 +534,52 @@ public struct CatalogClient: Sendable {
         guard let video = result.videos.first else { throw TVError.unsupported(L10n.text("The API did not return video details.")) }
         return video
     }
+    /// R32: a live-classified spider's channels for the Live section （直播栏目）.
+    /// A TVBox live spider answers `liveContent` with playlist text in one call;
+    /// a spider that only speaks on-demand (home/category/detail) is walked:
+    /// each category's videos become channels, their direct episode addresses
+    /// the channel lines. Either way the Live section gets plain `Channel`s,
+    /// so switching, the channel panel and failure-skip work unchanged.
+    public func liveChannels() async throws -> [Channel] {
+        if site.runtime == .python {
+            let ext = site.raw["ext"]?.string ?? ""
+            if let json = try? await request(["live": ext]), let text = json["live"]?.string,
+               !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+               let channels = try? Playlist.parse(text, origin: origin), !channels.isEmpty {
+                return channels
+            }
+        }
+        let home = try await home()
+        var channels: [Channel] = []
+        var seen = Set<String>()
+        func add(_ video: Video, group: String) async {
+            guard channels.count < 2000, let detail = try? await detail(video.id) else { return }
+            let lines = detail.episodes.compactMap { episode -> URL? in
+                guard Self.isDirectMedia(episode.address) else { return nil }
+                return URL(string: episode.address)
+            }
+            guard let first = lines.first else { return }
+            var channel = Channel(name: video.name, group: group, url: first, logo: video.poster)
+            channel.alternates = lines.dropFirst().map { ChannelLine(url: $0, headers: [:]) }
+            if seen.insert(channel.id).inserted { channels.append(channel) }
+        }
+        if home.categories.isEmpty {
+            for video in home.videos { await add(video, group: "") }
+        } else {
+            for category in home.categories.prefix(60) {
+                for page in 1...3 {
+                    guard let list = try? await list(category: category.id, query: "", page: page),
+                          !list.videos.isEmpty else { break }
+                    for video in list.videos { await add(video, group: category.name) }
+                    if page >= list.pageCount { break }
+                }
+            }
+        }
+        guard !channels.isEmpty else {
+            throw TVError.unsupported(L10n.text("This live source returned no channels."))
+        }
+        return channels
+    }
     /// Runs a listed plugin setting (`Video.action`) with the source's JAR spider, as TVBox does with
     /// `Spider.action`: what the plugin then shows (its own window, its toasts, the pages it opens).
     public func runAction(_ action: String) async throws -> PluginScreen {

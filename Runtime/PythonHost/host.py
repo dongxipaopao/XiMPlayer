@@ -735,7 +735,11 @@ class Session:
     def call(self, params):
         spider = self.spider
         record_failure(None)
-        if 'play' in params:
+        if 'live' in params:
+            # R32: TVBox live spiders (live_all.py) answer liveContent with
+            # playlist text; wrap it so the host result stays a JSON object.
+            result = {'live': spider.liveContent(params.get('live') or '') or ''}
+        elif 'play' in params:
             result = spider.playerContent(params.get('flag') or '', params['play'], [])
         elif 'ids' in params:
             result = spider.detailContent([params['ids']])

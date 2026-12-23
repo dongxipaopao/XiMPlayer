@@ -150,12 +150,22 @@ import TVCore
     var liveOpening = false
     /// Plays a live playlist at once: the channel it played last, or its first channel when there is no record (T425).
     func playLive(source: LiveSource) async {
+        await playLive(id: source.id) { try await HTTPClient().liveChannels(source) }
+    }
+    /// R32: a live-classified spider (live_all.py moved to live) plays from the
+    /// Live section the same way a playlist does.
+    func playLive(site: Site) async {
+        guard let config = subscription else { return }
+        let client = CatalogClient(site: site, origin: config.origin, jarURL: config.spiderURL)
+        await playLive(id: LiveSiteClassification.identity(site, origin: config.origin)) { try await client.liveChannels() }
+    }
+    private func playLive(id: String, load: () async throws -> [Channel]) async {
         guard !liveOpening else { return }
         liveOpening = true
         defer { liveOpening = false }
-        loadLiveHidden(source: source.id)
+        loadLiveHidden(source: id)
         do {
-            let channels = try await HTTPClient().liveChannels(source)
+            let channels = try await load()
             let visible = channels.filter { !liveHidden.hides($0) }
             guard let first = visible.first else {
                 showToast(L10n.text("Unable to Load Channels"))
@@ -163,19 +173,24 @@ import TVCore
             }
             liveAll = visible
             liveGroup = nil
-            let last = allLiveLast()[source.id]
+            let last = allLiveLast()[id]
             playing = visible.first { $0.id == last } ?? first
         } catch is CancellationError {
         } catch {
-            Diagnostics.shared.record(.warning, "live", "playlist host=\(source.url.host() ?? "-") failed")
+            Diagnostics.shared.record(.warning, "live", "live source failed: \(error.localizedDescription)")
             showToast(error.localizedDescription)
         }
     }
     /// The Live section itself: the playlist watched last resumes at its last channel; with no record the list page stays (T425).
     func resumeLive() async {
         let all = allLiveLast()
-        guard let id = all[Self.liveLastSource], let source = subscription?.lives.first(where: { $0.id == id }) else { return }
-        await playLive(source: source)
+        guard let id = all[Self.liveLastSource] else { return }
+        if let source = subscription?.lives.first(where: { $0.id == id }) {
+            await playLive(source: source)
+        } else if let config = subscription,
+                  let site = config.sites.first(where: { LiveSiteClassification.identity($0, origin: config.origin) == id }) {
+            await playLive(site: site)
+        }
     }
     /// Moves the live player to the neighbouring channel of `liveList`, wrapping at both ends.
     func stepLive(_ delta: Int) {
@@ -216,7 +231,7 @@ import TVCore
     /// A list playing as a 刷视频 queue: swipe or Up/Down steps episodes first, then list items.
     @ObservationIgnored var swipeFeed: SwipeFeed?
     /// Shows a line over the player for a few seconds.
-    private func showToast(_ text: String) {
+    func showToast(_ text: String) {
         liveToast = text
         Task { @MainActor [weak self] in
             try? await Task.sleep(for: .seconds(4))

@@ -12,6 +12,22 @@ struct LiveTVView: View {
 
     private var playlists: [LiveSource] { store.subscription?.lives ?? [] }
 
+    /// R32: live-classified spiders (live_all.py and anything moved to live)
+    /// belong in the Live section itself, not a category of the on-demand
+    /// source list. Derived from the synced subscription + classification,
+    /// so a move on the phone shows here on the TV and the other way round.
+    private var spiderSites: [Site] {
+        _ = store.liveSiteClassification.revision
+        guard let config = store.subscription else { return [] }
+        return config.sites.filter { store.liveSiteClassification.isLive($0, origin: config.origin) }
+    }
+    private func spiderID(_ site: Site) -> String {
+        LiveSiteClassification.identity(site, origin: store.subscription?.origin)
+    }
+    private var shownSpiders: [Site] {
+        spiderSites.filter { editing || showsHidden || !hiddenIDs.contains(spiderID($0)) }
+    }
+
     /// The subscription that is just this playlist (an M3U or TXT address added on its own); removing it removes the playlist.
     /// A TVBox configuration's playlists are managed in Settings with the configuration.
     private func ownSubscription(_ source: LiveSource) -> SubscriptionEntry? {
@@ -70,6 +86,51 @@ struct LiveTVView: View {
                 .accessibilityIdentifier("live.playlist")
                 .accessibilityValue(L10n.text(hidden ? "Hidden" : "Shown"))
                 .contextMenu { playlistMenu(source) }
+            #endif
+        }
+    }
+
+    @ViewBuilder private func spiderMenu(_ site: Site) -> some View {
+        let hidden = hiddenIDs.contains(spiderID(site))
+        Button {
+            var next = hiddenIDs
+            if hidden { next.remove(spiderID(site)) } else { next.insert(spiderID(site)) }
+            setHidden(next)
+        } label: { Label(L10n.text(hidden ? "Show" : "Hide"), systemImage: hidden ? "eye" : "eye.slash") }
+        Button { store.liveSiteClassification.toggle(site, origin: store.subscription?.origin) } label: {
+            Label(L10n.text("Move to On-Demand"), systemImage: "play.rectangle")
+        }
+    }
+
+    @ViewBuilder private func spiderTile(_ site: Site) -> some View {
+        let hidden = hiddenIDs.contains(spiderID(site))
+        let source = LiveSource(name: site.name, url: store.subscription?.origin ?? URL(string: "about:blank")!)
+        if editing {
+            Button {
+                var next = hiddenIDs
+                if hidden { next.remove(spiderID(site)) } else { next.insert(spiderID(site)) }
+                setHidden(next)
+            } label: { LivePlaylistTile(source: source, title: site.name, switchState: !hidden) }
+            .tileButton()
+            .accessibilityValue(L10n.text(hidden ? "Hidden" : "Shown"))
+        } else {
+            #if os(tvOS)
+            Button { Task { await store.playLive(site: site) } } label: {
+                LivePlaylistTile(source: source, title: site.name, hidden: hidden)
+            }
+            .tileButton()
+            .disabled(store.liveOpening)
+            .accessibilityIdentifier("live.spider")
+            .accessibilityValue(L10n.text(hidden ? "Hidden" : "Shown"))
+            .contextMenu { spiderMenu(site) }
+            #else
+            RouteLink { LiveChannelsView(source: source, site: site) } label: {
+                LivePlaylistTile(source: source, title: site.name, hidden: hidden)
+            }
+            .tileButton()
+            .accessibilityIdentifier("live.spider")
+            .accessibilityValue(L10n.text(hidden ? "Hidden" : "Shown"))
+            .contextMenu { spiderMenu(site) }
             #endif
         }
     }
@@ -143,7 +204,7 @@ struct LiveTVView: View {
                 } else if let notice = store.notice {
                     Text(notice).foregroundStyle(.secondary).accessibilityIdentifier("live.notice")
                 }
-                if playlists.isEmpty {
+                if playlists.isEmpty && spiderSites.isEmpty {
                     EmptyResults(symbol: "tv", title: L10n.text("No Live Playlists"),
                                  message: L10n.text("Add an M3U or TXT live playlist, or a TVBox subscription that lists live playlists."))
                 } else {
@@ -152,6 +213,9 @@ struct LiveTVView: View {
                         LazyVGrid(columns: Layout.cardColumns, spacing: Layout.cardSpacing) {
                             ForEach(shown) { source in
                                 playlistTile(source)
+                            }
+                            ForEach(shownSpiders, id: \.key) { site in
+                                spiderTile(site)
                             }
                         }.tvFocusSection()
                     }
@@ -223,6 +287,9 @@ struct LivePlaylistTile: View {
 /// One playlist's channels: its groups as chips, the channels as tiles; a channel plays in the player.
 struct LiveChannelsView: View {
     let source: LiveSource
+    /// R32: a live-classified spider instead of a playlist; its channels load
+    /// through the spider (`CatalogClient.liveChannels`), not a playlist URL.
+    var site: Site? = nil
     @Environment(Store.self) private var store
     @Environment(\.dismiss) private var dismiss
     @State private var channels: [Channel] = []
@@ -248,7 +315,12 @@ struct LiveChannelsView: View {
     /// this device. Ids not in the list keep the playlist's order after the moved ones.
     @State private var channelOrder: [String] = []
     @State private var groupOrder: [String] = []
-    private var orderKey: String { "live.order." + source.id }
+    /// The identity hidden channels and the last channel are kept under: a
+    /// spider's classification identity, a playlist's own id.
+    private var entryID: String {
+        site.map { LiveSiteClassification.identity($0, origin: store.subscription?.origin) } ?? source.id
+    }
+    private var orderKey: String { "live.order." + entryID }
     private func loadOrder() {
         guard let data = UserDefaults.standard.data(forKey: orderKey),
               let saved = try? JSONDecoder().decode([String: [String]].self, from: data) else { return }
@@ -351,7 +423,7 @@ struct LiveChannelsView: View {
                     }
                     LazyVGrid(columns: Layout.cardColumns, spacing: Layout.cardSpacing) {
                         ForEach(filtered) { channel in
-                            Button { store.loadLiveHidden(source: source.id); store.liveAll = visible; store.liveGroup = group; store.playing = channel } label: { LiveChannelTile(channel: channel) }
+                            Button { store.loadLiveHidden(source: entryID); store.liveAll = visible; store.liveGroup = group; store.playing = channel } label: { LiveChannelTile(channel: channel) }
                                 .tileButton().accessibilityIdentifier("live.channel")
                                 .focused($focusedChannel, equals: channel.id)
                                 .contextMenu {
@@ -380,7 +452,7 @@ struct LiveChannelsView: View {
         // The Discover tab's Live tile opens this page on Apple TV. Its top row has no button left of the magnifier,
         // so the magnifier stays reachable by the engine as before (T600).
         .tvSearchEntry(text: $query, prompt: L10n.text("Search channels"), lift: 92)
-        .task(id: source.id) { store.loadLiveHidden(source: source.id); loadOrder(); if !loaded { await load() } }
+        .task(id: entryID) { store.loadLiveHidden(source: entryID); loadOrder(); if !loaded { await load() } }
         .liveDeleteConfirmation($deleting, count: { name in channels.filter { $0.group == name && !store.liveHidden.hides($0) }.count }) { item in
             switch item {
             case .channel(let channel): store.hideLiveChannel(channel)
@@ -394,7 +466,11 @@ struct LiveChannelsView: View {
         loading = true; error = nil
         defer { loading = false; if !Task.isCancelled { loaded = true } }
         do {
-            channels = try await HTTPClient().liveChannels(source)
+            if let site, let config = store.subscription {
+                channels = try await CatalogClient(site: site, origin: config.origin, jarURL: config.spiderURL).liveChannels()
+            } else {
+                channels = try await HTTPClient().liveChannels(source)
+            }
             focusedChannel = channels.first?.id
             if let group, !groups.contains(group) { self.group = nil }
         } catch is CancellationError {
