@@ -42,7 +42,7 @@ struct PlaybackStartBadge: View {
     }
 
     /// Reads the playing item until its size, bitrate and sound are known (or a few seconds pass once the size is), shows
-    /// the card for five seconds, then fades it. Once per video.
+    /// the card for three seconds, then fades it. Once per video.
     private func run() async {
         badge = nil; shown = false
         Diagnostics.shared.record(.info, "player", "start badge watching picture=\(session.showsPicture) setting=\(showsPlaybackInfo)")
@@ -67,7 +67,7 @@ struct PlaybackStartBadge: View {
         Diagnostics.shared.record(.info, "player", "start badge shown \(latest.resolution) \(latest.range)")
         badge = latest
         withAnimation(.easeOut(duration: 0.4)) { shown = true }
-        try? await Task.sleep(for: .seconds(5))
+        try? await Task.sleep(for: .seconds(3))
         guard !Task.isCancelled else { return }
         withAnimation(.easeIn(duration: 0.6)) { shown = false }
     }
