@@ -114,8 +114,13 @@ struct TVPlayerEpisodesPanel: View {
                             .accessibilityAddTraits(isCurrent ? .isSelected : [])
                         }
                     }
-                    .padding(.horizontal, 40).padding(.top, 10).padding(.bottom, 2)
+                    .padding(.top, 10).padding(.bottom, 2)
                 }
+                // The 40-point inset as a content margin, not content padding: switching
+                // line scrolls the first tile to `.leading`, which aligns it with the
+                // margin edge; with padding it aligned with the panel edge instead and
+                // the whole row sat 40 points too far left after a source/line switch.
+                .contentMargins(.horizontal, 40, for: .scrollContent)
                 .scrollClipDisabled()
                 .focusSection()
                 .onAppear { if let id = current?.id, items.contains(where: { $0.id == id }) { proxy.scrollTo(id, anchor: .center) } }

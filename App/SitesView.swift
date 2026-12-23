@@ -5119,6 +5119,10 @@ extension VideoDetailView {
                 }
                 .scrollClipDisabled()
                 .focusSection()
+                // A source switch rebuilds the row at its leading edge: without a new
+                // identity the scroll view kept the old source's offset and the
+                // episodes sat shifted left under the header.
+                .id(client.site.key + "|" + video.id)
             } else if let detail {
                 noEpisodes(detail)
             }
