@@ -62,6 +62,22 @@ public enum DriveShareProbe {
         return nil
     }
 
+    /// Whether every drive episode is still a bare-share placeholder (expansion
+    /// failed) and no line expanded into files: such a detail must not be
+    /// served from cache or left standing once the share answers again (R32).
+    /// A detail with no drive episodes at all is not placeholder-only.
+    public static func isPlaceholderOnly(_ episodes: [Episode]) -> Bool {
+        var sawShare = false
+        for episode in episodes {
+            switch kind(of: episode.address) {
+            case .file: return false
+            case .share: sawShare = true
+            case nil: break
+            }
+        }
+        return sawShare
+    }
+
     /// Probes one bare share address. Never throws and never blocks past `timeout`:
     /// a timeout, a network failure, a sign-in or captcha demand all read as `unknown`.
     public static func probe(_ address: String) async -> DriveShareHealth {

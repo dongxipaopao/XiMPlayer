@@ -254,6 +254,13 @@ struct PlaybackView: View {
         // The home indicator fades with the controls while the picture fills the screen (#650); a swipe up
         // brings it back first, as in other video apps. A watch page's player leaves it to the page.
         .persistentSystemOverlays(playerLayout != .inline && !chromeVisible ? .hidden : .automatic)
+        // R32: full screen, the system status bar stays hidden, controls or not (its time
+        // and silent-mode bell sat over the picture; with it came the Dynamic Island's Now
+        // Playing activity each time the controls showed, #1149). The controls carry their
+        // own time and battery (`statusBadge`, `titleStatus`, #901). This sits on the
+        // presentation root, not buried in MobilePlayerView: deep in a watch page the
+        // inline `false` stuck and Full Screen never hid it. A watch page inline shows it.
+        .statusBarHidden(playerLayout != .inline)
         #else
         .preferredColorScheme(.dark)
         #endif

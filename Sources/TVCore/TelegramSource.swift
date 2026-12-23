@@ -551,6 +551,22 @@ public enum TelegramSource {
             let episode = (episode.name, QuarkShare.lineAddress(episode.address) ?? episode.address)
             if placeholders[flag] == nil { placeholders[flag] = episode }
         }
+        // R32: a drive listing refused under the detail page's search concurrency
+        // is usually transient. Three tries with backoff before the share settles
+        // as a placeholder, and the refusal is logged instead of swallowed by
+        // `try?` — a one-episode 「夸克」 line used to leave no trace of why.
+        func listed<T>(_ what: String, _ fetch: () async throws -> [T]) async -> [T]? {
+            var failure = "empty listing"
+            for attempt in 0..<3 {
+                do {
+                    let videos = try await fetch()
+                    if !videos.isEmpty { return videos }
+                } catch { failure = error.localizedDescription }
+                if attempt < 2 { try? await Task.sleep(for: .milliseconds(attempt == 0 ? 400 : 1200)) }
+            }
+            Diagnostics.shared.record(.warning, "telegram", "drive share expansion failed (\(what)): \(failure)")
+            return nil
+        }
         for (index, group) in groups.enumerated() {
             let flag = index < flags.count ? flags[index] : ""
             for entry in group.split(separator: "#", omittingEmptySubsequences: true) {
@@ -566,14 +582,7 @@ public enum TelegramSource {
                 func titled(_ episode: String) -> String { title.map { $0 + titleSeparator + episode } ?? episode }
                 switch drive {
                 case .quark(let share):
-                    // A guest token refusal is often transient; one retry before the
-                    // share settles as a placeholder with no episodes under it.
-                    var listed = try? await QuarkShare.videos(of: share)
-                    if listed?.isEmpty != false {
-                        try? await Task.sleep(for: .milliseconds(400))
-                        listed = try? await QuarkShare.videos(of: share)
-                    }
-                    if let videos = listed, !videos.isEmpty {
+                    if let videos = await listed(label) { try await QuarkShare.videos(of: share) } {
                         if share.uc { expandedUC = true } else { expandedQuark = true }
                         let titles = title == nil
                             ? collectionTitles(videos.map { (folder: $0.folder, name: $0.name) }) : [:]
@@ -589,12 +598,7 @@ public enum TelegramSource {
                         })
                     } else { placeholder(label, (name.isEmpty ? titled(label) : name, address)) }
                 case .baidu(let link):
-                    var listed = try? await BaiduFiles.shared.shareVideos(from: link)
-                    if listed?.isEmpty != false {
-                        try? await Task.sleep(for: .milliseconds(400))
-                        listed = try? await BaiduFiles.shared.shareVideos(from: link)
-                    }
-                    if let videos = listed, !videos.isEmpty {
+                    if let videos = await listed(label) { try await BaiduFiles.shared.shareVideos(from: link) } {
                         let titles = title == nil
                             ? collectionTitles(videos.map { (folder: $0.folder, name: $0.name) }) : [:]
                         add(label, videos.map { video in
@@ -606,12 +610,7 @@ public enum TelegramSource {
                         })
                     } else { placeholder(label, (name.isEmpty ? titled(label) : name, address)) }
                 case .yun139(let share):
-                    var listed = try? await Yun139Share.videos(of: share)
-                    if listed?.isEmpty != false {
-                        try? await Task.sleep(for: .milliseconds(400))
-                        listed = try? await Yun139Share.videos(of: share)
-                    }
-                    if let videos = listed, !videos.isEmpty {
+                    if let videos = await listed(label) { try await Yun139Share.videos(of: share) } {
                         let titles = title == nil
                             ? collectionTitles(videos.map { (folder: $0.folderName, name: $0.name) }) : [:]
                         add(label, videos.map { video in
@@ -735,7 +734,7 @@ public enum TelegramSource {
 
     /// The episode count a title or text states ("更新至10集", "至12集", "全30集"), as the card's "至N集".
     static func episodeNote(_ text: String) -> String? {
-        guard let regex = try? NSRegularExpression(pattern: "(?:更新至|更新到|更至|至|全)\\s*(?:第)?\\s*(\\d{1,4})\\s*集") else { return nil }
+        guard let regex = try? NSRegularExpression(pattern: "(?:更新至|更新到|更至|更|至|全)\\s*(?:第)?\\s*(\\d{1,4})\\s*集") else { return nil }
         let source = text as NSString
         guard let match = regex.firstMatch(in: text, range: NSRange(location: 0, length: source.length)) else { return nil }
         let count = source.substring(with: match.range(at: 1))

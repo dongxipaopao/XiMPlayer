@@ -143,7 +143,20 @@ public enum QuarkShare {
     }
 
     static func videos(of share: Address, drive: QuarkFiles? = nil, limit: Int = 5000) async throws -> [ShareFile] {
-        let drive = drive ?? listingDrive(for: share, signedIn: signedIn(uc: share.uc))
+        // R32: listing gets the same fallback play has always had. A guest token
+        // refused under the detail page's search concurrency used to settle the
+        // share as a one-episode placeholder forever, while the same post opened
+        // from the Telegram source (no competing search) expanded fine.
+        do {
+            return try await listedVideos(of: share, drive: drive ?? listingDrive(for: share, signedIn: signedIn(uc: share.uc)), limit: limit)
+        } catch {
+            guard drive == nil, !share.uc, signedIn(uc: false) else { throw error }
+            Diagnostics.shared.record(.info, "files", "quark share: guest listing refused (\(error.localizedDescription)), listing with the account")
+            return try await listedVideos(of: share, drive: QuarkFiles.quark, limit: limit)
+        }
+    }
+
+    private static func listedVideos(of share: Address, drive: QuarkFiles, limit: Int) async throws -> [ShareFile] {
         let stoken = try await drive.shareToken(share)
         var found: [ShareFile] = []
         var archives: [ShareFile] = []

@@ -259,11 +259,7 @@ struct MobilePlayerView: View {
         }
         .task(id: clock.item.map(ObjectIdentifier.init)) { await tracks.load(clock.item) }
         .sensoryFeedback(.impact(weight: .medium), trigger: locked)
-        // Full screen, the status bar stays hidden, controls or not: with it came the Dynamic Island's Now Playing
-        // activity over the picture each time the controls showed (#1149). The controls have the time and battery of
-        // their own (`statusBadge`, `titleStatus`), so a long video doesn't hide the time (#901). A watch page shows
-        // the status bar above it.
-        .statusBarHidden(!inline)
+        // The status bar is hidden by the presentation root (`PlaybackView`, R32), not here.
         // A failure, or a watch page's player back from full screen, has controls to reach.
         .onChange(of: session.error != nil || inline) { _, unlock in if unlock { setLocked(false) } }
         .modifier(MobilePlayerKeyboard(enabled: keyboardEnabled, canPlay: showsTransport,

@@ -3090,6 +3090,8 @@ struct VideoDetailView: View {
     @State private var selectedTitle: String?
     /// Drive share lines' link health （夸克/UC/百度/迅雷）, probed as the detail opens.
     @State private var shareHealth: [String: DriveShareHealth] = [:]
+    /// R32: a placeholder-only detail already re-expanded itself once on this page.
+    @State private var healedPlaceholder = false
     /// 倒序: the episode lists show the last episode first. Remembered for every video.
     @AppStorage("episodesReversed") private var reversesEpisodes = false
     /// Play takes over focus from the loading placeholder; otherwise nothing is focused once details load.
@@ -3536,7 +3538,7 @@ struct VideoDetailView: View {
             MediaBadgeRow(badges: badges, size: size).transition(.opacity).accessibilityIdentifier("detail.mediaBadges")
         }
     }
-    private func loadDetail() async {
+    private func loadDetail(force: Bool = false) async {
         guard let owner = claimBusy() else { return }
         error = nil
         defer { releaseBusy(owner) }
@@ -3548,7 +3550,7 @@ struct VideoDetailView: View {
             #endif
             // Bounded, so a source that never answers ends in the error card (with Change Source) instead of a
             // skeleton with no end; twice the play step, as a detail can expand drive shares first.
-            let source = client, videoID = video.id, cached = client.site.type == 3 || client.site.type == 4
+            let source = client, videoID = video.id, cached = !force && (client.site.type == 3 || client.site.type == 4)
             let value = try await PlayDeadline.run(seconds: PlayDeadline.seconds * 2) {
                 try await source.detail(videoID, cached: cached)
             }
@@ -3584,6 +3586,15 @@ struct VideoDetailView: View {
             Task {
                 let result = await DriveShareProbe.probe(address)
                 if shareHealth[flag] == .checking { shareHealth[flag] = result }
+                // R32 self-heal: the share answers again but its line is still the
+                // bare placeholder from a failed expansion — reload the detail
+                // once, bypassing cache, so the playlist expands to the real
+                // episodes instead of staying at one 「夸克」 entry.
+                if result == .alive, !healedPlaceholder,
+                   let episodes = detail?.episodes, DriveShareProbe.isPlaceholderOnly(episodes) {
+                    healedPlaceholder = true
+                    startRequest(key: "detail-heal") { await loadDetail(force: true) }
+                }
             }
         }
     }
@@ -4341,6 +4352,11 @@ struct VideoDetailView: View {
         // The clock and battery stay above the player, light on its black as iOS picks in either appearance (#514);
         // in Full Screen the player shows them with its controls (#901).
         .toolbar(.hidden, for: .navigationBar)
+        // R32: the status-bar preference must sit on the page root the navigation
+        // container queries. Buried in the embedded player, the inline `false`
+        // stuck and Full Screen kept the system's time and silent-mode bell over
+        // the picture. Inline shows it, Full Screen hides it, leaving restores it.
+        .statusBarHidden(fullScreen)
         .background { EdgeSwipeBack(enabled: !fullScreen, pictureHeight: playerHeight, goBack: { dismiss() }) }
         .toolbar(watchTabBarHidden ? .hidden : .automatic, for: .tabBar)
         .onAppear {

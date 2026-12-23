@@ -506,9 +506,16 @@ public struct CatalogClient: Sendable {
         }
     }
     public func detail(_ id: String, cached: Bool = false) async throws -> Video {
-        let scope = EpisodeSkipSettings.scope(origin: origin, source: site.sourceKey, video: id)
+        // The scope `Store.remember` writes under (`site.origin(or:)`), so the
+        // cache read and write name the same entry.
+        let scope = EpisodeSkipSettings.scope(origin: site.origin(or: origin), source: site.sourceKey, video: id)
         if cached, let data = MediaCache.shared.data(for: "detail", kind: .catalog, scope: scope),
-           let video = try? JSONDecoder().decode(Video.self, from: data), video.id == id { return video }
+           let video = try? JSONDecoder().decode(Video.self, from: data), video.id == id,
+           // R32: a cached detail whose drive lines never expanded (bare-share
+           // placeholders only) is a failed expansion frozen for six hours —
+           // the playlist stayed at one 「夸克」 episode while the share held
+           // sixteen. Treat it as a miss and expand again.
+           !DriveShareProbe.isPlaceholderOnly(video.episodes) { return video }
         var json = try await request(["ac": "detail", "ids": id])
         if let list = json["list"]?.array {
             var items: [JSONValue] = []

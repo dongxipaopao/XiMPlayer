@@ -699,3 +699,17 @@ private final class TelegramStubProtocol: URLProtocol, @unchecked Sendable {
     #expect(TelegramSource.isMusicPost(song))
     #expect(CloudFile.isAudioTrack("a.flac") && CloudFile.isAudioTrack("a.mp3") && !CloudFile.isAudioTrack("a.ape"))
 }
+
+// R32: a detail whose drive share never expanded is placeholder-only, so the
+// cache must not serve it and the page re-expands once the share answers.
+@Test func placeholderOnlyDetailsAreRecognised() {
+    let placeholder = [Episode(id: "0", name: "广州风云 (2026)【更16集】", address: "https://pan.quark.cn/s/abc123", flag: "夸克", videoID: "1")]
+    #expect(DriveShareProbe.isPlaceholderOnly(placeholder))
+    let expanded = placeholder + [Episode(id: "1", name: "第1集", address: "https://pan.quark.cn/s/abc123?fid=9", flag: "夸克", videoID: "1")]
+    #expect(!DriveShareProbe.isPlaceholderOnly(expanded))
+    let plain = [Episode(id: "0", name: "第1集", address: "https://cdn.example.com/1.m3u8", flag: "线路", videoID: "1")]
+    #expect(!DriveShareProbe.isPlaceholderOnly(plain))
+    #expect(!DriveShareProbe.isPlaceholderOnly([]))
+    // The card note reads 「更16集」 as its update progress.
+    #expect(TelegramSource.episodeNote("广州风云 (2026)【更16集】【4K.SDR】") != nil)
+}
