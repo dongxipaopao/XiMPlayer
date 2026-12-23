@@ -66,11 +66,11 @@ public enum TMDBCatalog {
         return try JSONDecoder().decode(Collections.self, from: data)
     }
 
-    public static func page(_ feed: Feed, page: Int = 1, language: String = TMDBMatch.language, session: URLSession = .shared) async throws -> Page {
+    public static func page(_ feed: Feed, page: Int = 1, language: String = TMDBMatch.language, timeout: TimeInterval = 30, session: URLSession = .shared) async throws -> Page {
         var parts = URLComponents(url: TMDBMatch.base.appending(path: "catalog"), resolvingAgainstBaseURL: false)!
         parts.queryItems = [URLQueryItem(name: "feed", value: feed.rawValue), URLQueryItem(name: "page", value: String(page)),
                             URLQueryItem(name: "language", value: language)]
-        var request = TMDBMatch.makeRequest(parts.url!)
+        var request = TMDBMatch.makeRequest(parts.url!, timeout: timeout)
         request.cachePolicy = .useProtocolCachePolicy
         let (data, response) = try await session.data(for: request)
         guard let response = response as? HTTPURLResponse, response.statusCode == 200 else {

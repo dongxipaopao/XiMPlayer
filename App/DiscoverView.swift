@@ -56,21 +56,27 @@ import TVCore
         // The hero feeds first, on their own, with one retry: they are the page's top, and
         // asking all nineteen at once starved them behind shelves nobody sees yet.
         let heroPending = pending.filter { Self.heroFeeds.contains($0) }
-        if !heroPending.isEmpty {
-            for attempt in 0..<2 {
-                let missing = heroPending.filter { pages[$0] == nil || refresh && attempt == 0 }
-                if missing.isEmpty { break }
-                if attempt > 0 { try? await Task.sleep(for: .seconds(2)) }
-                await withTaskGroup(of: (TMDBCatalog.Feed, TMDBCatalog.Page?).self) { group in
-                    for feed in missing { group.addTask { (feed, try? await TMDBCatalog.page(feed)) } }
-                    for await (feed, page) in group where !Task.isCancelled {
-                        if let page, !page.items.isEmpty {
-                            pages[feed] = page; failures.remove(feed); keepHero(feed, page)
+        // R30: the hero retry must not hold the other shelves hostage (a slow featured
+        // answer left a hero-sized blank over the Douban shelves), and featuredAnswered
+        // must land even when featured fails — R29 only set it on success, so the
+        // trending fallback never armed and the first shelf slid under the capsule.
+        let heroTask = Task { @MainActor in
+            if !heroPending.isEmpty {
+                for attempt in 0..<3 {
+                    let missing = heroPending.filter { pages[$0] == nil || refresh && attempt == 0 }
+                    if missing.isEmpty { break }
+                    if attempt > 0 { try? await Task.sleep(for: .seconds(1)) }
+                    await withTaskGroup(of: (TMDBCatalog.Feed, TMDBCatalog.Page?).self) { group in
+                        for feed in missing { group.addTask { (feed, try? await TMDBCatalog.page(feed, timeout: 15)) } }
+                        for await (feed, page) in group where !Task.isCancelled {
+                            if let page, !page.items.isEmpty {
+                                pages[feed] = page; failures.remove(feed); keepHero(feed, page)
+                            }
                         }
                     }
                 }
+                featuredAnswered = true
             }
-            if pages[.featured] != nil { featuredAnswered = true }
         }
         await withTaskGroup(of: (TMDBCatalog.Feed, TMDBCatalog.Page?).self) { group in
             for feed in pending where !Self.heroFeeds.contains(feed) {
@@ -82,6 +88,7 @@ import TVCore
                 else if pages[feed] == nil { failures.insert(feed) }
             }
         }
+        await heroTask.value
         let fresh = await metadata
         let weeks = (anime: await anime, series: await series)
         if !Task.isCancelled {
@@ -198,7 +205,11 @@ struct DiscoverLibraryView: View {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 30) {
                         if waiting {
-                            ProgressView().frame(maxWidth: .infinity).frame(height: heroShown ? min(proxy.size.width * 1.5, 660) : 160)
+                            // R30: shelves already on screen (Douban) shrink the wait to a
+                            // compact spinner instead of a hero-sized blank pushing them down.
+                            let shelvesShown = !model.douban.isEmpty || model.pages.values.contains { !$0.items.isEmpty }
+                            ProgressView().frame(maxWidth: .infinity)
+                                .frame(height: shelvesShown || !heroShown ? 180 : min(proxy.size.width * 1.5, 660))
                         }
                         ForEach(orderedSections.filter(visible)) { section in
                             sectionView(section, width: proxy.size.width)
@@ -245,10 +256,13 @@ struct DiscoverLibraryView: View {
                     }
                     .id("discover.top")
                     .padding(.bottom, 28)
+                    // Without hero titles the first shelf sits under the source capsule /
+                    // toolbar (R29 fixed tvOS only; the phone overlapped the same way, R30).
+                    // While waiting the spinner already reserves the space.
                     #if os(tvOS)
-                    // Without the hero the first shelf would sit under the search button; the same
-                    // while the hero has no titles yet (R29: it sat under the source capsule).
-                    .padding(.top, heroShown && !featured.isEmpty ? 0 : 150)
+                    .padding(.top, heroShown && !featured.isEmpty || waiting ? 0 : 150)
+                    #elseif os(iOS)
+                    .padding(.top, heroShown && !featured.isEmpty || waiting ? 0 : 64)
                     #endif
                     .modifier(DiscoverScrollReader(space: "discoverScroll"))
                 }
