@@ -1,6 +1,7 @@
 #if os(iOS)
 import UIKit
 import ObjectiveC
+import TVCore
 
 /// Status-bar hiding for full-screen playback, answered by every view
 /// controller in the app from one latch (`Store.statusBarHidden`).
@@ -78,6 +79,7 @@ enum StatusBarContainer {
     private static var watchdogTicks = 0
     private static var installFailures = 0
     private static var installedClasses = Set<ObjectIdentifier>()
+    private static var lastLoggedLatch: Bool?
     private static var shieldWindow: UIWindow?
     private static var hudWindow: UIWindow?
     private static var hudLabel: UILabel?
@@ -226,6 +228,16 @@ enum StatusBarContainer {
             }
         } else {
             hudWindow?.isHidden = true
+        }
+
+        // Evidence in the diagnostics export too (the R37 export had zero
+        // status-bar lines): on every latch change, and every ~10 s while
+        // latched, record the same snapshot the HUD shows.
+        if latch != lastLoggedLatch || (latch && watchdogTicks % 20 == 0) {
+            lastLoggedLatch = latch
+            let snapshot = debugText(bounds: bounds, isLandscape: isLandscape)
+                .replacingOccurrences(of: "\n", with: " | ")
+            Diagnostics.shared.record(.info, "statusbar", snapshot)
         }
     }
 
