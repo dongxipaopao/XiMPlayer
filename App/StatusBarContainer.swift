@@ -1,175 +1,153 @@
 #if os(iOS)
 import UIKit
+import ObjectiveC
 
-/// The window's root, wrapped once at launch so the status bar answers to the app.
+/// Status-bar hiding for full-screen playback, answered by every view
+/// controller in the app from one latch (`Store.statusBarHidden`).
 ///
-/// Why this exists (R35, after R32–R34 all left the time and silent-mode bell over
-/// full-screen video on device):
-/// - The original XiPlayer has no status-bar code at all; it relied on iOS hiding the
-///   bar by itself in a vertically compact (landscape iPhone) environment, which is
-///   `UIViewController.prefersStatusBarHidden`'s default.
-/// - R32/R33 put SwiftUI's `statusBarHidden` on the player, the watch page and the
-///   scene root. The preference only reaches the hosting view controller of the view
-///   carrying it; the watch page sits inside TabView/NavigationStack containers whose
-///   selected/top view controller answers instead, so it was never consulted.
-/// - R34 turned `UIViewControllerBasedStatusBarAppearance` off and drove the
-///   deprecated `UIApplication.setStatusBarHidden`. That also switched off the
-///   compact-landscape auto-hide, and the deprecated setter is a no-op on current
-///   iOS (its companion getters already return stale values), so the bar stayed.
+/// Why this shape (R37, after R32–R36 all left the time and silent-mode bell
+/// over full-screen video on device):
+/// - The original XiPlayer has no status-bar code at all; it relied on iOS
+///   hiding the bar by itself in a vertically compact (landscape iPhone)
+///   environment, which is `UIViewController.prefersStatusBarHidden`'s
+///   default. Any explicit `false` answer from whoever UIKit asks defeats
+///   that, so the only reliable fix is that *whoever UIKit asks* answers
+///   from the latch.
+/// - R32/R33 SwiftUI preferences were swallowed by TabView/NavigationStack
+///   containers. R34's deprecated `UIApplication.setStatusBarHidden` is a
+///   no-op and turning VC-based appearance off killed the compact auto-hide.
+/// - R35/R36 wrapped the window root in a container VC. That answer only
+///   counts while the container is still the root — SwiftUI can restore its
+///   own hosting controller as root — and R36 additionally set
+///   `modalPresentationCapturesStatusBarAppearance = true` on the presenter
+///   chain: for a fullScreenCover the presenter is the main hosting
+///   controller (RootView, no preference, answers false), so the cover
+///   inherited false and its own `.statusBarHidden(true)` was never
+///   consulted, with the watchdog re-setting captures=true every tick.
+///   R36's watchdog also only started from `RootView.onChange` of a computed
+///   property, a trigger chain that can silently never fire.
 ///
-/// R35 goes back to view-controller-based appearance and answers at the one place
-/// every in-window path shares: the window root. This container wraps SwiftUI's
-/// hosting controller, defers to nobody (`childForStatusBarHidden/Style` are nil),
-/// and reports hidden while a full-screen player owns it (`Store.statusBarHidden`)
-/// or the height is compact, exactly the system's own landscape rule. A presented
-/// full-screen cover is a separate view controller, so `PlaybackView` also carries
-/// SwiftUI's `statusBarHidden` for its own hosting controller; the two agree.
-///
-/// R36: on device R35's bar "occasionally disappears, then stays" over landscape
-/// full-screen video. Hidden depended on two things that can silently lapse
-/// mid-video and never re-assert: the owner registration (a sheet over the
-/// player fires the player's `onDisappear`) and this container still being the
-/// window root (SwiftUI can restore its own hosting controller as root; R35
-/// only reinstalled when the owner Bool changed, which it never does during
-/// one full-screen session, so once unwrapped the TabView/NavigationStack
-/// answered `false` for the rest of the video). R36 makes hidden an invariant
-/// instead: `Store.statusBarHidden` is latched by playback state itself, a
-/// watchdog re-asserts the container and the query while hidden, the presenter
-/// captures status-bar appearance so a cover inherits this answer, and a
-/// landscape phone hides by bounds even if traits arrive stale.
-final class StatusBarContainerViewController: UIViewController {
-    /// Follows the app theme, set from `RootView` (what the SwiftUI preference used
-    /// to pick per page before R34).
-    static var style: UIStatusBarStyle = .default
-
-    private let content: UIViewController
-
-    init(content: UIViewController) {
-        self.content = content
-        super.init(nibName: nil, bundle: nil)
-        modalPresentationCapturesStatusBarAppearance = true
-        // Covers are presented from the hosting controller inside, not from
-        // this container: it must capture too, or the cover's own hosting
-        // controller answers and SwiftUI's preference is the only defence.
-        content.modalPresentationCapturesStatusBarAppearance = true
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-
-    override func viewDidLoad() {
-        super.viewDidLoad()
-        addChild(content)
-        content.view.frame = view.bounds
-        content.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        view.addSubview(content.view)
-        content.didMove(toParent: self)
-    }
-
-    override var prefersStatusBarHidden: Bool {
+/// R37 removes both failure modes instead of adding another patch:
+/// - No root wrapping, nothing for SwiftUI to unwrap.
+/// - Captures forced false, so a presented cover answers for itself.
+/// - `prefersStatusBarHidden` / `childForStatusBarHidden` /
+///   `preferredStatusBarStyle` implementations are installed on
+///   `UIViewController` and on every concrete class actually encountered in
+///   the window hierarchy (SwiftUI hosting controllers are generic
+///   specializations that override the base answer; replacing the method on
+///   each concrete class is what makes the latch the answer everywhere).
+/// - An always-on watchdog started at install (not by an onChange trigger)
+///   walks root + children + presented chain while the latch is on,
+///   installs the answer on any new class, forces captures false, and
+///   re-asks the query. It stops re-asking when the latch is off.
+extension UIViewController {
+    @objc func xim_prefersStatusBarHidden() -> Bool {
         MainActor.assumeIsolated { Store.shared.statusBarHidden }
             || traitCollection.verticalSizeClass == .compact
             // A landscape phone is compact-height by definition; if the trait
             // arrives stale (regular) after a rotation, bounds still tell.
             // iPad landscape is regular/regular and keeps its bar on lists.
             || (UIDevice.current.userInterfaceIdiom == .phone
-                && view.bounds.width > view.bounds.height)
+                && (viewIfLoaded?.bounds.width ?? 0) > (viewIfLoaded?.bounds.height ?? 0))
     }
 
-    // Rotation and size-class changes re-ask with fresh traits/bounds instead
-    // of leaving the pre-rotation answer standing.
-    override func viewWillTransition(to size: CGSize,
-                                     with coordinator: UIViewControllerTransitionCoordinator) {
-        super.viewWillTransition(to: size, with: coordinator)
-        coordinator.animate(alongsideTransition: nil) { [weak self] _ in
-            self?.setNeedsStatusBarAppearanceUpdate()
-        }
-        setNeedsStatusBarAppearanceUpdate()
-    }
+    @objc func xim_childForStatusBarHidden() -> UIViewController? { nil }
 
-    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
-        super.traitCollectionDidChange(previousTraitCollection)
-        if traitCollection.verticalSizeClass != previousTraitCollection?.verticalSizeClass {
-            setNeedsStatusBarAppearanceUpdate()
-        }
+    @objc func xim_preferredStatusBarStyle() -> UIStatusBarStyle {
+        StatusBarContainer.style
     }
-
-    override var preferredStatusBarStyle: UIStatusBarStyle { Self.style }
-    override var preferredStatusBarUpdateAnimation: UIStatusBarAnimation { .fade }
-    override var childForStatusBarHidden: UIViewController? { nil }
-    override var childForStatusBarStyle: UIViewController? { nil }
-
-    // Rotation stays the content's (and the app delegate's mask, PlayerOrientation).
-    override var supportedInterfaceOrientations: UIInterfaceOrientationMask {
-        content.supportedInterfaceOrientations
-    }
-    override var preferredInterfaceOrientationForPresentation: UIInterfaceOrientation {
-        content.preferredInterfaceOrientationForPresentation
-    }
-    override var shouldAutorotate: Bool { content.shouldAutorotate }
 }
 
 @MainActor
 enum StatusBarContainer {
-    /// Wraps the key window's root in the container, once. Safe to call repeatedly:
-    /// at launch (the window may not exist yet), from RootView, and on becoming
-    /// active. Returns whether the container is in place.
-    @discardableResult
-    static func install() -> Bool {
-        guard let window = keyWindow, let root = window.rootViewController else { return false }
-        if root is StatusBarContainerViewController { return true }
-        window.rootViewController = StatusBarContainerViewController(content: root)
-        return true
-    }
+    /// Follows the app theme, set from `RootView`.
+    static var style: UIStatusBarStyle = .default
 
-    /// Asks the root and everything presented over it to re-answer the status-bar
-    /// query, after the store's owners or the theme changed.
-    static func refresh(style: UIStatusBarStyle) {
-        StatusBarContainerViewController.style = style
-        reassert()
-        if Store.shared.statusBarHidden { startWatchdog() } else { stopWatchdog() }
-    }
-
-    /// One re-assertion: container back on the root if SwiftUI unwrapped it,
-    /// then every controller in the presented chain re-answers. Re-wrapping
-    /// while something is presented can tear the presentation down, so while a
-    /// cover or sheet is up only the query is re-asked (the cover inherits the
-    /// presenter's captured answer and carries its own preference); the
-    /// watchdog re-wraps on a later tick once nothing is presented.
-    private static func reassert() {
-        if let window = keyWindow, let root = window.rootViewController,
-           !(root is StatusBarContainerViewController),
-           root.presentedViewController == nil {
-            install()
-        }
-        var controller = keyWindow?.rootViewController
-        while let current = controller {
-            current.modalPresentationCapturesStatusBarAppearance = true
-            current.setNeedsStatusBarAppearanceUpdate()
-            controller = current.presentedViewController
-        }
-    }
-
-    // While full-screen playback wants the bar hidden, keep re-asserting it:
-    // whatever lapses mid-video (container unwrapped, stale query after a
-    // sheet, rotation, channel switch, scene-phase change) is repaired within
-    // a tick instead of staying for the rest of the video. Stops by itself
-    // when playback no longer wants it hidden.
+    private static var installed = false
     private static var watchdog: Timer?
+
+    /// Installs the latch answer and starts the watchdog. Idempotent and
+    /// window-independent: the base-class answer and the timer need no
+    /// window, so launch-time retries cannot miss their moment.
+    static func install() {
+        if !installed {
+            installed = true
+            installAnswer(on: UIViewController.self)
+            startWatchdog()
+        }
+        reassert()
+    }
+
+    /// Theme/owner changes from RootView: re-ask immediately instead of
+    /// waiting for the next watchdog tick.
+    static func refresh(style: UIStatusBarStyle) {
+        Self.style = style
+        install()
+    }
+
+    // MARK: - Answer installation
+
+    private static let answerSelectors: [(Selector, Selector)] = [
+        (#selector(getter: UIViewController.prefersStatusBarHidden),
+         #selector(UIViewController.xim_prefersStatusBarHidden)),
+        (#selector(getter: UIViewController.childForStatusBarHidden),
+         #selector(UIViewController.xim_childForStatusBarHidden)),
+        (#selector(getter: UIViewController.preferredStatusBarStyle),
+         #selector(UIViewController.xim_preferredStatusBarStyle)),
+    ]
+
+    /// Replaces the status-bar answers on one concrete class with the latch
+    /// implementations. `class_replaceMethod` adds the override to this
+    /// class when it only inherits one, so generic SwiftUI hosting
+    /// specializations each get the answer without touching their superclass.
+    private static func installAnswer(on cls: AnyClass) {
+        for (selector, ours) in answerSelectors {
+            guard let ourMethod = class_getInstanceMethod(UIViewController.self, ours) else { continue }
+            let ourIMP = method_getImplementation(ourMethod)
+            if let existing = class_getInstanceMethod(cls, selector),
+               method_getImplementation(existing) == ourIMP {
+                continue
+            }
+            let encoding = class_getInstanceMethod(cls, selector)
+                .flatMap { method_getTypeEncoding($0) }
+            class_replaceMethod(cls, selector, ourIMP, encoding)
+        }
+    }
+
+    // MARK: - Re-assertion
+
+    /// Walks every controller UIKit might ask — root, children recursively,
+    /// and the presented chain — installs the latch answer on each concrete
+    /// class, forces captures false (a presenter must never answer for a
+    /// cover: that was R36's hole), and re-asks the query.
+    private static func reassert() {
+        var seen = Set<ObjectIdentifier>()
+        var stack: [UIViewController] = keyWindow?.rootViewController.map { [$0] } ?? []
+        while let controller = stack.popLast() {
+            guard seen.insert(ObjectIdentifier(controller)).inserted else { continue }
+            installAnswer(on: type(of: controller))
+            controller.modalPresentationCapturesStatusBarAppearance = false
+            controller.setNeedsStatusBarAppearanceUpdate()
+            stack.append(contentsOf: controller.children)
+            if let presented = controller.presentedViewController {
+                stack.append(presented)
+            }
+        }
+    }
+
+    /// Always running from install; only re-asks while full-screen playback
+    /// wants the bar hidden, so a new cover/sheet class or a stale query is
+    /// repaired within a tick and list pages pay one Bool check per tick.
     private static func startWatchdog() {
         guard watchdog == nil else { return }
         let timer = Timer(timeInterval: 0.5, repeats: true) { _ in
             MainActor.assumeIsolated {
-                guard Store.shared.statusBarHidden else { stopWatchdog(); return }
+                guard Store.shared.statusBarHidden else { return }
                 reassert()
             }
         }
         RunLoop.main.add(timer, forMode: .common)
         watchdog = timer
-    }
-    private static func stopWatchdog() {
-        watchdog?.invalidate()
-        watchdog = nil
     }
 
     private static var keyWindow: UIWindow? {
