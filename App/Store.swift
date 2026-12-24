@@ -58,6 +58,8 @@ import TVCore
     func setStatusBarHidden(_ hidden: Bool, owner: UUID) {
         if hidden { statusBarHiddenOwners.insert(owner) } else { statusBarHiddenOwners.remove(owner) }
     }
+    /// R38 diagnostic HUD: how many player instances currently hold the bar hidden.
+    var statusBarOwnerCount: Int { statusBarHiddenOwners.count }
     /// The sources that list with the live sources instead of on-demand (R29): live spiders by
     /// themselves, the rest by the viewer's long-press moves, kept the same on both ends.
     private(set) var liveSiteClassification: LiveSiteClassification

@@ -65,6 +65,22 @@ enum StatusBarContainer {
 
     private static var installed = false
     private static var watchdog: Timer?
+    /// R38 proof instead of an eighth guess. The R37 screenshot is iPhone
+    /// landscape (2.175:1), where compact height hides the bar by default,
+    /// yet the time and bell showed: some link in latch -> walk -> answer
+    /// -> re-query is broken on device and no version so far could see
+    /// which. R38 adds (a) a settings-gated HUD in its own window above
+    /// the status bar naming every link in one screenshot, and (b) a
+    /// physical shield strip in a window above `UIWindow.Level.statusBar`
+    /// while the latch is on in landscape, occluding the glyphs even if
+    /// every preference answer is ignored.
+    static let hudDefaultsKey = "statusBarDebugHUD"
+    private static var watchdogTicks = 0
+    private static var installFailures = 0
+    private static var installedClasses = Set<ObjectIdentifier>()
+    private static var shieldWindow: UIWindow?
+    private static var hudWindow: UIWindow?
+    private static var hudLabel: UILabel?
 
     /// Installs the latch answer and starts the watchdog. Idempotent and
     /// window-independent: the base-class answer and the timer need no
@@ -101,6 +117,7 @@ enum StatusBarContainer {
     /// class when it only inherits one, so generic SwiftUI hosting
     /// specializations each get the answer without touching their superclass.
     private static func installAnswer(on cls: AnyClass) {
+        installedClasses.insert(ObjectIdentifier(cls))
         for (selector, ours) in answerSelectors {
             guard let ourMethod = class_getInstanceMethod(UIViewController.self, ours) else { continue }
             let ourIMP = method_getImplementation(ourMethod)
@@ -111,6 +128,12 @@ enum StatusBarContainer {
             let encoding = class_getInstanceMethod(cls, selector)
                 .flatMap { method_getTypeEncoding($0) }
             class_replaceMethod(cls, selector, ourIMP, encoding)
+            // R38: verify the replacement actually took; a silent failure
+            // here is exactly the kind of link seven versions guessed at.
+            if let after = class_getInstanceMethod(cls, selector),
+               method_getImplementation(after) != ourIMP {
+                installFailures += 1
+            }
         }
     }
 
@@ -120,9 +143,19 @@ enum StatusBarContainer {
     /// and the presented chain — installs the latch answer on each concrete
     /// class, forces captures false (a presenter must never answer for a
     /// cover: that was R36's hole), and re-asks the query.
+    /// Every app window except our own shield/HUD. R37 walked only the key
+    /// (or first) window; a cover presented from another window's hierarchy
+    /// would never get the answer installed on its concrete class.
+    private static var allWindows: [UIWindow] {
+        UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .flatMap(\.windows)
+            .filter { $0 !== shieldWindow && $0 !== hudWindow }
+    }
+
     private static func reassert() {
         var seen = Set<ObjectIdentifier>()
-        var stack: [UIViewController] = keyWindow?.rootViewController.map { [$0] } ?? []
+        var stack: [UIViewController] = allWindows.compactMap(\.rootViewController)
         while let controller = stack.popLast() {
             guard seen.insert(ObjectIdentifier(controller)).inserted else { continue }
             installAnswer(on: type(of: controller))
@@ -142,12 +175,98 @@ enum StatusBarContainer {
         guard watchdog == nil else { return }
         let timer = Timer(timeInterval: 0.5, repeats: true) { _ in
             MainActor.assumeIsolated {
-                guard Store.shared.statusBarHidden else { return }
-                reassert()
+                watchdogTicks += 1
+                if Store.shared.statusBarHidden { reassert() }
+                updateShieldAndHUD()
             }
         }
         RunLoop.main.add(timer, forMode: .common)
         watchdog = timer
+    }
+
+    // MARK: - R38 shield + diagnostic HUD
+
+    private static var mainWindow: UIWindow? {
+        allWindows.first { $0.isKeyWindow } ?? allWindows.first
+    }
+
+    /// Drives the shield strip and the HUD from the latch every watchdog
+    /// tick, so neither depends on a SwiftUI change notification firing.
+    private static func updateShieldAndHUD() {
+        guard let scene = mainWindow?.windowScene else { return }
+        let bounds = mainWindow?.bounds ?? scene.screen.bounds
+        let isLandscape = bounds.width > bounds.height
+        let latch = Store.shared.statusBarHidden
+
+        // Shield: an opaque black strip over the glyph zone in a window
+        // above the status bar. Landscape only: there the strip merges
+        // with the letterbox/Dynamic Island; in portrait it would cover
+        // picture, so portrait keeps relying on the latch answer.
+        if latch && isLandscape {
+            let shield = shieldWindow ?? makeOverlayWindow(scene: scene, level: .statusBar + 1)
+            shieldWindow = shield
+            shield.frame = CGRect(x: 0, y: 0, width: bounds.width, height: 30)
+            shield.rootViewController?.view.backgroundColor = .black
+            shield.isHidden = false
+        } else {
+            shieldWindow?.isHidden = true
+        }
+
+        // HUD: default off, enabled in Settings › Player Settings. Its own
+        // window above the shield so one screenshot shows it over video.
+        if UserDefaults.standard.bool(forKey: hudDefaultsKey) {
+            let hud = hudWindow ?? makeOverlayWindow(scene: scene, level: .statusBar + 2)
+            hudWindow = hud
+            hud.frame = bounds
+            hud.isHidden = false
+            hudLabel?.text = debugText(bounds: bounds, isLandscape: isLandscape)
+            hudLabel?.sizeToFit()
+            if let label = hudLabel {
+                label.frame.origin = CGPoint(x: 8, y: bounds.height - label.frame.height - 8)
+            }
+        } else {
+            hudWindow?.isHidden = true
+        }
+    }
+
+    private static func makeOverlayWindow(scene: UIWindowScene, level: UIWindow.Level) -> UIWindow {
+        let window = UIWindow(windowScene: scene)
+        window.windowLevel = level
+        window.isUserInteractionEnabled = false
+        window.backgroundColor = .clear
+        let root = UIViewController()
+        root.view.backgroundColor = .clear
+        root.view.isUserInteractionEnabled = false
+        window.rootViewController = root
+        if level > .statusBar + 1 {
+            let label = UILabel()
+            label.numberOfLines = 0
+            label.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
+            label.textColor = .green
+            label.backgroundColor = UIColor.black.withAlphaComponent(0.65)
+            label.isUserInteractionEnabled = false
+            root.view.addSubview(label)
+            hudLabel = label
+        }
+        return window
+    }
+
+    /// One screenshot names the broken link: latch inputs, who UIKit would
+    /// ask (top of the presented chain) and what it answers, captures,
+    /// size class, bounds, idiom, watchdog/install counters, shield state.
+    private static func debugText(bounds: CGRect, isLandscape: Bool) -> String {
+        let store = Store.shared
+        var top = mainWindow?.rootViewController
+        while let presented = top?.presentedViewController { top = presented }
+        let topName = top.map { String(describing: type(of: $0)) } ?? "nil"
+        let childName = top?.childForStatusBarHidden.map { String(describing: type(of: $0)) } ?? "nil"
+        let idiom = UIDevice.current.userInterfaceIdiom == .phone ? "phone" : "pad/other"
+        return """
+        SB-HUD latch=\(store.statusBarHidden) owners=\(store.statusBarOwnerCount) watchFS=\(store.watchFullScreen) playing=\(store.playing != nil)
+        top=\(topName) prefers=\(top?.prefersStatusBarHidden ?? false) child=\(childName) captures=\(top?.modalPresentationCapturesStatusBarAppearance ?? false)
+        vSize=\(String(describing: top?.traitCollection.verticalSizeClass)) bounds=\(Int(bounds.width))x\(Int(bounds.height)) land=\(isLandscape) idiom=\(idiom)
+        ticks=\(watchdogTicks) classes=\(installedClasses.count) installFail=\(installFailures) shield=\(!(shieldWindow?.isHidden ?? true))
+        """
     }
 
     private static var keyWindow: UIWindow? {

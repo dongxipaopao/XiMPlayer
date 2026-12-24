@@ -1668,6 +1668,8 @@ struct PlaybackSettingsView: View {
     @AppStorage(AdSkip.key) private var skipsAds = true
     @AppStorage(WatchPage.autoPlayKey) private var autoPlays = true
     @AppStorage(WatchPage.fullScreenKey) private var startsFullScreen = false
+    /// R38: status-bar diagnostic HUD over full-screen video (default off).
+    @AppStorage("statusBarDebugHUD") private var statusBarDebugHUD = false
     /// The profile's switch for intros and outros, kept with its times rather than in the app's own defaults.
     @State private var skipsIntros = false
     /// The speed every video starts at (Settings › Playback), saved on change.
@@ -1677,6 +1679,13 @@ struct PlaybackSettingsView: View {
             SettingsGroup {
                 FormLink(symbol: "play.fill", tint: Brand.indigo, title: L10n.text("Play a URL")) { PlayURLView() }
                     .settingsAnchor(.playURL)
+            }
+            SettingsGroup(footer: Text("打开后全屏播放左下角显示状态栏诊断小字，截图即可定位时间为何还在。默认关。")) {
+                Toggle(isOn: $statusBarDebugHUD) {
+                    FormLabel(symbol: "stethoscope", tint: .green, title: "状态栏诊断 HUD")
+                }
+                .settingsSwitch()
+                .accessibilityIdentifier("settings.statusBarDebugHUD")
             }
             // Where people look for it first (#1488): the switch, and where each title's times are set.
             SettingsGroup(footer: SettingsNote.introOutro) {
