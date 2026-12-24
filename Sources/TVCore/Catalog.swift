@@ -553,7 +553,7 @@ public struct CatalogClient: Sendable {
         var channels: [Channel] = []
         var seen = Set<String>()
         func add(_ video: Video, group: String) async {
-            guard channels.count < 2000, let detail = try? await detail(video.id) else { return }
+            guard channels.count < 200, let detail = try? await detail(video.id) else { return }
             let lines = detail.episodes.compactMap { episode -> URL? in
                 guard Self.isDirectMedia(episode.address) else { return nil }
                 return URL(string: episode.address)
@@ -566,8 +566,8 @@ public struct CatalogClient: Sendable {
         if home.categories.isEmpty {
             for video in home.videos { await add(video, group: "") }
         } else {
-            for category in home.categories.prefix(60) {
-                for page in 1...3 {
+            for category in home.categories.prefix(12) {
+                for page in 1...1 {
                     guard let list = try? await list(category: category.id, query: "", page: page),
                           !list.videos.isEmpty else { break }
                     for video in list.videos { await add(video, group: category.name) }

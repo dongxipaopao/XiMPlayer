@@ -191,13 +191,27 @@ import TVCore
         let client = CatalogClient(site: site, origin: config.origin, jarURL: config.spiderURL)
         await playLive(id: LiveSiteClassification.identity(site, origin: config.origin)) { try await client.liveChannels() }
     }
-    private func playLive(id: String, load: () async throws -> [Channel]) async {
-        guard !liveOpening else { return }
+    private func playLive(id: String, load: @escaping @Sendable () async throws -> [Channel]) async {
+        guard !liveOpening else {
+            showToast(L10n.text("Opening a live source, please wait"))
+            return
+        }
         liveOpening = true
         defer { liveOpening = false }
         loadLiveHidden(source: id)
+        showToast(L10n.text("Opening live source…"))
         do {
-            let channels = try await load()
+            // R39: a py live spider can walk for minutes; cap the wait and
+            // name the failure instead of a click that does nothing.
+            let channels = try await withThrowingTaskGroup(of: [Channel].self) { group in
+                group.addTask { try await load() }
+                group.addTask {
+                    try await Task.sleep(for: .seconds(25))
+                    throw TVError.unsupported(L10n.text("Live source timed out. Try again or pick another."))
+                }
+                defer { group.cancelAll() }
+                return try await group.next() ?? []
+            }
             let visible = channels.filter { !liveHidden.hides($0) }
             guard let first = visible.first else {
                 showToast(L10n.text("Unable to Load Channels"))
