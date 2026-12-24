@@ -41,7 +41,20 @@ import TVCore
     /// rebuilds the watch page's player, and the old instance's `onDisappear` resetting a
     /// shared Bool after the new instance set it left the bar shown.
     private var statusBarHiddenOwners: Set<UUID> = []
-    var statusBarHidden: Bool { !statusBarHiddenOwners.isEmpty }
+    /// R36 latch: a watch page in Full Screen, mirrored from the page's own state
+    /// (not the player's appear/disappear, which a sheet over the player also
+    /// fires). Cleared when the page leaves Full Screen or disappears.
+    var watchFullScreen = false
+    /// Hidden is an invariant of full-screen playback, not of owner timing:
+    /// owners, the watch-page latch, or a cover player (`playing` outside a watch
+    /// page is exactly the full-screen cover) each suffice on their own, so a
+    /// sheet over the player removing an owner, or a rebuilt player instance,
+    /// cannot bring the time and bell back mid-video (R35 on device: the bar
+    /// "occasionally disappears, then stays").
+    var statusBarHidden: Bool {
+        !statusBarHiddenOwners.isEmpty || watchFullScreen
+            || (playing != nil && !playsInWatchPage(playing))
+    }
     func setStatusBarHidden(_ hidden: Bool, owner: UUID) {
         if hidden { statusBarHiddenOwners.insert(owner) } else { statusBarHiddenOwners.remove(owner) }
     }

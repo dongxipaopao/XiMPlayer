@@ -39,6 +39,10 @@ struct PlaybackView: View {
     #if os(iOS)
     /// This instance's token in the store's status-bar owners (see `Store.statusBarHidden`).
     @State private var statusBarOwner = UUID()
+    /// Pending owner removal after `onDisappear`: a sheet over the player also
+    /// fires it, and removing at once let the bar back mid-video (R35). The
+    /// store latch is the invariant; this only keeps the owner set honest.
+    @State private var statusBarOwnerRemoval: Task<Void, Never>?
     #endif
     @State private var showsEpisodes = false
     @State private var showsChannels = false
@@ -273,8 +277,22 @@ struct PlaybackView: View {
         .onChange(of: playerLayout != .inline, initial: true) { _, hidden in
             store.setStatusBarHidden(hidden, owner: statusBarOwner)
         }
-        .onAppear { store.setStatusBarHidden(playerLayout != .inline, owner: statusBarOwner) }
-        .onDisappear { store.setStatusBarHidden(false, owner: statusBarOwner) }
+        .onAppear {
+            statusBarOwnerRemoval?.cancel(); statusBarOwnerRemoval = nil
+            store.setStatusBarHidden(playerLayout != .inline, owner: statusBarOwner)
+        }
+        .onDisappear {
+            // Delayed: a sheet/menu over the player disappears it too, and the
+            // bar must not come back for that. A real exit clears the store
+            // latch at once (`playing` nil / watch page leaves Full Screen),
+            // so this delay never keeps the bar hidden on a list page.
+            statusBarOwnerRemoval?.cancel()
+            statusBarOwnerRemoval = Task { @MainActor in
+                try? await Task.sleep(for: .seconds(2))
+                guard !Task.isCancelled else { return }
+                store.setStatusBarHidden(false, owner: statusBarOwner)
+            }
+        }
         #else
         .preferredColorScheme(.dark)
         #endif

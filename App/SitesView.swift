@@ -4320,6 +4320,11 @@ struct VideoDetailView: View {
         // `statusBarHidden` preference wherever on the page it sits (R32/R33).
         .background { EdgeSwipeBack(enabled: !fullScreen, pictureHeight: playerHeight, goBack: { dismiss() }) }
         .toolbar(watchTabBarHidden ? .hidden : .automatic, for: .tabBar)
+        // R36 latch: Full Screen state mirrored into the store, so status-bar
+        // hiding does not depend on the player's appear/disappear timing.
+        .onChange(of: fullScreen, initial: true) { _, _ in
+            store.watchFullScreen = fullScreen
+        }
         .onAppear {
             watchTabBarHidden = true
             store.watchPageScopes.formUnion(watchScopes)
@@ -4339,6 +4344,7 @@ struct VideoDetailView: View {
             if watchChannel != nil { store.playing = nil }
             store.watchPageScopes.subtract(watchScopes)
             if fullScreen { fullScreen = false; PlayerOrientation.set(landscape: false) }
+            store.watchFullScreen = false
             turnedFullScreen = false
             PlayerOrientation.holdPortrait(false)
         }

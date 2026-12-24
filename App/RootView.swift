@@ -214,7 +214,8 @@ struct RootView: View {
 
     #if os(iOS)
     private func applyStatusBar() {
-        StatusBarContainer.install()
+        // refresh re-asserts the container itself, guarded so re-wrapping the
+        // root never tears down a presented cover (R36).
         StatusBarContainer.refresh(style: colorScheme == .dark ? .lightContent : .darkContent)
     }
     #endif
