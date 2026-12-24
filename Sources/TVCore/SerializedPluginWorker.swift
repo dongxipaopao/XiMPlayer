@@ -44,16 +44,17 @@ final class SerializedPluginWorker: @unchecked Sendable {
     /// host as the request's `request` field.
     private let abandon: (@Sendable (String, String) -> Void)?
     private let timeout: TimeInterval
+    private let searchTimeout: TimeInterval
     private let maximumPending: Int
     private let width: Int
     private let interactiveWidth: Int
     private var pending: [Work] = []
     private var running: [Work] = []
 
-    init(timeout: TimeInterval = 900, maximumPending: Int = 2, width: Int = 5, interactiveWidth: Int = 2,
+    init(timeout: TimeInterval = 900, searchTimeout: TimeInterval? = nil, maximumPending: Int = 2, width: Int = 5, interactiveWidth: Int = 2,
          abandon: (@Sendable (String, String) -> Void)? = nil,
          execute: @escaping @Sendable (String, String) -> Result<String, Error>) {
-        self.timeout = timeout; self.maximumPending = maximumPending
+        self.timeout = timeout; self.searchTimeout = searchTimeout ?? timeout; self.maximumPending = maximumPending
         self.width = max(1, width); self.interactiveWidth = max(1, interactiveWidth)
         self.abandon = abandon; self.execute = execute
     }
@@ -123,7 +124,7 @@ final class SerializedPluginWorker: @unchecked Sendable {
         guard running.contains(where: { $0 === work }) else { lock.unlock(); return }
         let waiters = Array(work.waiters.values); work.waiters.removeAll()
         lock.unlock()
-        Diagnostics.shared.record(.warning, "jar.timing", "search=\(work.search) timed out after \(Int(timeout))s; asked the plugin to stop")
+        Diagnostics.shared.record(.warning, "jar.timing", "search=\(work.search) timed out after \(Int(work.search ? searchTimeout : timeout))s; asked the plugin to stop")
         for waiter in waiters { waiter.resume(throwing: TVError.unsupported("The source took too long to respond.")) }
         if let abandon { DispatchQueue.global(qos: .utility).async { abandon(work.resources, work.id) } }
     }
@@ -180,7 +181,7 @@ final class SerializedPluginWorker: @unchecked Sendable {
         // Only native execution moves a caller out of the Swift queue, including joined callers.
         for handler in startHandlers { handler() }
         let timer = DispatchWorkItem { [self, work] in expire(work) }
-        DispatchQueue.global().asyncAfter(deadline: .now() + timeout, execute: timer)
+        DispatchQueue.global().asyncAfter(deadline: .now() + (work.search ? searchTimeout : timeout), execute: timer)
         let result = execute(work.resources, abandon == nil ? work.json : Self.tagged(work.json, id: work.id))
         timer.cancel()
         lock.lock()

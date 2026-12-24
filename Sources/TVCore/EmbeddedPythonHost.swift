@@ -16,7 +16,7 @@ public actor EmbeddedPythonHost {
               Bundle.main.url(forResource: "host", withExtension: "py", subdirectory: "PythonHost") != nil else { return false }
         return FileManager.default.fileExists(atPath: frameworks.appendingPathComponent("Python.framework/Python").path)
     }()
-    private let worker = SerializedPluginWorker(timeout: 150, width: EmbeddedJarHost.searchWidth) { resources, json in
+    private let worker = SerializedPluginWorker(timeout: 150, searchTimeout: 30, width: 2) { resources, json in
         resources.withCString { resources in
             json.withCString { json in
                 guard let output = pythonRequest(resources, json) else {
@@ -28,6 +28,12 @@ public actor EmbeddedPythonHost {
         }
     }
 
+    /// R39: home/category answers reused for 120s so re-entering a py source
+    /// is instant; play/search/detail always run live.
+    private var responseCache: [String: (expires: Date, value: [String: JSONValue])] = [:]
+    /// Script digest by URL+size, so repeat requests skip re-hashing.
+    private var digestCache: [String: String] = [:]
+
     public func request(site: Site, scriptURL: URL, params: [String: String], http: HTTPClient, origin: URL) async throws -> [String: JSONValue] {
         guard Self.available, let resources = Bundle.main.resourcePath else {
             throw TVError.unsupported(L10n.text("This source requires a Python runtime, which is not available on this platform."))
@@ -38,7 +44,9 @@ public actor EmbeddedPythonHost {
         let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
         let identity = Data((scriptURL.absoluteString + "\n" + site.key + "\n" + site.api + "\n" + origin.absoluteString).utf8) + (try encoder.encode(site.raw))
         let profileKey = PluginChecksum.sha256(identity)
-        let digest = PluginChecksum.sha256(data)
+        let digestKey = scriptURL.absoluteString + "#" + String(data.count)
+        let digest = digestCache[digestKey] ?? PluginChecksum.sha256(data)
+        digestCache[digestKey] = digest
         // A changed script at the same address is a new session; its profile (spider cache) stays.
         let session = profileKey + "-" + digest
         let root = Self.storageRoot
@@ -59,6 +67,12 @@ public actor EmbeddedPythonHost {
         ]
         let json = String(decoding: try encoder.encode(input), as: UTF8.self)
         let kind = EmbeddedJarHost.kind(params)
+        let cacheable = params["play"] == nil && params["wd"] == nil && params["ids"] == nil && params["live"] == nil
+        let cacheKey = session + "|" + params.sorted { $0.key < $1.key }.map { $0.key + "=" + $0.value }.joined(separator: "&")
+        if cacheable, let hit = responseCache[cacheKey], hit.expires > Date() {
+            Diagnostics.shared.record(.debug, "jar.request", "source=\(site.key) python \(kind) cache hit")
+            return hit.value
+        }
         let started = ContinuousClock.now
         Diagnostics.shared.record(.info, "jar.request", "source=\(site.key) python \(kind) begin")
         let response = try await worker.request(resources: resources, json: json, search: params["wd"] != nil)
@@ -71,7 +85,12 @@ public actor EmbeddedPythonHost {
             throw TVError.unsupported(L10n.text("The plugin returned no content. Try another source."))
         }
         Diagnostics.shared.record(.info, "jar.request", "source=\(site.key) python \(kind) complete duration=\(started.duration(to: .now)) bytes=\(text.utf8.count)")
-        return try JSONDecoder().decode([String: JSONValue].self, from: Data(text.utf8))
+        let decoded = try JSONDecoder().decode([String: JSONValue].self, from: Data(text.utf8))
+        if cacheable {
+            if responseCache.count > 64 { responseCache = responseCache.filter { $0.value.expires > Date() } }
+            responseCache[cacheKey] = (Date().addingTimeInterval(120), decoded)
+        }
+        return decoded
     }
 
     /// Scripts download again on demand, but profiles hold what spiders cache (sign-ins among it),
