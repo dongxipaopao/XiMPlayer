@@ -1680,7 +1680,7 @@ struct PlaybackSettingsView: View {
                 FormLink(symbol: "play.fill", tint: Brand.indigo, title: L10n.text("Play a URL")) { PlayURLView() }
                     .settingsAnchor(.playURL)
             }
-            SettingsGroup(footer: Text("打开后全屏播放左下角显示状态栏诊断小字，截图即可定位时间为何还在。默认关。")) {
+            SettingsGroup(footer: "打开后全屏播放左下角显示状态栏诊断小字，截图即可定位时间为何还在。默认关。") {
                 Toggle(isOn: $statusBarDebugHUD) {
                     FormLabel(symbol: "stethoscope", tint: .green, title: "状态栏诊断 HUD")
                 }
