@@ -776,6 +776,9 @@ import TVCore
     /// of the page instead of in the full-screen player.
     var watchPageScopes: Set<String> = []
     func playsInWatchPage(_ channel: Channel?) -> Bool {
+        // R46: a picture opens full-screen in the image viewer, not inline at
+        // the top of a watch page.
+        if let channel, ImageSource.isImage(channel.url) { return false }
         guard let scope = channel?.historyContext?.id else { return false }
         return watchPageScopes.contains(scope)
     }

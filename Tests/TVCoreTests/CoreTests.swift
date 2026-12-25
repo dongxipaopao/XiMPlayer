@@ -70,6 +70,23 @@ private func fixture(_ name: String, _ ext: String) throws -> Data {
     #expect(Playlist.parseSpiderLive("#EXTM3U\n#EXTINF:-1,News\nhttps://example.com/live.m3u8", origin: base).isEmpty)
     #expect(Playlist.parseSpiderLive("[]", origin: base).isEmpty)
 }
+
+/// R46: an image source's episode address is the picture itself (500px's
+/// signed CDN link). It is direct media — no web detection, no AVPlayer —
+/// and the app opens it in the full-screen image viewer.
+@Test func imageEpisodeAddressesAreDirectMedia() throws {
+    for address in ["https://cdn.example.com/photo/1/0.jpg?s=2&w=1&sig=abc",
+                    "https://cdn.example.com/a.PNG", "https://cdn.example.com/a.webp?x=1",
+                    "https://cdn.example.com/a.gif", "http://127.0.0.1:9978/proxy?do=img&ext=.jpg"] {
+        #expect(ImageSource.isImage(address: address), "\(address)")
+        #expect(CatalogClient.isDirectMedia(address), "\(address)")
+    }
+    for address in ["https://cdn.example.com/movie.mp4", "https://example.com/photo/123",
+                    "https://example.com/watch?v=1"] {
+        #expect(!ImageSource.isImage(address: address), "\(address)")
+    }
+    #expect(CatalogClient.isDirectMedia("https://cdn.example.com/movie.mp4"))
+}
 @Test func m3uGroupsHeadersAndCommas() throws {
     let text = """
     #EXTM3U

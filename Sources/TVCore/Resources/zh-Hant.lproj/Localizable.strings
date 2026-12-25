@@ -2743,3 +2743,9 @@
 "That is not a valid address. Enter one like https://www.wpss.best." = "網址不對，填成 https://www.wpss.best 這樣的。";
 "That address is already in the list." = "這個網址已經在清單裡了。";
 "All PanSou addresses are switched off. Turn one on under Subscriptions, PanSou Settings." = "盤搜網址全部關著。在訂閱的盤搜設定裡打開一個再搜。";
+
+"This picture couldn't load. Swipe or press Left/Right for another." = "這張圖片載入失敗，左右滑動或按左右鍵看下一張。";
+
+"Previous picture" = "上一張";
+
+"Next picture" = "下一張";

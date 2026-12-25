@@ -2750,3 +2750,9 @@
 "That is not a valid address. Enter one like https://www.wpss.best." = "That is not a valid address. Enter one like https://www.wpss.best.";
 "That address is already in the list." = "That address is already in the list.";
 "All PanSou addresses are switched off. Turn one on under Subscriptions, PanSou Settings." = "All PanSou addresses are switched off. Turn one on under Subscriptions, PanSou Settings.";
+
+"This picture couldn't load. Swipe or press Left/Right for another." = "This picture couldn't load. Swipe or press Left/Right for another.";
+
+"Previous picture" = "Previous picture";
+
+"Next picture" = "Next picture";

@@ -124,6 +124,11 @@ struct PlaybackView: View {
     }
 
     var body: some View {
+        // R46: an image source's play address is the picture itself; it opens
+        // in the full-screen image viewer, never in AVPlayer.
+        if ImageSource.isImage(channel.url) {
+            ImageViewerView(channel: channel).environment(store)
+        } else {
         ZStack {
             #if os(iOS)
             Color.black.playerBleed(playerLayout != .inline)
@@ -388,6 +393,7 @@ struct PlaybackView: View {
             if large { PlayerOrientation.release() }
         }
         #endif
+        }
     }
 
     #if os(tvOS)

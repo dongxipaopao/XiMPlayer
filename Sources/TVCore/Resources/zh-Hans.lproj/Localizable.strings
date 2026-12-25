@@ -2808,3 +2808,9 @@
 "That is not a valid address. Enter one like https://www.wpss.best." = "网址不对，填成 https://www.wpss.best 这样的。";
 "That address is already in the list." = "这个网址已经在列表里了。";
 "All PanSou addresses are switched off. Turn one on under Subscriptions, PanSou Settings." = "盘搜网址全部关着。在订阅的盘搜设置里打开一个再搜。";
+
+"This picture couldn't load. Swipe or press Left/Right for another." = "这张图片加载失败，左右滑动或按左右键看下一张。";
+
+"Previous picture" = "上一张";
+
+"Next picture" = "下一张";

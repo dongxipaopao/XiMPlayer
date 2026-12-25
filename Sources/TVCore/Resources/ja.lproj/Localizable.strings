@@ -2835,3 +2835,9 @@
 "That is not a valid address. Enter one like https://www.wpss.best." = "アドレスが正しくありません。https://www.wpss.best のように入力してください。";
 "That address is already in the list." = "そのアドレスはすでにリストにあります。";
 "All PanSou addresses are switched off. Turn one on under Subscriptions, PanSou Settings." = "PanSouアドレスがすべてオフです。購読のPanSou設定でオンにしてください。";
+
+"This picture couldn't load. Swipe or press Left/Right for another." = "この画像を読み込めませんでした。左右にスワイプするか左右キーで次へ。";
+
+"Previous picture" = "前の画像";
+
+"Next picture" = "次の画像";
