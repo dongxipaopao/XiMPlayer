@@ -538,6 +538,15 @@ struct LiveChannelTile: View {
 /// and the swipes to the bar and its seeking, so the tab is the way to the channels that is always in reach.
 struct TVLiveChannelsPanel: View {
     @Environment(Store.self) private var store
+    /// R44: a window around the playing channel, as in the rail — thousands of
+    /// rows made the panel unresponsive too.
+    private var renderedChannels: [Channel] {
+        let list = store.liveList
+        guard list.count > 160 else { return list }
+        let centre = store.playing.flatMap { playing in list.firstIndex { $0.id == playing.id } } ?? 0
+        let start = min(max(0, centre - 80), list.count - 160)
+        return Array(list[start..<(start + 160)])
+    }
     var body: some View {
         HStack(alignment: .top, spacing: 24) {
             ScrollView {
@@ -554,7 +563,7 @@ struct TVLiveChannelsPanel: View {
             }.frame(width: 240)
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
-                    ForEach(store.liveList) { channel in
+                    ForEach(renderedChannels) { channel in
                         Button { store.playing = channel } label: {
                             RailLabel(text: channel.name, width: 400, playing: channel.id == store.playing?.id)
                         }
@@ -654,6 +663,27 @@ struct LiveRail: View {
     @State private var focusMovedAt = Date.distantPast
     /// Seconds without a press after which the lists close.
     static let idleSeconds = 10.0
+    /// R44: only a window of the channels is rendered. A source with thousands of
+    /// entries made the whole rail unresponsive — Left/Right could not leave the
+    /// channel column (few-entry sources were fine). The window follows the focus.
+    @State private var windowStart = 0
+    private static let windowSize = 160
+    private var renderedChannels: [Channel] {
+        let list = store.liveList
+        guard list.count > Self.windowSize else { return list }
+        let start = min(max(0, windowStart), list.count - Self.windowSize)
+        return Array(list[start..<(start + Self.windowSize)])
+    }
+    /// Centres the rendered window on a channel index, clamped to the list.
+    private func centreWindow(on index: Int) {
+        let count = store.liveList.count
+        guard count > Self.windowSize else { windowStart = 0; return }
+        windowStart = min(max(0, index - Self.windowSize / 2), count - Self.windowSize)
+    }
+    private func ensureWindowContains(_ channelID: String) {
+        guard let index = store.liveList.firstIndex(where: { $0.id == channelID }) else { return }
+        if index < windowStart || index >= windowStart + Self.windowSize { centreWindow(on: index) }
+    }
 
     private var groups: [String] { store.liveGroups }
     private func touch() { lastTouch = Date() }
@@ -675,6 +705,7 @@ struct LiveRail: View {
         touch()
         pinned = nil
         store.liveGroup = name
+        if let target = channelTarget { ensureWindowContains(String(target.dropFirst(2))) }
         DispatchQueue.main.async { if let target = channelTarget { focusChannel(target) } }
     }
     /// Focuses a channel row by id. A lazy list does not render an off-screen row, and focusing an unrendered row
@@ -682,6 +713,7 @@ struct LiveRail: View {
     /// to the channels (the user's report). Try at once; when the row is not rendered, scroll it on screen and retry.
     private func focusChannel(_ target: String, attempts: Int = 3) {
         touch()
+        ensureWindowContains(String(target.dropFirst(2)))
         pendingChannelFocus = target
         focus = target
         Task { @MainActor in
@@ -739,7 +771,7 @@ struct LiveRail: View {
                         ScrollViewReader { proxy in
                             ScrollView {
                                 LazyVStack(alignment: .leading, spacing: 0) {
-                                    ForEach(store.liveList) { channel in
+                                    ForEach(renderedChannels) { channel in
                                         Button { touch(); pinned = "c:" + channel.id; pinnedAt = Date(); store.playing = channel } label: {
                                             RailLabel(text: channel.name, width: channelColumn - 68, playing: channel.id == store.playing?.id)
                                         }
@@ -799,6 +831,7 @@ struct LiveRail: View {
             // channel chosen used to stay, and the focused name was in a list that was not shown, so nothing was lit.
             if let id = store.playing?.id, let current = store.liveAll.first(where: { $0.id == id }) {
                 if store.liveGroup != current.group { store.liveGroup = current.group }
+                ensureWindowContains(id)
                 focusChannel("c:" + id)
             }
         }
@@ -818,6 +851,13 @@ struct LiveRail: View {
         .onChange(of: focus) { _, new in
             touch()
             focusMovedAt = Date()
+            // The rendered window follows the focus before it reaches an edge, so
+            // Up/Down keeps moving through a list of thousands (R44).
+            if let new, new.hasPrefix("c:"),
+               let index = store.liveList.firstIndex(where: { "c:" + $0.id == new }),
+               index < windowStart + 24 || index >= windowStart + Self.windowSize - 24 {
+                centreWindow(on: index)
+            }
             if let new, let pinned, new != pinned, new.hasPrefix("c:"), Date().timeIntervalSince(pinnedAt) < 1.5,
                Date().timeIntervalSince(lastPress) > 0.6 {
                 // Nothing was pressed and the channel was just chosen: the focus engine moved it. Put it back at once, with no
