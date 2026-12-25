@@ -3418,6 +3418,21 @@ struct ProfilesView: View {
     @State private var unlocking: Profile?
     @State private var settingPIN: Profile?
     @State private var wrongPIN = false
+    /// R44: changing/removing a password or deleting a locked profile first
+    /// asks for the current password — long-press used to remove it outright.
+    @State private var verifying: (profile: Profile, action: PINAction)?
+    private enum PINAction { case change, remove, delete }
+    private func guarded(_ profile: Profile, _ action: PINAction) {
+        if profile.hasPIN { pin = ""; verifying = (profile, action) }
+        else { perform(profile, action) }
+    }
+    private func perform(_ profile: Profile, _ action: PINAction) {
+        switch action {
+        case .change: pin = ""; settingPIN = profile
+        case .remove: profiles.setPIN(nil, for: profile)
+        case .delete: removing = profile
+        }
+    }
 
     var body: some View {
         SettingsPage(title: L10n.text("Profiles"), symbol: "person.2") {
@@ -3427,13 +3442,13 @@ struct ProfilesView: View {
                         .contextMenu {
                             Button { name = profile.name; renaming = profile } label: { Label(L10n.text("Rename Profile"), systemImage: "pencil") }
                             if !profile.isMain {
-                                Button { pin = ""; settingPIN = profile } label: {
+                                Button { guarded(profile, .change) } label: {
                                     Label(L10n.text(profile.hasPIN ? "Change Password" : "Set Password"), systemImage: "lock")
                                 }
                                 if profile.hasPIN {
-                                    Button { profiles.setPIN(nil, for: profile) } label: { Label(L10n.text("Remove Password"), systemImage: "lock.open") }
+                                    Button { guarded(profile, .remove) } label: { Label(L10n.text("Remove Password"), systemImage: "lock.open") }
                                 }
-                                Button(role: .destructive) { removing = profile } label: { Label(L10n.text("Delete Profile"), systemImage: "trash") }
+                                Button(role: .destructive) { guarded(profile, .delete) } label: { Label(L10n.text("Delete Profile"), systemImage: "trash") }
                                     .disabled(profile.id == store.profile.id)
                             }
                         }
@@ -3461,6 +3476,17 @@ struct ProfilesView: View {
             }
         }
         .alert(L10n.text("Wrong password."), isPresented: $wrongPIN) { Button(L10n.text("OK"), role: .cancel) {} }
+        .alert(L10n.text("Enter Password"), isPresented: Binding(get: { verifying != nil }, set: { if !$0 { verifying = nil } })) {
+            pinField(L10n.text("Password"))
+            Button(L10n.text("Cancel"), role: .cancel) {}
+            Button(L10n.text("OK")) {
+                if let verifying {
+                    if verifying.profile.accepts(pin) { perform(verifying.profile, verifying.action) } else { wrongPIN = true }
+                }
+            }
+        } message: {
+            Text(L10n.text("Enter the current password to continue."))
+        }
         .alert(L10n.text("Set Password"), isPresented: Binding(get: { settingPIN != nil }, set: { if !$0 { settingPIN = nil } })) {
             pinField(L10n.text("Password (4 digits, optional)"))
             Button(L10n.text("Cancel"), role: .cancel) {}

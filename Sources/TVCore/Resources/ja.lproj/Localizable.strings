@@ -2175,6 +2175,7 @@
 "Rename Profile" = "プロフィール名を変更";
 "Set Password" = "パスワードを設定";
 "Change Password" = "パスワードを変更";
+"Enter the current password to continue." = "現在のパスワードを入力して続けてください。";
 "Remove Password" = "パスワードを削除";
 "Password (4 digits, optional)" = "パスワード(4桁の数字、任意)";
 "A password is four digits. Leave it empty for none." = "パスワードは4桁の数字です。空欄なら設定しません。";

@@ -2175,6 +2175,7 @@
 "Rename Profile" = "重命名用户";
 "Set Password" = "设置密码";
 "Change Password" = "修改密码";
+"Enter the current password to continue." = "输入当前密码后继续。";
 "Remove Password" = "移除密码";
 "Password (4 digits, optional)" = "密码(4位数字,可选)";
 "A password is four digits. Leave it empty for none." = "密码为4位数字,留空则不设密码。";

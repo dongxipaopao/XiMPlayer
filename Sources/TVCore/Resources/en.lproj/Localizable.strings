@@ -2175,6 +2175,7 @@
 "Rename Profile" = "Rename Profile";
 "Set Password" = "Set Password";
 "Change Password" = "Change Password";
+"Enter the current password to continue." = "Enter the current password to continue.";
 "Remove Password" = "Remove Password";
 "Password (4 digits, optional)" = "Password (4 digits, optional)";
 "A password is four digits. Leave it empty for none." = "A password is four digits. Leave it empty for none.";
