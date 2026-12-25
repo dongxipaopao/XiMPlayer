@@ -535,11 +535,13 @@ public struct CatalogClient: Sendable {
         return video
     }
     /// R32: a live-classified spider's channels for the Live section （直播栏目）.
-    /// A TVBox live spider answers `liveContent` with playlist text in one call;
-    /// a spider that only speaks on-demand (home/category/detail) is walked:
-    /// each category's videos become channels, their direct episode addresses
-    /// the channel lines. Either way the Live section gets plain `Channel`s,
-    /// so switching, the channel panel and failure-skip work unchanged.
+    /// A TVBox live spider answers `liveContent` in one call — playlist text, or
+    /// (R45, live_all.py) grouped JSON `[{name, channel: [{name, urls}]}]`, which
+    /// the host serialises to text; a spider that only speaks on-demand
+    /// (home/category/detail) is walked: each category's videos become channels,
+    /// their direct episode addresses the channel lines. Either way the Live
+    /// section gets plain `Channel`s, so switching, the channel panel and
+    /// failure-skip work unchanged.
     public func liveChannels() async throws -> [Channel] {
         if site.runtime == .python {
             // ext may be an object in the config, not only a string (R44).
@@ -547,10 +549,20 @@ public struct CatalogClient: Sendable {
                 ?? site.raw["ext"].flatMap { value in
                     (try? JSONEncoder().encode(value)).map { String(decoding: $0, as: UTF8.self) }
                 } ?? ""
-            if let json = try? await request(["live": ext]), let text = json["live"]?.string,
-               !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-               let channels = try? Playlist.parse(text, origin: origin), !channels.isEmpty {
-                return channels
+            if let json = try? await request(["live": ext]) {
+                // `live` is text from the host; a grouped answer may also arrive
+                // as a JSON array/object itself — serialise it the same way.
+                let text = json["live"]?.string
+                    ?? json["live"].flatMap { value in
+                        (try? JSONEncoder().encode(value)).map { String(decoding: $0, as: UTF8.self) }
+                    } ?? ""
+                if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    let grouped = Playlist.parseSpiderLive(text, origin: origin)
+                    if !grouped.isEmpty { return grouped }
+                    if let channels = try? Playlist.parse(text, origin: origin), !channels.isEmpty {
+                        return channels
+                    }
+                }
             }
         }
         let home = try await home()
@@ -559,8 +571,16 @@ public struct CatalogClient: Sendable {
         func add(_ video: Video, group: String) async {
             guard channels.count < 200, let detail = try? await detail(video.id) else { return }
             let lines = detail.episodes.compactMap { episode -> URL? in
-                guard Self.isDirectMedia(episode.address) else { return nil }
-                return URL(string: episode.address)
+                // R45: a live spider's episode address is its loopback proxy
+                // (`…/proxy?do=py&src=…$自动`), not a media file — the proxy
+                // answers the playlist itself, so it is a channel line too.
+                var address = episode.address
+                if let dollar = address.lastIndex(of: "$"),
+                   !address[address.index(after: dollar)...].contains(where: { "/=&?".contains($0) }) {
+                    address = String(address[..<dollar])
+                }
+                guard Self.isDirectMedia(address) || Self.isPluginProxy(address) else { return nil }
+                return URL(string: address)
             }
             guard let first = lines.first else { return }
             var channel = Channel(name: video.name, group: group, url: first, logo: video.poster)

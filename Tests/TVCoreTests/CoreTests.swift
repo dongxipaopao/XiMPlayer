@@ -46,6 +46,30 @@ private func fixture(_ name: String, _ ext: String) throws -> Data {
         #expect(throws: (any Error).self) { try WebAddress.resolve(typed: value) }
     }
 }
+/// R45: live_all.py's `liveContent` answers grouped JSON, not playlist text;
+/// the Live section must list those channels (it showed "returned no channels"
+/// while the same source listed fine as an on-demand py source).
+@Test func spiderLiveGroupedJSON() throws {
+    let text = #"""
+    [{"name":"央视频·央视频道","channel":[
+      {"name":"CCTV1","tvgId":"600001859","logo":"https://example.com/cctv1.png","ua":"Agent","referer":"https://example.com/",
+       "urls":["http://127.0.0.1:9978/proxy?do=py&src=ysp&type=auto$自动","http://127.0.0.1:9978/proxy?do=py&src=ysp&quality=high$画质优先"]},
+      {"name":"CCTV2","urls":["https://media.example.com/cctv2.m3u8$HD"],"header":{"Referer":"https://hua.example.com/"}}]},
+     {"name":"华视界·中国","channel":[{"name":"CCTV1","urls":["https://hua.example.com/cctv1.m3u8"]}]}]
+    """#
+    let channels = Playlist.parseSpiderLive(text, origin: base)
+    #expect(channels.map(\.name) == ["CCTV1", "CCTV2", "CCTV1"])
+    #expect(channels.map(\.group) == ["央视频·央视频道", "央视频·央视频道", "华视界·中国"])
+    #expect(channels[0].url.absoluteString == "http://127.0.0.1:9978/proxy?do=py&src=ysp&type=auto")
+    #expect(channels[0].alternates.map(\.url.absoluteString) == ["http://127.0.0.1:9978/proxy?do=py&src=ysp&quality=high"])
+    #expect(channels[0].headers == ["User-Agent": "Agent", "Referer": "https://example.com/"])
+    #expect(channels[0].guideID == "600001859")
+    #expect(channels[1].url.absoluteString == "https://media.example.com/cctv2.m3u8")
+    #expect(channels[1].headers == ["Referer": "https://hua.example.com/"])
+    // Playlist text is not grouped JSON, and grouped JSON is not a playlist.
+    #expect(Playlist.parseSpiderLive("#EXTM3U\n#EXTINF:-1,News\nhttps://example.com/live.m3u8", origin: base).isEmpty)
+    #expect(Playlist.parseSpiderLive("[]", origin: base).isEmpty)
+}
 @Test func m3uGroupsHeadersAndCommas() throws {
     let text = """
     #EXTM3U

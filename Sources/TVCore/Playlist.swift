@@ -69,6 +69,84 @@ public enum Playlist {
         guard !result.isEmpty else { throw TVError.emptyPlaylist }
         return result
     }
+    /// R45: a TVBox live spider's `liveContent` answer in its grouped form —
+    /// `[{"name": group, "channel": [{"name": …, "logo": …, "urls": ["url$line", …],
+    /// "ua": …, "referer": …, "header": {…}}]}]` (live_all.py's four-in-one shape).
+    /// The Python host serialises that answer to JSON text; `parse` above only
+    /// speaks M3U/TXT, so the Live section showed "returned no channels" for a
+    /// source that listed fine as an on-demand py source. Returns [] when the
+    /// text is not that shape, so playlist text still goes through `parse`.
+    public static func parseSpiderLive(_ text: String, origin: URL) -> [Channel] {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.hasPrefix("[") || trimmed.hasPrefix("{"),
+              let value = try? JSONDecoder().decode(JSONValue.self, from: Data(trimmed.utf8)) else { return [] }
+        var result: [Channel] = [], seen = Set<String>(), named: [String: Int] = [:]
+        func add(_ fields: [String: JSONValue], group: String) {
+            guard let name = (fields["name"]?.string ?? fields["title"]?.string)?
+                    .trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty else { return }
+            var headers = fields["header"]?.object?.compactMapValues(\.string) ?? [:]
+            if let ua = fields["ua"]?.string, !ua.isEmpty { headers["User-Agent"] = ua }
+            if let referer = fields["referer"]?.string ?? fields["referrer"]?.string, !referer.isEmpty {
+                headers["Referer"] = referer
+            }
+            var raw: [String] = []
+            if let urls = fields["urls"]?.array {
+                raw = urls.compactMap { $0.string ?? $0.object?["url"]?.string }
+            } else if let url = fields["url"]?.string { raw = [url] }
+            let lines = raw.flatMap { addresses($0) }
+                .compactMap { channelLine($0, headers: headers, origin: origin) }
+            guard let first = lines.first else { return }
+            let group = (fields["group"]?.string ?? group).trimmingCharacters(in: .whitespacesAndNewlines)
+            if let at = named[group + "|" + name] {
+                for line in lines where line.url != result[at].url
+                    && !result[at].alternates.contains(where: { $0.url == line.url }) {
+                    result[at].alternates.append(line)
+                }
+                return
+            }
+            let logo = (fields["logo"]?.string ?? fields["pic"]?.string)
+                .flatMap { $0.isEmpty ? nil : try? WebAddress.resolve($0, relativeTo: origin) }
+            var channel = Channel(name: name, group: group, url: first.url, logo: logo, headers: first.headers)
+            channel.guideID = [fields["tvgId"]?.string, fields["tvg-id"]?.string, fields["tvgName"]?.string]
+                .compactMap { $0?.trimmingCharacters(in: .whitespaces) }.first { !$0.isEmpty }
+            for line in lines.dropFirst() where line.url != channel.url
+                && !channel.alternates.contains(where: { $0.url == line.url }) {
+                channel.alternates.append(line)
+            }
+            if seen.insert(channel.id).inserted {
+                named[group + "|" + name] = result.count
+                result.append(channel)
+            }
+        }
+        func walk(_ value: JSONValue, group: String) {
+            switch value {
+            case .array(let items):
+                for item in items { walk(item, group: group) }
+            case .object(let fields):
+                if let channels = fields["channel"]?.array ?? fields["channels"]?.array {
+                    let name = fields["name"]?.string ?? fields["group"]?.string ?? fields["title"]?.string ?? group
+                    for channel in channels { walk(channel, group: name) }
+                } else if fields["urls"] != nil || fields["url"] != nil {
+                    add(fields, group: group)
+                } else {
+                    // A wrapper object: {"groups": […]}, {"list": […]}, {"live": …}.
+                    for key in ["groups", "list", "channels", "live", "data"] {
+                        if let inner = fields[key] { walk(inner, group: group) }
+                    }
+                }
+            case .string(let inner):
+                // The answer nested as JSON text inside JSON text.
+                for channel in parseSpiderLive(inner, origin: origin) where seen.insert(channel.id).inserted {
+                    named[channel.group + "|" + channel.name] = result.count
+                    result.append(channel)
+                }
+            default: break
+            }
+        }
+        walk(value, group: "")
+        return result
+    }
+
     /// The XMLTV guide an M3U's header names, `#EXTM3U x-tvg-url="…"` (or `url-tvg`); the first when it lists several
     /// (#802).
     public static func guideAddress(in text: String) -> String? {
