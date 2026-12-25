@@ -1976,7 +1976,13 @@ struct SiteBrowseView: View {
                         if browser.busy {
                             LoadingCard { .source(site, origin: origin, title: L10n.text("Loading source content…")) }
                         }
-                        if initialLoading { PosterSkeletonGrid().loadingFocus { tvBackOneLayer() } }
+                        if initialLoading { PosterSkeletonGrid().loadingFocus {
+                            #if os(tvOS)
+                            tvBackOneLayer()
+                            #else
+                            dismiss()
+                            #endif
+                        } }
                         if let error = browser.error {
                             // A Telegram channel whose public preview is withheld: the
                             // error itself is the message (it carries the channel's

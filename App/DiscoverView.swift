@@ -2299,6 +2299,7 @@ extension EnvironmentValues {
     @Entry var tvDiscoverSwitched: Binding<Bool>? = nil
 }
 
+#if os(tvOS)
 @MainActor @Observable final class DiscoverRowScrolled { var scrolled = false }
 
 /// The overlay switch capsule as its own view: it alone reads the scrolled flag,
@@ -2332,6 +2333,8 @@ private struct DiscoverOverlayCapsule: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
+
+#endif
 
 /// The Discover tab. A menu at the top left picks what the page shows: the library (TMDB, as before), any on-demand
 /// source, or a live playlist; the choice is saved. On Apple TV the menu button sits at the top left of the library page
@@ -2388,7 +2391,9 @@ struct DiscoverView: View {
     /// R44: boxed so a scroll crossing re-renders only the overlay capsule that
     /// reads it, not the whole Discover page under it — switching to later
     /// py/cat sources in Discover lagged while the same switch in 点播源 was fine.
+#if os(tvOS)
     @State private var rowScrolledBox = DiscoverRowScrolled()
+#endif
     @State private var rowInset: CGFloat = 0
     private var isSite: Bool { if case .site = content { return true } else { return false } }
     /// R29: 频道搜索/盘搜 pages draw no top row of their own, so the source capsule
