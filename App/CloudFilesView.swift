@@ -105,6 +105,7 @@ struct CloudFolderView: View {
     @Environment(Store.self) private var store
     #if os(tvOS)
     @Environment(\.dismiss) private var dismiss
+    @FocusState private var emptyBackFocused: Bool
     #endif
     let drive: CloudFilesDrive
     let folder: String
@@ -145,7 +146,11 @@ struct CloudFolderView: View {
                 #if os(tvOS)
                 // A text-only page has no focused control to receive the remote's Back press.
                 FilesMessage(symbol: "folder", title: L10n.text("This Folder Is Empty")) {
+                    // Focused on entry, so Back pops this folder layer instead of leaving
+                    // the app for want of a focused control (R43).
                     Button(L10n.text("Back")) { dismiss() }.controlButton(prominent: true)
+                        .focused($emptyBackFocused)
+                        .defaultFocus($emptyBackFocused, true)
                 }
                 #else
                 FilesMessage(symbol: "folder", title: L10n.text("This Folder Is Empty"))
@@ -160,7 +165,7 @@ struct CloudFolderView: View {
             } else {
                 ProgressView().appControlSize(.large).frame(maxWidth: .infinity, maxHeight: .infinity)
                     #if os(tvOS)
-                    .focusable()
+                    .loadingFocus(takeFocus: true) { dismiss() }
                     #endif
             }
         }

@@ -1405,30 +1405,36 @@ struct SiteView: View {
     var preview: (videos: [Video], categories: [TVCore.Category])? = nil
     var category: TVCore.Category? = nil
     @State private var site: Site
+    /// The folder this page opened in, cleared by a source switch: the switch dropdown stays on every
+    /// browse page, folders included (R43), and choosing a source lands on that source's own browse root.
+    @State private var openedFolder: Video?
     /// Nil until the viewer switches: the page then shows the source it was opened with, as before.
     @State private var switched = false
 
     init(site: Site, origin: URL, jarURL: URL?, initialQuery: String = "", folder: Video? = nil,
          preview: (videos: [Video], categories: [TVCore.Category])? = nil, category: TVCore.Category? = nil) {
         _site = State(initialValue: site)
+        _openedFolder = State(initialValue: folder)
         self.origin = origin; self.jarURL = jarURL; self.initialQuery = initialQuery
         self.folder = folder; self.preview = preview; self.category = category
     }
 
     var body: some View {
         SiteBrowseView(site: site,
-                       switcher: folder == nil ? { chosen in
+                       switcher: { chosen in
                            // Same key, different entry (name/api/origin) is another
                            // source: key alone swallowed the tap and nothing switched.
-                           guard chosen != site else { return }
+                           // Inside a folder, choosing even the same source returns to its root.
+                           guard chosen != site || openedFolder != nil else { return }
                            switched = true
+                           openedFolder = nil
                            site = chosen
-                       } : nil,
+                       },
                        origin: origin, jarURL: jarURL,
-                       initialQuery: switched ? "" : initialQuery, folder: folder,
+                       initialQuery: switched ? "" : initialQuery, folder: openedFolder,
                        preview: switched ? nil : preview, category: switched ? nil : category)
             // Keyed by the whole entry, so a same-key switch reloads the page.
-            .id([site.provenance?.origin.absoluteString ?? "", site.key, site.name, site.api].joined(separator: "\u{1}"))
+            .id([site.provenance?.origin.absoluteString ?? "", site.key, site.name, site.api, openedFolder?.id ?? ""].joined(separator: "\u{1}"))
     }
 }
 
@@ -1762,7 +1768,7 @@ struct SiteBrowseView: View {
     /// button is not drawn, beside the source capsule instead).
     private var showsSwipeButton: Bool { !isIndex && !site.isCloudFiles && !site.isPanSou }
     @ViewBuilder private var tvSourceTitle: some View {
-        if folder == nil, !isBilibiliSpace, !showsBilibiliTVSpace {
+        if !isBilibiliSpace, !showsBilibiliTVSpace {
             HStack(spacing: 16) {
                 if inDiscover, let discoverSwitch {
                     Button(action: discoverSwitch) {
@@ -1773,15 +1779,15 @@ struct SiteBrowseView: View {
                     }
                     .glassPill()
                     .focused($tvFocus, equals: "site.switcher")
-                    .onMoveCommand(perform: showsSwipeButton ? nil : { direction in if direction == .right { magnifierGate.enter() } })
+                    .onMoveCommand(perform: showsSwipeButton || tvMagnifierHidden ? nil : { direction in if direction == .right { magnifierGate.enter() } })
                     .accessibilityLabel(L10n.text("Switch Source"))
                     .accessibilityValue(site.name)
                     .accessibilityIdentifier("discover.source")
-                    if showsSwipeButton {
+                    if showsSwipeButton, folder == nil {
                         SwipeVideoButton(site: site, origin: origin).environment(store).glassPill()
-                            .onMoveCommand { direction in if direction == .right { magnifierGate.enter() } }
+                            .onMoveCommand { direction in if direction == .right, !tvMagnifierHidden { magnifierGate.enter() } }
                     }
-                } else if !inDiscover {
+                } else {
                     if switcher != nil {
                         Button { switching = true } label: {
                             HStack(spacing: 10) {
@@ -1793,7 +1799,7 @@ struct SiteBrowseView: View {
                         .focused($tvFocus, equals: "site.switcher")
                         // The magnifier's gate opens from the row's last button (T600): the layout button when it
                         // shows, else this capsule.
-                        .onMoveCommand(perform: !isIndex && !site.isCloudFiles ? nil : { direction in if direction == .right { magnifierGate.enter() } })
+                        .onMoveCommand(perform: tvMagnifierHidden || (!isIndex && !site.isCloudFiles) ? nil : { direction in if direction == .right { magnifierGate.enter() } })
                         .accessibilityLabel(L10n.text("Switch Source"))
                         .accessibilityValue(site.name)
                         .accessibilityIdentifier("site.switcher")
@@ -1802,15 +1808,15 @@ struct SiteBrowseView: View {
                     }
                     // Apple TV hides this page's navigation bar, so the toolbar's buttons never render there: the
                     // covers' layout toggle (#T264) lives in the header row instead.
-                    if !isIndex && !site.isCloudFiles && !site.isPanSou {
+                    if folder == nil, !isIndex, !site.isCloudFiles, !site.isPanSou {
                         PosterLayoutButton(site: site, origin: origin).environment(store).glassPill()
                             // The magnifier's gate opens from the row's last button: the
                             // 刷视频 switch when it shows, else this layout button.
-                            .onMoveCommand(perform: showsSwipeButton ? nil : { direction in if direction == .right { magnifierGate.enter() } })
+                            .onMoveCommand(perform: showsSwipeButton || tvMagnifierHidden ? nil : { direction in if direction == .right { magnifierGate.enter() } })
                     }
-                    if showsSwipeButton {
+                    if showsSwipeButton, folder == nil {
                         SwipeVideoButton(site: site, origin: origin).environment(store).glassPill()
-                            .onMoveCommand { direction in if direction == .right { magnifierGate.enter() } }
+                            .onMoveCommand { direction in if direction == .right, !tvMagnifierHidden { magnifierGate.enter() } }
                     }
                 }
             }
@@ -1818,8 +1824,28 @@ struct SiteBrowseView: View {
     }
     /// The top row's leading is passed only when it holds something focusable: an empty or plain-text leading still took
     /// the row's default focus and the engine fell back to the magnifier on entry (T581).
-    private var tvHasLeading: Bool { folder == nil && !isBilibiliSpace && !showsBilibiliTVSpace && (inDiscover ? discoverSwitch != nil : true) }
+    /// A drive's list (cloud source, or a source whose first entry is a folder) has no magnifier: there is
+    /// nothing to search in place. Only the magnifier goes — the row's leading source-switch capsule must
+    /// stay, or the page offers no way to switch source at all (R43: 网盘文件夹页换不了源).
+    private var tvMagnifierHidden: Bool { (folder != nil || site.isCloudFiles || browser.videos.first?.isFolder == true) && !site.isBilibili }
+    private var tvHasLeading: Bool { !isBilibiliSpace && !showsBilibiliTVSpace }
     private var tvOpensOnSwitcher: Bool { folder == nil && !isBilibiliSpace && !showsBilibiliTVSpace && (inDiscover ? discoverSwitch != nil : switcher != nil) }
+    /// Navigation is strictly layered, in and out in reverse (R43): Back pops exactly the
+    /// layer that was pushed — folder to parent folder/source browse, detail to browse —
+    /// and never leaves the app from inside. Only the outermost layer (a source page that
+    /// is the Discover tab's own content) hands Back to the system: to the sidebar
+    /// （换栏目）, and Back there leaves the app.
+    private var tvIsOutermost: Bool { inDiscover && folder == nil }
+    private func tvBackOneLayer() { dismiss() }
+    /// The resident switch capsule above a browse branch that draws no top row of its own
+    /// （盘搜 / 频道搜索 outside Discover, where the tab's overlay capsule already sits).
+    @ViewBuilder private var tvBrowseCapsuleRow: some View {
+        if !inDiscover {
+            HStack(spacing: 16) { tvSourceTitle; Spacer(minLength: 0) }
+                .padding(.horizontal, Layout.gutter).padding(.vertical, 10)
+                .focusSection()
+        }
+    }
     #endif
     let origin: URL
     let jarURL: URL?
@@ -1863,24 +1889,26 @@ struct SiteBrowseView: View {
                              fills: true)
                 #if os(tvOS)
                 .focusable()
-                .onExitCommand { dismiss() }
+                .overlay(alignment: .topLeading) { tvBrowseCapsuleRow }
+                .onExitCommand(perform: tvIsOutermost ? nil : { tvBackOneLayer() })
                 #endif
             } else if showsBilibiliTVSpace {
                 bilibiliTVSpace
             } else if site.isPanSou {
                 PanSouBrowseView(site: site, origin: origin, jarURL: jarURL)
                     #if os(tvOS)
-                    .onExitCommand { if inDiscover, let discoverSwitch { discoverSwitch() } else { dismiss() } }
+                    .safeAreaInset(edge: .top, spacing: 0) { tvBrowseCapsuleRow }
+                    .onExitCommand(perform: tvIsOutermost ? nil : { tvBackOneLayer() })
                     #endif
             } else if site.isTelegramSearch {
                 TelegramChannelSearchView(origin: origin, jarURL: jarURL)
                     #if os(tvOS)
-                    // R29: Back here used to go nowhere — Discover stayed locked on
-                    // 频道搜索. Back opens the source menu (TMDB is in it) instead.
-                    .onExitCommand { if inDiscover, let discoverSwitch { discoverSwitch() } else { dismiss() } }
+                    .safeAreaInset(edge: .top, spacing: 0) { tvBrowseCapsuleRow }
+                    // R43: Back pops exactly this layer, in reverse of entering it.
+                    .onExitCommand(perform: tvIsOutermost ? nil : { tvBackOneLayer() })
                     #endif
             } else {
-                ScrollViewReader { scroller in
+                ScrollViewReader { _ in
                 ScrollView {
                     // A plain VStack: the grid below is the lazy part. A LazyVStack around one long LazyVGrid lost
                     // its place on a fast scroll back up and left the page blank (#3747).
@@ -1923,7 +1951,7 @@ struct SiteBrowseView: View {
                         if browser.busy {
                             LoadingCard { .source(site, origin: origin, title: L10n.text("Loading source content…")) }
                         }
-                        if initialLoading { PosterSkeletonGrid().loadingFocus { dismiss() } }
+                        if initialLoading { PosterSkeletonGrid().loadingFocus { tvBackOneLayer() } }
                         if let error = browser.error {
                             // A Telegram channel whose public preview is withheld: the
                             // error itself is the message (it carries the channel's
@@ -1936,13 +1964,30 @@ struct SiteBrowseView: View {
                                     : error,
                                 details: error,
                                 retry: { startRequest { await browser.load(browser.request, client: client) } },
-                                goBack: { dismiss() },
+                                goBack: {
+                                #if os(tvOS)
+                                if tvIsOutermost { discoverSwitch?() } else { tvBackOneLayer() }
+                                #else
+                                dismiss()
+                                #endif
+                            },
                                 busy: browser.busy,
                                 link: telegramAddress.map { (title: L10n.text("Open in Telegram"), url: $0) }
                             )
                             .padding(.vertical, browser.videos.isEmpty ? 24 : 8)
                         }
-                        if browser.videos.isEmpty && browser.loaded && !browser.busy && browser.error == nil { EmptyResults(symbol: "film", title: L10n.text("No Videos"), message: L10n.text("Try selecting a category or searching.")) }
+                        if browser.videos.isEmpty && browser.loaded && !browser.busy && browser.error == nil {
+                            // An empty folder still holds focus and a way back one layer (R43):
+                            // with nothing focusable, the remote's Back left the app outright.
+                            EmptyResults(symbol: "film", title: L10n.text("No Videos"), message: L10n.text("Try selecting a category or searching."),
+                                         action: L10n.text("Back"), actionSymbol: "chevron.backward") {
+                                #if os(tvOS)
+                                if tvIsOutermost { discoverSwitch?() } else { tvBackOneLayer() }
+                                #else
+                                dismiss()
+                                #endif
+                            }
+                        }
                         // The viewer's per-source wide-covers choice (#T264); an index page names titles and a
                         // drive's folders have their own cards, so neither switches.
                         let landscape = showsBilibiliTiles || (widePosters && !isIndex && !site.isCloudFiles)
@@ -2023,39 +2068,31 @@ struct SiteBrowseView: View {
                         if tvFocus != "site.firstPoster" { tvFocus = "site.firstPoster" }
                     }
                 }
-                // Back from the covers goes up first: to the current category, or to the source name when there is no
-                // category row. Back from there leaves the page.
-                .onExitCommand {
-                    if let focus = tvFocus, focus == "site.firstPoster" || focus.hasPrefix("site.poster") {
-                        let hasChip = !browser.categories.isEmpty && browser.query.isEmpty
-                        let target: String? = hasChip ? "site.chip.selected" : (tvOpensOnSwitcher ? "site.switcher" : nil)
-                        if let target {
-                            // The category row is above the covers and may be scrolled out of the lazy list: bring the top
-                            // back first, then focus it. 
-                            withAnimation { scroller.scrollTo("site.top", anchor: .top) }
-                            Task { @MainActor in
-                                try? await Task.sleep(for: .milliseconds(350))
-                                tvFocus = target
-                                // A focus that did not land is retried once; the first Back never leaves the page.
-                                try? await Task.sleep(for: .milliseconds(450))
-                                if let now = tvFocus, now == "site.firstPoster" || now.hasPrefix("site.poster") { tvFocus = target }
-                            }
-                            return
-                        }
-                    }
-                    dismiss()
-                }
+                // R43: Back pops exactly one layer, in reverse of entering it — an empty
+                // folder to its parent, a folder to the source browse, the source browse to
+                // where it was opened from. Never straight out of the app; only the
+                // outermost layer hands Back to the system (sidebar, then exit).
+                .onExitCommand(perform: tvIsOutermost ? nil : { tvBackOneLayer() })
                 // Opens on the first cover; only the magnifier brings up the keyboard.
                 .tvSearchEntry(text: Binding(get: { query }, set: { value in
                     query = value
                     if value.isEmpty && !browser.query.isEmpty { startRequest { await home() } }
                 }), prompt: L10n.text("Search videos"), leading: tvHasLeading ? AnyView(tvSourceTitle) : nil,
-                lift: inDiscover ? TVSearchEntry.topRowLift : 0, hidden: (folder != nil || site.isCloudFiles || browser.videos.first?.isFolder == true) && !site.isBilibili,
+                lift: inDiscover ? TVSearchEntry.topRowLift : 0, magnifierHidden: tvMagnifierHidden,
                 // The Discover tab's capsule keeps the 225 gap after the collapsed tab pill (user 23:34).
                 leadingPadding: inDiscover ? 225 : nil,
                 // The magnifier's horizontal-only gate (T600): only where the row has a button left of it to arm it
                 // from; the Bilibili space has none, so there the magnifier stays reachable as before.
                 gate: tvHasLeading ? magnifierGate : nil) { startRequest { await search() } }
+                // An empty folder/list: focus lands on the resident switch capsule, so Back is
+                // received by this page and pops one layer instead of leaving the app (R43).
+                .onChange(of: browser.loaded) { _, loaded in
+                    guard loaded, browser.videos.isEmpty, browser.error == nil else { return }
+                    Task { @MainActor in
+                        try? await Task.sleep(for: .milliseconds(200))
+                        if browser.videos.isEmpty { tvFocus = "site.switcher" }
+                    }
+                }
                 // A folder's page (a drive's list) has no magnifier: the page opens on its first card, and when the cards
                 // arrive after the skeleton, focus moves there instead of staying on whatever held it while loading.
                 .onChange(of: browser.videos.first?.id) { _, id in
@@ -2084,7 +2121,7 @@ struct SiteBrowseView: View {
             // Handed the store: UIKit can size a bar item before SwiftUI gives it the page's environment, and these
             // buttons read Store first thing (a TestFlight crash on iPhone).
             #if !os(tvOS)
-            if switcher != nil, !inDiscover, folder == nil, !isBilibiliSpace, !showsBilibiliTVSpace { // Discover has its own source menu: one dropdown, not two
+            if switcher != nil, !inDiscover || folder != nil, !isBilibiliSpace, !showsBilibiliTVSpace { // Discover root has its own source menu; a folder page keeps this dropdown (R43)
                 ToolbarItem(placement: .principal) {
                     Button { switching = true } label: {
                         HStack(spacing: 4) {

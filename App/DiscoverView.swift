@@ -389,22 +389,10 @@ struct DiscoverLibraryView: View {
             // below the back pill's center on the R33 device photo (user 23:33).
             .padding(.top, 38)
         }
-        // Back from anywhere below goes to the source button first; Back on it opens the source list. After the list was
-        // dismissed with Back, the next Back keeps going to the sidebar (a nil handler): every tab's Back chain ends at the
-        // sidebar, and Back there leaves the app (user 12-06 23:23, T461).
-        .onExitCommand(perform: tvFocus == .source && menuBackedOut ? nil : {
-            if tvFocus == .source, let onSwitchSource { onSwitchSource(); return }
-            let target: DiscoverTVFocus = onSwitchSource != nil ? .source : .search
-            guard tvRowHidden else { tvFocus = target; return }
-            // The row has scrolled away: bring the top back first, then focus it (retried once).
-            tvScrollTop += 1
-            Task { @MainActor in
-                try? await Task.sleep(for: .milliseconds(450))
-                tvFocus = target
-                try? await Task.sleep(for: .milliseconds(450))
-                if tvFocus != target { tvFocus = target }
-            }
-        })
+        // R43: navigation is strictly layered, in and out in reverse. This is the tab's
+        // outermost layer, so Back is the system's: to the sidebar （换栏目）, and Back
+        // there leaves the app. No capsule/menu detours on the way out.
+        .onExitCommand(perform: nil)
         .onChange(of: tvFocus) { old, focus in
             if focus != .source, menuBackedOut { menuBackedOut = false }
             // The switch's first-cover move landed: the flag is spent whatever path brought the focus there.
@@ -2408,7 +2396,7 @@ struct DiscoverView: View {
                     .accessibilityValue(title)
                     .accessibilityIdentifier("discover.source")
                     // A source's page lifts its magnifier into the back pill's row (T416): this button takes the same row.
-                    .opacity(isSite && rowScrolled ? 0 : 1).disabled(isSite && rowScrolled)
+                    // R43: the switch capsule stays resident while scrolling.
                     // The same gap after the tab pill as the TMDB page's capsule: 225 (user 23:34).
                     .padding(.top, isSite ? 0 : 50).padding(.leading, 225)
                     // The section is only as wide as the button: a full-width one lay over the page's magnifier at the right
