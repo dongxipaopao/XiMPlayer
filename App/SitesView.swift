@@ -2079,6 +2079,10 @@ struct SiteBrowseView: View {
                     if value.isEmpty && !browser.query.isEmpty { startRequest { await home() } }
                 }), prompt: L10n.text("Search videos"), leading: tvHasLeading ? AnyView(tvSourceTitle) : nil,
                 lift: inDiscover ? TVSearchEntry.topRowLift : 0, magnifierHidden: tvMagnifierHidden,
+                // R44: scrolled down inside the source, the top three (换源 capsule,
+                // 刷视频, magnifier) hide instead of covering the covers; back at the
+                // top they show again. Detail pages draw no row, as before.
+                hidesOnScroll: true,
                 // The Discover tab's capsule keeps the 225 gap after the collapsed tab pill (user 23:34).
                 leadingPadding: inDiscover ? 225 : nil,
                 // The magnifier's horizontal-only gate (T600): only where the row has a button left of it to arm it
