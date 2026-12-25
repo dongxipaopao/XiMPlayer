@@ -542,7 +542,11 @@ public struct CatalogClient: Sendable {
     /// so switching, the channel panel and failure-skip work unchanged.
     public func liveChannels() async throws -> [Channel] {
         if site.runtime == .python {
-            let ext = site.raw["ext"]?.string ?? ""
+            // ext may be an object in the config, not only a string (R44).
+            let ext = site.raw["ext"]?.string
+                ?? site.raw["ext"].flatMap { value in
+                    (try? JSONEncoder().encode(value)).map { String(decoding: $0, as: UTF8.self) }
+                } ?? ""
             if let json = try? await request(["live": ext]), let text = json["live"]?.string,
                !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                let channels = try? Playlist.parse(text, origin: origin), !channels.isEmpty {

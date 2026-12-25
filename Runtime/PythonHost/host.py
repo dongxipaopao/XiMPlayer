@@ -738,7 +738,12 @@ class Session:
         if 'live' in params:
             # R32: TVBox live spiders (live_all.py) answer liveContent with
             # playlist text; wrap it so the host result stays a JSON object.
-            result = {'live': spider.liveContent(params.get('live') or '') or ''}
+            # R44: some answer a dict/list instead of text — serialise it rather
+            # than dropping to the slow on-demand walk.
+            live = spider.liveContent(params.get('live') or '') or ''
+            if not isinstance(live, str):
+                live = json.dumps(live, ensure_ascii=False)
+            result = {'live': live}
         elif 'play' in params:
             result = spider.playerContent(params.get('flag') or '', params['play'], [])
         elif 'ids' in params:

@@ -201,17 +201,10 @@ import TVCore
         loadLiveHidden(source: id)
         showToast(L10n.text("Opening live source…"))
         do {
-            // R39: a py live spider can walk for minutes; cap the wait and
-            // name the failure instead of a click that does nothing.
-            let channels = try await withThrowingTaskGroup(of: [Channel].self) { group in
-                group.addTask { try await load() }
-                group.addTask {
-                    try await Task.sleep(for: .seconds(25))
-                    throw TVError.unsupported(L10n.text("Live source timed out. Try again or pick another."))
-                }
-                defer { group.cancelAll() }
-                return try await group.next() ?? []
-            }
+            // R44: no 25s cap — a py live spider (live_all.py) with thousands of
+            // entries legitimately takes longer, and the cap made it never open.
+            // The opening toast + liveOpening guard name the wait instead.
+            let channels = try await load()
             let visible = channels.filter { !liveHidden.hides($0) }
             guard let first = visible.first else {
                 showToast(L10n.text("Unable to Load Channels"))
