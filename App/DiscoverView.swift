@@ -2376,7 +2376,13 @@ struct DiscoverView: View {
     var body: some View {
         page
             #if os(tvOS)
-            .padding(.top, needsOverlayCapsule && isSite ? 110 : 0)
+            // R44: the capsule row ends near 108 and the page's own top padding adds
+            // 28 more; 96 keeps a small gap to the search box instead of a wide band.
+            .padding(.top, needsOverlayCapsule && isSite ? 96 : 0)
+            // R44: one colour top to bottom — the band above the page (the capsule's
+            // row) takes the page's own backdrop colour, not the container's. The
+            // library keeps its hero backdrop.
+            .background { if content != .library { Backdrop() } }
             #endif
             .environment(\.discoverSwitchSource, { choosing = true })
             .environment(\.tvDiscoverSwitched, $tvSwitched)
