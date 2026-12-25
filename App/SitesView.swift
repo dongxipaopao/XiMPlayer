@@ -1837,6 +1837,31 @@ struct SiteBrowseView: View {
     /// （换栏目）, and Back there leaves the app.
     private var tvIsOutermost: Bool { inDiscover && folder == nil }
     private func tvBackOneLayer() { dismiss() }
+    /// R44: the first Back inside a source browse returns to the top — focus on
+    /// the first filter chip, or the source-switch capsule with no filters —
+    /// instead of leaving. Back again there pops one layer (or, outermost,
+    /// hands to the system sidebar).
+    private var tvTopFocusTarget: String {
+        if !browser.categories.isEmpty {
+            return browser.query.isEmpty && browser.category.isEmpty ? "site.chip.selected" : "site.chip.home"
+        }
+        return "site.switcher"
+    }
+    private func tvBackOrTop(_ proxy: ScrollViewProxy) {
+        if tvFocus == tvTopFocusTarget {
+            if !tvIsOutermost { tvBackOneLayer() }
+            return
+        }
+        withAnimation { proxy.scrollTo("site.top", anchor: .top) }
+        let target = tvTopFocusTarget
+        Task { @MainActor in
+            // The top row reappears as the scroll lands; focus after it is back.
+            try? await Task.sleep(for: .milliseconds(250))
+            tvFocus = target
+            try? await Task.sleep(for: .milliseconds(350))
+            if tvFocus != target { tvFocus = target }
+        }
+    }
     /// The resident switch capsule above a browse branch that draws no top row of its own
     /// （盘搜 / 频道搜索 outside Discover, where the tab's overlay capsule already sits).
     @ViewBuilder private var tvBrowseCapsuleRow: some View {
@@ -1908,7 +1933,7 @@ struct SiteBrowseView: View {
                     .onExitCommand(perform: tvIsOutermost ? nil : { tvBackOneLayer() })
                     #endif
             } else {
-                ScrollViewReader { _ in
+                ScrollViewReader { proxy in
                 ScrollView {
                     // A plain VStack: the grid below is the lazy part. A LazyVStack around one long LazyVGrid lost
                     // its place on a fast scroll back up and left the page blank (#3747).
@@ -2068,11 +2093,10 @@ struct SiteBrowseView: View {
                         if tvFocus != "site.firstPoster" { tvFocus = "site.firstPoster" }
                     }
                 }
-                // R43: Back pops exactly one layer, in reverse of entering it — an empty
-                // folder to its parent, a folder to the source browse, the source browse to
-                // where it was opened from. Never straight out of the app; only the
-                // outermost layer hands Back to the system (sidebar, then exit).
-                .onExitCommand(perform: tvIsOutermost ? nil : { tvBackOneLayer() })
+                // R44: first Back returns to the top (first filter chip, else the
+                // switch capsule); Back there pops one layer, outermost hands to
+                // the system (sidebar, then exit).
+                .onExitCommand(perform: tvIsOutermost && tvFocus == tvTopFocusTarget ? nil : { tvBackOrTop(proxy) })
                 // Opens on the first cover; only the magnifier brings up the keyboard.
                 .tvSearchEntry(text: Binding(get: { query }, set: { value in
                     query = value
