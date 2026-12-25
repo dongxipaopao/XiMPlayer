@@ -2734,3 +2734,11 @@
 "Your api_id/api_hash are saved: sign in in Account → Telegram Sign-in Browsing (MTProto) by scanning the QR code with Telegram on your phone, or with your phone number and the code Telegram sends you, then this channel lists and plays here without joining." = "api_id/api_hash 已儲存：到「帳號 → Telegram 登入瀏覽」用手機 Telegram 掃碼登入（MTProto），或填手機號用驗證碼登入，這個頻道就能在這裡列出播放，不用加入。";
 "Move to Live" = "移動到直播";
 "Move to On-Demand" = "移回隨選";
+"PanSou Settings" = "盤搜設定";
+"Add a PanSou Address" = "加入盤搜網址";
+"PanSou Addresses" = "盤搜網址";
+"Use Default Addresses" = "恢復預設網址";
+"The switch behind an address turns it off. Long-press and drag to reorder: the top enabled address is tried first." = "網址後面的開關可以關掉它。長按拖動調整順序：最上面開著的網址最先試。";
+"That is not a valid address. Enter one like https://www.wpss.best." = "網址不對，填成 https://www.wpss.best 這樣的。";
+"That address is already in the list." = "這個網址已經在清單裡了。";
+"All PanSou addresses are switched off. Turn one on under Subscriptions, PanSou Settings." = "盤搜網址全部關著。在訂閱的盤搜設定裡打開一個再搜。";

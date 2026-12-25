@@ -2741,3 +2741,11 @@
 "Opening live source…" = "Opening live source…";
 "Opening a live source, please wait" = "Opening a live source, please wait";
 "Live source timed out. Try again or pick another." = "Live source timed out. Try again or pick another.";
+"PanSou Settings" = "PanSou Settings";
+"Add a PanSou Address" = "Add a PanSou Address";
+"PanSou Addresses" = "PanSou Addresses";
+"Use Default Addresses" = "Use Default Addresses";
+"The switch behind an address turns it off. Long-press and drag to reorder: the top enabled address is tried first." = "The switch behind an address turns it off. Long-press and drag to reorder: the top enabled address is tried first.";
+"That is not a valid address. Enter one like https://www.wpss.best." = "That is not a valid address. Enter one like https://www.wpss.best.";
+"That address is already in the list." = "That address is already in the list.";
+"All PanSou addresses are switched off. Turn one on under Subscriptions, PanSou Settings." = "All PanSou addresses are switched off. Turn one on under Subscriptions, PanSou Settings.";

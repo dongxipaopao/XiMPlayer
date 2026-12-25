@@ -13,13 +13,61 @@ import Foundation
 public enum PanSouSource {
     public static let key = "builtin.pansou"
     static let api = "csp_YingxiaPanSou"
-    /// The main address the viewer gave, then public PanSou instances as fallbacks.
-    public static let addresses = [
-        "https://tgsou.lmentor.dpdns.org",
-        "https://so.252035.xyz",
-        "https://pansou.app",
-        "https://pansou.259952.xyz",
+    /// One PanSou address the viewer can switch off and reorder (订阅 → 盘搜设置).
+    public struct AddressEntry: Codable, Equatable, Identifiable, Sendable {
+        public var url: String
+        public var enabled: Bool
+        public var id: String { url }
+        public init(url: String, enabled: Bool = true) { self.url = url; self.enabled = enabled }
+    }
+
+    public static let addressesKey = "pansou.addresses"
+    /// The address that shipped as the default stays first, the viewer's wpss.best second,
+    /// then the public PanSou instances as fallbacks.
+    public static let defaultEntries: [AddressEntry] = [
+        AddressEntry(url: "https://tgsou.lmentor.dpdns.org"),
+        AddressEntry(url: "https://www.wpss.best"),
+        AddressEntry(url: "https://so.252035.xyz"),
+        AddressEntry(url: "https://pansou.app"),
+        AddressEntry(url: "https://pansou.259952.xyz"),
     ]
+    public static var addresses: [String] { defaultEntries.map(\.url) }
+
+    /// The saved list in the viewer's order; the defaults until they change anything.
+    public static func entries(defaults: UserDefaults = .standard) -> [AddressEntry] {
+        guard let data = defaults.data(forKey: addressesKey),
+              let saved = try? JSONDecoder().decode([AddressEntry].self, from: data) else { return defaultEntries }
+        return sanitized(saved)
+    }
+
+    public static func saveEntries(_ entries: [AddressEntry], defaults: UserDefaults = .standard) {
+        if let data = try? JSONEncoder().encode(sanitized(entries)) { defaults.set(data, forKey: addressesKey) }
+    }
+
+    /// Only the switched-on addresses, in list order: earlier ones get a head start in search.
+    public static func enabledAddresses(defaults: UserDefaults = .standard) -> [String] {
+        entries(defaults: defaults).filter(\.enabled).map(\.url)
+    }
+
+    static func sanitized(_ entries: [AddressEntry]) -> [AddressEntry] {
+        var seen: Set<String> = []
+        return entries.compactMap { entry in
+            guard let url = normalizedAddress(entry.url), seen.insert(url).inserted else { return nil }
+            return AddressEntry(url: url, enabled: entry.enabled)
+        }
+    }
+
+    /// "www.wpss.best/" -> "https://www.wpss.best"; nil for anything that is not an http(s) host.
+    public static func normalizedAddress(_ text: String) -> String? {
+        var value = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !value.isEmpty, !value.contains(" ") else { return nil }
+        if !value.lowercased().hasPrefix("http://"), !value.lowercased().hasPrefix("https://") {
+            value = "https://" + value
+        }
+        while value.hasSuffix("/") { value.removeLast() }
+        guard let url = URL(string: value), let host = url.host(), host.contains(".") else { return nil }
+        return value
+    }
     /// The drives the selector row offers, in order: PanSou's `cloud_types` names and their labels.
     public static let drives: [(key: String, label: String)] = [
         ("quark", "夸克"), ("baidu", "百度网盘"), ("uc", "UC"), ("mobile", "移动云盘"), ("115", "115"),
@@ -91,14 +139,24 @@ public enum PanSouSource {
     public static func search(_ keyword: String, http: HTTPClient = HTTPClient()) async throws -> [Group] {
         let kw = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !kw.isEmpty else { return [] }
-        // Ten-minute cache: re-searching the same title is instant.
-        if let hit = await Cache.shared.get(kw) { return hit }
-        // Race every address at once; the first with results wins, the rest are cancelled.
-        // Serial fallback waited out each dead address's timeout in turn.
+        let addresses = enabledAddresses()
+        guard !addresses.isEmpty else {
+            throw TVError.unsupported(L10n.text("All PanSou addresses are switched off. Turn one on under Subscriptions, PanSou Settings."))
+        }
+        // Ten-minute cache: re-searching the same title is instant. Keyed by the enabled
+        // list too, so switching an address off or reordering never serves its old results.
+        let cacheKey = kw + "\u{1}" + addresses.joined(separator: ",")
+        if let hit = await Cache.shared.get(cacheKey) { return hit }
+        // Race the enabled addresses; the first with results wins, the rest are cancelled.
+        // List order is priority: each later address starts 0.7s after the one above it, so
+        // dragging one up really does try it first without waiting out a dead address.
         let groups: [Group] = try await withThrowingTaskGroup(of: [Group]?.self) { group in
-            for address in addresses {
+            for (index, address) in addresses.enumerated() {
                 group.addTask {
-                    do { return try await search(kw, at: address, http: http) }
+                    do {
+                        if index > 0 { try await Task.sleep(for: .milliseconds(700 * index)) }
+                        return try await search(kw, at: address, http: http)
+                    }
                     catch is CancellationError { return nil }
                     catch {
                         Diagnostics.shared.record(.warning, "pansou", "search failed at \(address)")
@@ -117,7 +175,7 @@ public enum PanSouSource {
             }
             throw TVError.unsupported(L10n.text("PanSou search failed: none of the %lld addresses answered. Check the network and try again.", addresses.count))
         }
-        await Cache.shared.put(kw, groups)
+        await Cache.shared.put(cacheKey, groups)
         return groups
     }
 

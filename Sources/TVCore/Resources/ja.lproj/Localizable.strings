@@ -2826,3 +2826,11 @@
 "Your api_id/api_hash are saved: sign in in Account → Telegram Sign-in Browsing (MTProto) by scanning the QR code with Telegram on your phone, or with your phone number and the code Telegram sends you, then this channel lists and plays here without joining." = "api_id/api_hashは保存済みです。アカウント → Telegram ログイン閲覧（MTProto）でスマホのTelegramからQRコードをスキャンするか、電話番号とコードでログインすると、このチャンネルを参加せずに一覧・再生できます。";
 "Move to Live" = "ライブへ移動";
 "Move to On-Demand" = "オンデマンドへ戻す";
+"PanSou Settings" = "PanSou設定";
+"Add a PanSou Address" = "PanSouアドレスを追加";
+"PanSou Addresses" = "PanSouアドレス";
+"Use Default Addresses" = "デフォルトに戻す";
+"The switch behind an address turns it off. Long-press and drag to reorder: the top enabled address is tried first." = "アドレスの後ろのスイッチでオフにできます。長押しドラッグで並べ替え：一番上の有効なアドレスから試します。";
+"That is not a valid address. Enter one like https://www.wpss.best." = "アドレスが正しくありません。https://www.wpss.best のように入力してください。";
+"That address is already in the list." = "そのアドレスはすでにリストにあります。";
+"All PanSou addresses are switched off. Turn one on under Subscriptions, PanSou Settings." = "PanSouアドレスがすべてオフです。購読のPanSou設定でオンにしてください。";

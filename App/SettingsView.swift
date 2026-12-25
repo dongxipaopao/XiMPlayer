@@ -768,6 +768,9 @@ struct FormSettingsView: View {
                     FormLink(symbol: "trash.fill", tint: .red, title: L10n.text("Remove Subscriptions")) { RemoveSubscriptionsView() }
                     .settingsAnchor(.removeSubscriptions)
                 }
+                FormLink(symbol: "magnifyingglass.circle.fill", tint: .orange, title: L10n.text("PanSou Settings"),
+                         value: panSouSummary()) { PanSouSettingsView() }
+                .accessibilityIdentifier("settings.pansou")
                 #if os(iOS)
                 // One JSON file out through the share sheet, back in through the picker (#T592).
                 FormLink(symbol: "externaldrive.fill", tint: .orange, title: L10n.text("Back Up or Restore")) { BackupSubscriptionsPage() }
@@ -2856,6 +2859,8 @@ struct TVSettingsView: View {
                     .disabled(store.importing)
             }
             TVSettingsLink(title: L10n.text("Back Up or Restore"), symbol: "externaldrive.fill", tint: .orange) { TVBackupPage() }
+            TVSettingsLink(title: L10n.text("PanSou Settings"), value: panSouSummary(),
+                           symbol: "magnifyingglass.circle.fill", tint: .orange) { PanSouSettingsView() }
         }
     }
 
@@ -3554,6 +3559,124 @@ struct TelegramProxyView: View {
         }
         .navigationTitle(L10n.text("Telegram Proxies"))
     }
+}
+
+
+/// 盘搜网址 (订阅 → 盘搜设置), like the Telegram proxies but one row per address: the switch
+/// behind each address turns it off without deleting it, and long-press drag (iPhone/iPad) or
+/// long-press 上移/下移 (Apple TV) reorders the list. Order is search priority: the top
+/// enabled address is tried first, each one below it starts a beat later.
+struct PanSouSettingsView: View {
+    @State private var entries = PanSouSource.entries()
+    @State private var newAddress = ""
+    @State private var message: String?
+
+    var body: some View {
+        List {
+            Section {
+                HStack(spacing: 12) {
+                    TextField("https://www.wpss.best", text: $newAddress)
+                        .labelsHidden()
+                        #if os(iOS)
+                        .textInputAutocapitalization(.never)
+                        .keyboardType(.URL)
+                        #endif
+                        .autocorrectionDisabled()
+                        .onSubmit { add() }
+                    Button(L10n.text("Add")) { add() }
+                        .disabled(newAddress.trimmingCharacters(in: .whitespaces).isEmpty)
+                }
+            } header: {
+                Text(L10n.text("Add a PanSou Address"))
+            } footer: {
+                if let message { Text(message).foregroundStyle(.red) }
+            }
+            Section {
+                ForEach(entries) { entry in row(entry) }
+                    .onMove { entries.move(fromOffsets: $0, toOffset: $1); save() }
+                    .onDelete { entries.remove(atOffsets: $0); save() }
+                Button(L10n.text("Use Default Addresses")) {
+                    entries = PanSouSource.defaultEntries; message = nil; save()
+                }
+            } header: {
+                Text(L10n.text("PanSou Addresses"))
+            } footer: {
+                Text(L10n.text("The switch behind an address turns it off. Long-press and drag to reorder: the top enabled address is tried first."))
+            }
+        }
+        #if os(iOS)
+        .scrollContentBackground(.hidden)
+        .background { Backdrop() }
+        .navigationBarTitleDisplayMode(.inline)
+        #endif
+        .navigationTitle(L10n.text("PanSou Settings"))
+        .accessibilityIdentifier("settings.pansouPage")
+    }
+
+    private func row(_ entry: PanSouSource.AddressEntry) -> some View {
+        HStack(spacing: 12) {
+            Text(entry.url).lineLimit(1).truncationMode(.middle)
+                .foregroundStyle(entry.enabled ? .primary : .secondary)
+            Spacer(minLength: 8)
+            Toggle("", isOn: Binding(
+                get: { entries.first { $0.url == entry.url }?.enabled ?? false },
+                set: { on in
+                    if let index = entries.firstIndex(where: { $0.url == entry.url }) {
+                        entries[index].enabled = on; save()
+                    }
+                }))
+                .labelsHidden()
+                .accessibilityLabel(entry.url)
+        }
+        #if os(iOS)
+        .listRowBackground(Surface())
+        .draggable(entry.url)
+        .dropDestination(for: String.self) { urls, _ in
+            guard let dragged = urls.first, dragged != entry.url,
+                  let from = entries.firstIndex(where: { $0.url == dragged }),
+                  let to = entries.firstIndex(where: { $0.url == entry.url }) else { return false }
+            entries.move(fromOffsets: IndexSet(integer: from), toOffset: to > from ? to + 1 : to)
+            save()
+            return true
+        }
+        #endif
+        .contextMenu {
+            Button { move(entry, by: -1) } label: { Label(L10n.text("Move Up"), systemImage: "arrow.up") }
+                .disabled(entries.first?.url == entry.url)
+            Button { move(entry, by: 1) } label: { Label(L10n.text("Move Down"), systemImage: "arrow.down") }
+                .disabled(entries.last?.url == entry.url)
+            Button(role: .destructive) {
+                entries.removeAll { $0.url == entry.url }; save()
+            } label: { Label(L10n.text("Remove"), systemImage: "trash") }
+        }
+    }
+
+    private func move(_ entry: PanSouSource.AddressEntry, by offset: Int) {
+        guard let from = entries.firstIndex(where: { $0.url == entry.url }) else { return }
+        let to = from + offset
+        guard entries.indices.contains(to) else { return }
+        entries.swapAt(from, to); save()
+    }
+
+    private func add() {
+        guard let url = PanSouSource.normalizedAddress(newAddress) else {
+            message = L10n.text("That is not a valid address. Enter one like https://www.wpss.best.")
+            return
+        }
+        guard !entries.contains(where: { $0.url == url }) else {
+            message = L10n.text("That address is already in the list.")
+            return
+        }
+        entries.append(PanSouSource.AddressEntry(url: url))
+        newAddress = ""; message = nil; save()
+    }
+
+    private func save() { PanSouSource.saveEntries(entries) }
+}
+
+private func panSouSummary() -> String {
+    let entries = PanSouSource.entries()
+    return "\(entries.filter(\.enabled).count)/\(entries.count)"
 }
 
 

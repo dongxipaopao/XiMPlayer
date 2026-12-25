@@ -93,4 +93,31 @@ struct PanSouSourceTests {
         #expect(shown.sites.filter(\.isPanSou).map(\.key) == ["my_pansou"])
         #expect(shown.sites.filter(\.isTelegramSearch).map(\.key) == ["my_search"])
     }
+
+    @Test func defaultAddressesKeepShippedFirstAndWpssSecond() {
+        #expect(PanSouSource.defaultEntries.map(\.url) == [
+            "https://tgsou.lmentor.dpdns.org",
+            "https://www.wpss.best",
+            "https://so.252035.xyz",
+            "https://pansou.app",
+            "https://pansou.259952.xyz",
+        ])
+        #expect(PanSouSource.defaultEntries.allSatisfy(\.enabled))
+    }
+
+    @Test func savedAddressesKeepOrderAndSwitches() {
+        let defaults = UserDefaults(suiteName: "pansou.tests.\(UUID().uuidString)")!
+        #expect(PanSouSource.entries(defaults: defaults) == PanSouSource.defaultEntries)
+        PanSouSource.saveEntries([
+            .init(url: "www.wpss.best/", enabled: true),
+            .init(url: "https://tgsou.lmentor.dpdns.org", enabled: false),
+            .init(url: "https://www.wpss.best", enabled: false),
+            .init(url: "not an address", enabled: true),
+        ], defaults: defaults)
+        #expect(PanSouSource.entries(defaults: defaults).map(\.url)
+                == ["https://www.wpss.best", "https://tgsou.lmentor.dpdns.org"])
+        #expect(PanSouSource.enabledAddresses(defaults: defaults) == ["https://www.wpss.best"])
+        #expect(PanSouSource.normalizedAddress("example.com") == "https://example.com")
+        #expect(PanSouSource.normalizedAddress("https://") == nil)
+    }
 }
