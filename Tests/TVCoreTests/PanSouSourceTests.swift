@@ -102,7 +102,7 @@ struct PanSouSourceTests {
             "https://pansou.app",
             "https://pansou.259952.xyz",
         ])
-        #expect(PanSouSource.defaultEntries.allSatisfy(\.enabled))
+        #expect(PanSouSource.defaultEntries.allSatisfy { $0.enabled })
     }
 
     @Test func savedAddressesKeepOrderAndSwitches() {
