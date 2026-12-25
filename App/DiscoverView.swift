@@ -174,9 +174,8 @@ struct DiscoverLibraryView: View {
     @Environment(\.tvDiscoverSwitched) private var discoverSwitched
     /// Bumped to scroll the page back to its top (Back from below, to reach the first row again).
     @State private var tvScrollTop = 0
-    /// The page is scrolled down: Back first brings the top back. The source/search row itself
-    /// stays visible and focusable while scrolling — hiding it left no way to switch source
-    /// from below without scrolling all the way back up.
+    /// R44: scrolled down, the top row (TMDB source switch + search) hides instead of
+    /// covering the shelves; back at the top it shows again, as inside a source.
     private var tvRowHidden: Bool { heroState.scrollY > 60 }
     #endif
     @AppStorage("discover.hiddenSections") private var hiddenSections = ""
@@ -388,6 +387,10 @@ struct DiscoverLibraryView: View {
             // 38, not 50: the 76-point circle sets the row's height, and at 50 the row's center measured ~12 points
             // below the back pill's center on the R33 device photo (user 23:33).
             .padding(.top, 38)
+            // R44: TMDB switch + search hide scrolled down, show back at the top.
+            .opacity(tvRowHidden ? 0 : 1)
+            .disabled(tvRowHidden)
+            .animation(.easeOut(duration: 0.2), value: tvRowHidden)
         }
         // R43: navigation is strictly layered, in and out in reverse. This is the tab's
         // outermost layer, so Back is the system's: to the sidebar （换栏目）, and Back
@@ -2396,9 +2399,12 @@ struct DiscoverView: View {
                     .accessibilityValue(title)
                     .accessibilityIdentifier("discover.source")
                     // A source's page lifts its magnifier into the back pill's row (T416): this button takes the same row.
-                    // R43: the switch capsule stays resident while scrolling.
+                    // R44: hides scrolled down, shows back at the top, as the other top rows.
                     // The same gap after the tab pill as the TMDB page's capsule: 225 (user 23:34).
                     .padding(.top, isSite ? 0 : 50).padding(.leading, 225)
+                    .opacity(rowScrolled ? 0 : 1)
+                    .disabled(rowScrolled)
+                    .animation(.easeOut(duration: 0.2), value: rowScrolled)
                     // The section is only as wide as the button: a full-width one lay over the page's magnifier at the right
                     // end and Right from this button never reached it (T417).
                     .focusSection()
