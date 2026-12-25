@@ -2299,6 +2299,40 @@ extension EnvironmentValues {
     @Entry var tvDiscoverSwitched: Binding<Bool>? = nil
 }
 
+@MainActor @Observable final class DiscoverRowScrolled { var scrolled = false }
+
+/// The overlay switch capsule as its own view: it alone reads the scrolled flag,
+/// so a scroll crossing never re-renders the Discover page under it (R44).
+private struct DiscoverOverlayCapsule: View {
+    let box: DiscoverRowScrolled
+    let title: String
+    let isSite: Bool
+    let rowInset: CGFloat
+    let action: () -> Void
+    var body: some View {
+        // The same place as the TMDB page's source button: the name replaces the logo, the menu does not move.
+        Button(action: action) {
+            HStack(spacing: 6) {
+                Text(title).lineLimit(1)
+                Image(systemName: "chevron.down").font(.system(size: 13, weight: .semibold))
+            }.font(.system(size: 30, weight: .semibold))
+        }
+        .glassPill()
+        .accessibilityLabel(L10n.text("Switch Source"))
+        .accessibilityValue(title)
+        .accessibilityIdentifier("discover.source")
+        // R44: hides scrolled down, shows back at the top, as the other top rows.
+        // The same gap after the tab pill as the TMDB page's capsule: 225 (user 23:34).
+        .padding(.top, isSite ? 0 : 50).padding(.leading, 225)
+        .opacity(box.scrolled ? 0 : 1)
+        .disabled(box.scrolled)
+        .animation(.easeOut(duration: 0.2), value: box.scrolled)
+        .focusSection()
+        .offset(y: isSite ? TVTopRowMetrics.top - rowInset : 0)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
 /// The Discover tab. A menu at the top left picks what the page shows: the library (TMDB, as before), any on-demand
 /// source, or a live playlist; the choice is saved. On Apple TV the menu button sits at the top left of the library page
 /// and at the top centre of a source's page, clear of that page's own source name and magnifier.
@@ -2351,7 +2385,10 @@ struct DiscoverView: View {
         }
     }
 
-    @State private var rowScrolled = false
+    /// R44: boxed so a scroll crossing re-renders only the overlay capsule that
+    /// reads it, not the whole Discover page under it — switching to later
+    /// py/cat sources in Discover lagged while the same switch in 点播源 was fine.
+    @State private var rowScrolledBox = DiscoverRowScrolled()
     @State private var rowInset: CGFloat = 0
     private var isSite: Bool { if case .site = content { return true } else { return false } }
     /// R29: 频道搜索/盘搜 pages draw no top row of their own, so the source capsule
@@ -2387,7 +2424,7 @@ struct DiscoverView: View {
             .environment(\.discoverSwitchSource, { choosing = true })
             .environment(\.tvDiscoverSwitched, $tvSwitched)
             #if os(tvOS)
-            .onPreferenceChange(TVTopRowScrolledKey.self) { rowScrolled = $0 }
+            .onPreferenceChange(TVTopRowScrolledKey.self) { rowScrolledBox.scrolled = $0 }
             .background(GeometryReader { proxy in
                 Color.clear
                     .onAppear { rowInset = proxy.safeAreaInsets.top }
@@ -2398,25 +2435,8 @@ struct DiscoverView: View {
                 // the leading of its own top row (`SiteBrowseView`), inside the magnifier's focus section (T581). Only a
                 // live playlist's page still needs it here.
                 if needsOverlayCapsule {
-                // The same place as the TMDB page's source button: the name replaces the logo, the menu does not move.
-                Button { choosing = true } label: { menuLabel.font(.system(size: 30, weight: .semibold)) }
-                    .glassPill()
-                    .accessibilityLabel(L10n.text("Switch Source"))
-                    .accessibilityValue(title)
-                    .accessibilityIdentifier("discover.source")
-                    // A source's page lifts its magnifier into the back pill's row (T416): this button takes the same row.
-                    // R44: hides scrolled down, shows back at the top, as the other top rows.
-                    // The same gap after the tab pill as the TMDB page's capsule: 225 (user 23:34).
-                    .padding(.top, isSite ? 0 : 50).padding(.leading, 225)
-                    .opacity(rowScrolled ? 0 : 1)
-                    .disabled(rowScrolled)
-                    .animation(.easeOut(duration: 0.2), value: rowScrolled)
-                    // The section is only as wide as the button: a full-width one lay over the page's magnifier at the right
-                    // end and Right from this button never reached it (T417).
-                    .focusSection()
-                    // From the screen's top, as the page's own top row is placed (T424): the page's inset is read below.
-                    .offset(y: isSite ? TVTopRowMetrics.top - rowInset : 0)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                    DiscoverOverlayCapsule(box: rowScrolledBox, title: title, isSite: isSite,
+                                           rowInset: rowInset) { choosing = true }
                 }
             }
             #else

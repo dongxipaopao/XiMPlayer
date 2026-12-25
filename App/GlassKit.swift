@@ -27,7 +27,7 @@ extension View {
     /// Apple TV opens the page on its content, with a magnifier at the top right: only pressing it opens the keyboard
     /// (the system search line sat over the keyboard row and pushed the page down). Elsewhere it is `catalogSearchable`.
     /// `onSubmit` runs when a search is submitted from the keyboard's screen, which closes first.
-    @ViewBuilder func tvSearchEntry(text: Binding<String>, prompt: String, leading: AnyView? = nil, trailing: AnyView? = nil, lift: CGFloat = 0, external: Binding<Bool>? = nil, hidden: Bool = false, magnifierHidden: Bool = false, hidesOnScroll: Bool = false, inset: CGFloat? = nil, leadingPadding: CGFloat? = nil, trailingPadding: CGFloat? = nil, rowTop: CGFloat? = nil, top: CGFloat = TVTopRowMetrics.top, onMagnifier: (() -> Void)? = nil, gate: TVMagnifierGate? = nil, onSubmit: @escaping () -> Void = {}) -> some View {
+    @ViewBuilder func tvSearchEntry(text: Binding<String>, prompt: String, leading: AnyView? = nil, trailing: AnyView? = nil, lift: CGFloat = 0, external: Binding<Bool>? = nil, hidden: Bool = false, magnifierHidden: Bool = false, hidesOnScroll: Bool = true, inset: CGFloat? = nil, leadingPadding: CGFloat? = nil, trailingPadding: CGFloat? = nil, rowTop: CGFloat? = nil, top: CGFloat = TVTopRowMetrics.top, onMagnifier: (() -> Void)? = nil, gate: TVMagnifierGate? = nil, onSubmit: @escaping () -> Void = {}) -> some View {
         #if os(tvOS)
         if hidden { self } else { modifier(TVSearchEntry(text: text, prompt: prompt, leading: leading, trailing: trailing, lift: lift, external: external, magnifierHidden: magnifierHidden, hidesOnScroll: hidesOnScroll, inset: inset, leadingPadding: leadingPadding, trailingPadding: trailingPadding, rowTop: rowTop, onMagnifier: onMagnifier, gate: gate, top: top, onSubmit: onSubmit)) }
         #else
@@ -911,10 +911,10 @@ struct TVSearchEntry: ViewModifier {
     /// The magnifier alone is gone (a drive's folder list has nothing to search in place), while the row's
     /// leading — the source-switch capsule — stays: hiding the whole row there left no way to switch source (R43).
     var magnifierHidden = false
-    /// Inside a source's browse page (R44): scrolling down hides the whole top row
-    /// (source-switch capsule, 刷视频, magnifier) so it stops covering the covers;
-    /// scrolling back to the top brings it back. Other pages keep the row resident.
-    var hidesOnScroll = false
+    /// Every page (R44): scrolling down hides the whole top row (source-switch
+    /// capsule, 刷视频, magnifier above all) so it stops covering the content;
+    /// scrolling back to the top brings it back.
+    var hidesOnScroll = true
     /// A panel that sets its own side and top margin (the source popup): leading, magnifier and top use it instead of the page gutter.
     var inset: CGFloat? = nil
     /// The leading's own left margin when it differs from the gutter: the Discover tab's capsule keeps its 225 gap after
@@ -983,8 +983,7 @@ struct TVSearchEntry: ViewModifier {
             content
                 .modifier(TVTopRowScroll(scrolled: $scrolled))
                 .preference(key: TVTopRowScrolledKey.self, value: scrolled)
-                // R44: a source's browse page hides the row once scrolled down (it covered
-                // the covers) and shows it again back at the top; other pages stay resident.
+                // R44: every page hides the row once scrolled down and shows it again at the top.
                 .modifier(TVTopRowSlot(row: row, hidden: hidesOnScroll && scrolled, top: top))
                 .fullScreenCover(isPresented: $entering) { keyboard(dismiss: { entering = false }) }
         } else {
@@ -992,8 +991,8 @@ struct TVSearchEntry: ViewModifier {
                 .modifier(TVTopRowScroll(scrolled: $scrolled))
                 .preference(key: TVTopRowScrolledKey.self, value: scrolled)
                 .safeAreaInset(edge: .top, spacing: 0) {
-                    // R44: as in the lifted layout above — a source browse page's row
-                    // fades out scrolled down, back in at the top. The inset keeps its
+                    // R44: as in the lifted layout above — the row fades out scrolled
+                    // down, back in at the top. The inset keeps its
                     // height either way, so the covers never jump.
                     row.padding(.top, rowTop ?? inset ?? 8).padding(.bottom, 8)
                         .opacity(hidesOnScroll && scrolled ? 0 : 1)
