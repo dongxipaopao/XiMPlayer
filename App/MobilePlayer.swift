@@ -216,6 +216,12 @@ struct MobilePlayerView: View {
             decidedCacheOrientation = true
             if size.width != size.height { PlayerOrientation.set(landscape: size.width > size.height) }
         }
+        .onChange(of: channel.id) { _, _ in
+            // R41: each video starts Fit; a persisted Fill from an
+            // earlier pinch cropped the next video's picture (R40
+            // zoomed/cropped frame, aspect jumping on pinch-out).
+            if videoFill != .fit { videoFill = .fit }
+        }
         .onAppear {
             clock.attach(session.player)
             speed = session.player.defaultRate
@@ -1645,8 +1651,14 @@ private struct PictureGestures: UIViewRepresentable {
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: UIView, context: Context) -> CGSize? {
+        // R41: take the whole proposal; default sizing left the tap
+        // layer at its pre-rotation frame in full screen (dead taps).
+        CGSize(width: proposal.width ?? 0, height: proposal.height ?? 0)
+    }
     func makeUIView(context: Context) -> UIView {
         let view = UIView()
+        view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         let press = UILongPressGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.pressed(_:)))
         press.minimumPressDuration = 0.35
         let tap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.tapped(_:)))
@@ -1747,6 +1759,11 @@ private struct PlayerLayerView: UIViewRepresentable {
     }
     func makeCoordinator() -> Coordinator { Coordinator() }
 
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: PlayerLayerUIView, context: Context) -> CGSize? {
+        // R41: picture layer always fills its proposal (rotation /
+        // full-screen frame changes included), never a stale frame.
+        CGSize(width: proposal.width ?? 0, height: proposal.height ?? 0)
+    }
     func makeUIView(context: Context) -> PlayerLayerUIView {
         let view: PlayerLayerUIView
         if let kept = pip.layerView, kept.superview == nil, kept.playerLayer.player === player { view = kept }
@@ -1755,6 +1772,8 @@ private struct PlayerLayerView: UIViewRepresentable {
             view.playerLayer.player = player
             pip.attach(view)
         }
+        view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        view.backgroundColor = .black
         watch(view, context: context)
         return view
     }

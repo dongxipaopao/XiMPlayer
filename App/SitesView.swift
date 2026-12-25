@@ -4396,7 +4396,10 @@ struct VideoDetailView: View {
         // A button's Full Screen stays until the viewer leaves it; turning the phone back upright ends only a
         // Full Screen the turning opened.
         if !entering { turnedFullScreen = false }
-        withAnimation(.smooth(duration: 0.3)) { fullScreen = entering }
+        // R41: no animation racing the rotation geometry update; the
+        // animated frame left the picture/gesture layers at a stale
+        // frame in landscape (black full screen, dead taps, R40).
+        fullScreen = entering
         // A landscape picture turns the phone; a portrait one fills the screen upright.
         if !entering { PlayerOrientation.set(landscape: false) } else if landscape { PlayerOrientation.set(landscape: true) }
     }

@@ -575,8 +575,11 @@ struct PlaybackView: View {
     private func toggleFullScreen() {
         let size = session.player.currentItem?.presentationSize ?? .zero
         watch?.toggleFullScreen(size.height == 0 || size.width >= size.height)
-        // R32: entering/leaving Full Screen is not a tap; no controls either way.
-        hideTask?.cancel(); quietStart = true; showsChrome = false
+        // R41: Full Screen is an explicit tap: controls show, then fade
+        // on the usual timer. R32 hid them at once and, with the tap
+        // layer's frame stale after rotation, nothing could bring them
+        // back (R40: full screen all black, no picture, no controls).
+        poke()
     }
 
     /// A tap on the picture shows the controls, or hides them at once.

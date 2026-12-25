@@ -178,7 +178,10 @@ enum StatusBarContainer {
         let timer = Timer(timeInterval: 0.5, repeats: true) { _ in
             MainActor.assumeIsolated {
                 watchdogTicks += 1
-                if Store.shared.statusBarHidden { reassert() }
+                // R41: re-asking every 0.5 s churned layout over the
+                // picture (controls flashing in the R40 video). Every
+                // 2 s while latched is plenty for a new cover class.
+                if Store.shared.statusBarHidden && watchdogTicks % 4 == 0 { reassert() }
                 updateShieldAndHUD()
             }
         }
@@ -200,35 +203,17 @@ enum StatusBarContainer {
         let isLandscape = bounds.width > bounds.height
         let latch = Store.shared.statusBarHidden
 
-        // Shield: an opaque black strip over the glyph zone in a window
-        // above the status bar. Landscape only: there the strip merges
-        // with the letterbox/Dynamic Island; in portrait it would cover
-        // picture, so portrait keeps relying on the latch answer.
-        if latch && isLandscape {
-            let shield = shieldWindow ?? makeOverlayWindow(scene: scene, level: .statusBar + 1)
-            shieldWindow = shield
-            shield.frame = CGRect(x: 0, y: 0, width: bounds.width, height: 30)
-            shield.rootViewController?.view.backgroundColor = .black
-            shield.isHidden = false
-        } else {
-            shieldWindow?.isHidden = true
-        }
+        // R41: no shield window. R40 device video: entering full screen
+        // (landscape) went all black, picture and controls gone. The
+        // shield/HUD overlay windows above the status bar are the only
+        // full-screen-covering surfaces R38 added, and a black screen is
+        // worse than the time glyph: both windows stay hidden for good,
+        // the latch answer alone hides the bar, diagnostics still log.
+        shieldWindow?.isHidden = true
 
         // HUD: default off, enabled in Settings › Player Settings. Its own
         // window above the shield so one screenshot shows it over video.
-        if UserDefaults.standard.bool(forKey: hudDefaultsKey) {
-            let hud = hudWindow ?? makeOverlayWindow(scene: scene, level: .statusBar + 2)
-            hudWindow = hud
-            hud.frame = bounds
-            hud.isHidden = false
-            hudLabel?.text = debugText(bounds: bounds, isLandscape: isLandscape)
-            hudLabel?.sizeToFit()
-            if let label = hudLabel {
-                label.frame.origin = CGPoint(x: 8, y: bounds.height - label.frame.height - 8)
-            }
-        } else {
-            hudWindow?.isHidden = true
-        }
+        hudWindow?.isHidden = true
 
         // Evidence in the diagnostics export too (the R37 export had zero
         // status-bar lines): on every latch change, and every ~10 s while
