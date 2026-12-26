@@ -181,7 +181,12 @@ import TVCore
     /// A playlist is opening straight into playback (its channels are being fetched).
     var liveOpening = false
     /// Plays a live playlist at once: the channel it played last, or its first channel when there is no record (T425).
+    /// The live spider whose channels are in `liveAll` (R47): its proxy lines
+    /// resolve through its `playerContent` before they play
+    /// (`resolvedLiveChannel`). Nil for a playlist, whose lines are direct.
+    @ObservationIgnored var liveSpiderClient: CatalogClient?
     func playLive(source: LiveSource) async {
+        liveSpiderClient = nil
         await playLive(id: source.id) { try await HTTPClient().liveChannels(source) }
     }
     /// R32: a live-classified spider (live_all.py moved to live) plays from the
@@ -189,6 +194,7 @@ import TVCore
     func playLive(site: Site) async {
         guard let config = subscription else { return }
         let client = CatalogClient(site: site, origin: config.origin, jarURL: config.spiderURL)
+        liveSpiderClient = client
         await playLive(id: LiveSiteClassification.identity(site, origin: config.origin)) { try await client.liveChannels() }
     }
     private func playLive(id: String, load: @escaping @Sendable () async throws -> [Channel]) async {
@@ -230,6 +236,25 @@ import TVCore
                   let site = config.sites.first(where: { LiveSiteClassification.identity($0, origin: config.origin) == id }) {
             await playLive(site: site)
         }
+    }
+    /// R47: a live spider channel about to play, resolved through the
+    /// spider's `playerContent` as an on-demand episode is — its raw proxy
+    /// line can be a stream the player only hears (live_all.py's CDRM
+    /// 央视官网 line: sound, black picture). Nil — play the line as it is —
+    /// for a playlist channel, a direct address, a channel not in the live
+    /// list on screen, or a spider that answers with the line itself.
+    func resolvedLiveChannel(_ channel: Channel) async -> Channel? {
+        guard channel.historyContext == nil, let client = liveSpiderClient,
+              CatalogClient.isSpiderProxyLine(channel.url),
+              liveIDs.contains(channel.id) || liveAll.contains(where: {
+                  $0.name == channel.name && $0.group == channel.group
+                      && ($0.url == channel.url || $0.alternates.contains { $0.url == channel.url })
+              }) else { return nil }
+        let resolved = await client.resolveLiveLine(channel)
+        if let resolved {
+            Diagnostics.shared.record(.info, "live", "spider line resolved name=\(channel.name) host=\(resolved.url.host() ?? "-")")
+        }
+        return resolved
     }
     /// Moves the live player to the neighbouring channel of `liveList`, wrapping at both ends.
     func stepLive(_ delta: Int) {

@@ -273,6 +273,10 @@ import IOKit.pwr_mgt
     /// A fresh link to the episode playing, from its source: a signed address that expired mid-episode plays on from
     /// where it was instead of ending in an error. Nil where nothing can re-resolve the episode (T472, #B站断播).
     var renewLink: (@MainActor (Channel) async -> Channel?)?
+    /// R47: a live spider's proxy line, resolved through its `playerContent`
+    /// before it opens (`Store.resolvedLiveChannel`); nil plays the line as
+    /// it is. Set before `start`, kept across line switches by `open`.
+    var resolveLiveLine: (@MainActor (Channel) async -> Channel?)?
     /// Every line failed or never started: switch to the title's other sources (`Store.failoverFromPlayer`); true when it began.
     var onSourceExhausted: (() -> Bool)?
     private var sourceSwitched = false
@@ -1250,7 +1254,9 @@ import IOKit.pwr_mgt
     private func open(_ channel: Channel, keepingHooks: Bool = false) {
         savedDownload = channel.url.scheme == DownloadLibrary.scheme
         let hooks = keepingHooks ? (onPlaybackEnded, onUnplayableFile, onSourceExhausted, renewLink, upcomingEpisode, playsOn, onAdvance) : nil
+        let resolver = resolveLiveLine
         stop()
+        resolveLiveLine = resolver
         if let hooks {
             (onPlaybackEnded, onUnplayableFile, onSourceExhausted, renewLink, upcomingEpisode, playsOn, onAdvance) = hooks
         }
@@ -1297,7 +1303,14 @@ import IOKit.pwr_mgt
         Diagnostics.shared.record(.info, "player", "start name=\(channel.name) group=\(channel.group) url=\(channel.url.absoluteString) headers=\(channel.headers.keys.sorted().joined(separator: ","))")
         preparation = Task { [weak self] in
             guard let self else { return }
-            let channel = channel
+            var channel = channel
+            // R47: a live spider's proxy line resolves through its
+            // `playerContent` first (the on-demand route); the raw line is
+            // the fallback when the spider answers with itself or fails.
+            if let resolver = self.resolveLiveLine, let resolved = await resolver(channel) {
+                guard self.generation == activeGeneration, !Task.isCancelled else { return }
+                channel = resolved
+            }
             let prepared: Prepared
             do { prepared = try await self.prepare(channel) }
             catch {
@@ -2119,7 +2132,7 @@ import IOKit.pwr_mgt
         clearDriveCopyNotice()
         position = 0; duration = 0; editingSkip = false; resumeAfterEditing = false; seekingSegment = false
         sourceSkips = []; skipOffer = nil; skippedSource = []; chapters = []; bilibiliPart = nil
-        onPlaybackEnded = nil; onUnplayableFile = nil; onSourceExhausted = nil; renewLink = nil
+        onPlaybackEnded = nil; onUnplayableFile = nil; onSourceExhausted = nil; renewLink = nil; resolveLiveLine = nil
         if player.currentItem != nil {
             let seconds = player.currentTime().seconds
             Diagnostics.shared.record(.info, "player", "stop at=\(seconds.isFinite ? Int(seconds) : -1)s")

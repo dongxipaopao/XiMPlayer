@@ -467,8 +467,11 @@ struct LiveChannelsView: View {
         defer { loading = false; if !Task.isCancelled { loaded = true } }
         do {
             if let site, let config = store.subscription {
-                channels = try await CatalogClient(site: site, origin: config.origin, jarURL: config.spiderURL).liveChannels()
+                let client = CatalogClient(site: site, origin: config.origin, jarURL: config.spiderURL)
+                store.liveSpiderClient = client
+                channels = try await client.liveChannels()
             } else {
+                store.liveSpiderClient = nil
                 channels = try await HTTPClient().liveChannels(source)
             }
             focusedChannel = channels.first?.id

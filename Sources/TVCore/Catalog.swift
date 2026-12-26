@@ -604,6 +604,41 @@ public struct CatalogClient: Sendable {
         }
         return channels
     }
+    /// R47: a live spider's channel line is often its loopback proxy address
+    /// (`http://127.0.0.1:<port>/py-proxy?do=py&src=cctv&id=cctv3`), and playing
+    /// that address as it is bypasses the spider's `playerContent` — the step
+    /// that, on the on-demand route, swaps an unplayable raw stream for a
+    /// playable one. live_all.py is the case in point: its 央视官网 (cctv) raw
+    /// stream is CDRM-encrypted (sound, black picture, H.264 960x540 in the
+    /// info panel) and its 央视频 (ysp) raw playlist wants headers the player
+    /// doesn't send; `playerContent` answers both with a direct 华视界/央视频
+    /// address plus headers. So a proxy line is resolved through the spider
+    /// first, exactly as an episode is; a direct address plays as it is, and
+    /// a spider that answers with the same proxy address (or fails) leaves
+    /// the raw line to play as before.
+    public static func isSpiderProxyLine(_ url: URL) -> Bool {
+        url.scheme == "http" && ["127.0.0.1", "localhost"].contains(url.host() ?? "")
+            && (url.path == "/proxy" || url.path == "/py-proxy" || url.path.hasSuffix("/proxy"))
+    }
+    /// The channel as the spider resolved it, keeping the live list's name,
+    /// group, logo and guide id; nil when the answer is the line itself.
+    public static func liveLine(_ channel: Channel, resolved: Channel) -> Channel? {
+        guard resolved.url != channel.url else { return nil }
+        var headers = channel.headers
+        headers.merge(resolved.headers) { _, new in new }
+        var line = Channel(name: channel.name, group: channel.group, url: resolved.url,
+                           logo: channel.logo, headers: headers,
+                           subtitles: resolved.subtitles, skips: resolved.skips)
+        line.guideID = channel.guideID
+        return line
+    }
+    public func resolveLiveLine(_ channel: Channel) async -> Channel? {
+        guard Self.isSpiderProxyLine(channel.url) else { return nil }
+        let episode = Episode(id: channel.url.absoluteString, name: channel.name,
+                              address: channel.url.absoluteString, flag: channel.group)
+        guard let resolved = try? await PlayDeadline.run({ [self] in try await self.playback(episode) }) else { return nil }
+        return Self.liveLine(channel, resolved: resolved)
+    }
     /// Runs a listed plugin setting (`Video.action`) with the source's JAR spider, as TVBox does with
     /// `Spider.action`: what the plugin then shows (its own window, its toasts, the pages it opens).
     public func runAction(_ action: String) async throws -> PluginScreen {

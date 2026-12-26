@@ -71,6 +71,34 @@ private func fixture(_ name: String, _ ext: String) throws -> Data {
     #expect(Playlist.parseSpiderLive("[]", origin: base).isEmpty)
 }
 
+/// R47: a live spider's proxy line must resolve through its `playerContent`
+/// before playing — live_all.py's raw 央视官网 line is CDRM-encrypted (sound,
+/// black picture) and only `playerContent` swaps it for a playable direct
+/// address, as the on-demand route always did. Direct lines play as they are.
+@Test func liveSpiderProxyLinesResolveThroughPlayerContent() throws {
+    for address in ["http://127.0.0.1:51234/py-proxy?do=py&src=cctv&id=cctv3",
+                    "http://127.0.0.1:9978/proxy?do=py&src=ysp&type=auto",
+                    "http://localhost:8080/spider/proxy?do=py&id=1"] {
+        #expect(CatalogClient.isSpiderProxyLine(URL(string: address)!), "\(address)")
+    }
+    for address in ["https://hua.example.com/cctv3.m3u8", "http://127.0.0.1:51234/movie.mp4",
+                    "https://127.0.0.1.example.com/proxy?do=py"] {
+        #expect(!CatalogClient.isSpiderProxyLine(URL(string: address)!), "\(address)")
+    }
+    var channel = Channel(name: "CCTV-3 综艺", group: "央视官网·央视频道",
+                          url: URL(string: "http://127.0.0.1:51234/py-proxy?do=py&src=cctv&id=cctv3")!,
+                          headers: ["User-Agent": "Agent"])
+    channel.guideID = "cctv3"
+    let resolved = Channel(name: "CCTV3", group: "直播", url: URL(string: "https://hua.example.com/cctv3.m3u8")!,
+                           headers: ["Referer": "https://hua.example.com/"])
+    let line = try #require(CatalogClient.liveLine(channel, resolved: resolved))
+    #expect(line.name == "CCTV-3 综艺" && line.group == "央视官网·央视频道" && line.guideID == "cctv3")
+    #expect(line.url == resolved.url)
+    #expect(line.headers == ["User-Agent": "Agent", "Referer": "https://hua.example.com/"])
+    // The spider answering with the line itself (or a direct line) plays raw.
+    #expect(CatalogClient.liveLine(channel, resolved: channel) == nil)
+}
+
 /// R46: an image source's episode address is the picture itself (500px's
 /// signed CDN link). It is direct media — no web detection, no AVPlayer —
 /// and the app opens it in the full-screen image viewer.

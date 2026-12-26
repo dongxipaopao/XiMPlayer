@@ -2666,6 +2666,9 @@ extension Store {
         store?.catalog(for: channel).map { TMDBMatchStore.key(source: $0.client.site.key, video: $0.video.id) }
     }
     session.skipDefaults = store.playbackDefaults
+    // R47: before `start`, so the first open already resolves a live
+    // spider's proxy line through its `playerContent`.
+    session.resolveLiveLine = { [weak store] channel in await store?.resolvedLiveChannel(channel) }
     if !resuming { session.start(channel) }
     session.onPlaybackEnded = { [weak store] in
         guard let store, store.autoPlayNext else { return }
