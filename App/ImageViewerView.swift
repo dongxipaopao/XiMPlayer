@@ -117,8 +117,8 @@ struct ImageViewerView: View {
                     .shadow(color: .black.opacity(0.8), radius: 4, y: 1)
                 Spacer()
                 #if !os(tvOS)
-                stepButton("chevron.left", label: "Previous picture", delta: -1, enabled: index > 0)
-                stepButton("chevron.right", label: "Next picture", delta: 1, enabled: index + 1 < total)
+                stepButton("chevron.left", label: "Previous picture", delta: -1, enabled: true)
+                stepButton("chevron.right", label: "Next picture", delta: 1, enabled: true)
                 #endif
             }
         }
@@ -142,9 +142,10 @@ struct ImageViewerView: View {
     }
 
     private func step(_ delta: Int) {
-        let target = index + delta
-        guard episodes.indices.contains(target), !resolving else { return }
-        store.selectEpisode(episodes[target], from: channel)
+        // R55: photos of this detail first, then the neighbouring list item —
+        // a single-photo detail (500px) swipes through the whole list.
+        guard !resolving else { return }
+        store.stepImage(delta, from: channel)
     }
 
     private func load() async {

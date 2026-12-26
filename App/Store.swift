@@ -397,6 +397,10 @@ import TVCore
     @ObservationIgnored var telegramFeed: TelegramFeed?
     /// A list playing as a 刷视频 queue: swipe or Up/Down steps episodes first, then list items.
     @ObservationIgnored var swipeFeed: SwipeFeed?
+    /// R55: the list an image source was opened from, so the full-screen viewer can
+    /// swipe past a single-photo detail into the neighbouring list items.
+    @ObservationIgnored var imageFeed: SwipeFeed?
+    @ObservationIgnored var imageBusy = false
     /// Shows a line over the player for a few seconds.
     func showToast(_ text: String) {
         liveToast = text
@@ -582,6 +586,85 @@ import TVCore
     }
     /// A swipe that came while the next item was resolving, kept and applied after it.
     @ObservationIgnored var swipePendingStep = 0
+
+    // MARK: Image browsing (R55)
+
+    /// A picture source (500px.py and kin): its name/api says so, or a detail
+    /// already proved every episode is an image file (learned, persisted).
+    func isImageSite(_ site: Site, origin: URL) -> Bool {
+        let key = EpisodeSkipSettings.scope(origin: site.origin(or: origin), source: site.sourceKey, video: "")
+        if (UserDefaults.standard.stringArray(forKey: "imageSites.v1") ?? []).contains(key) { return true }
+        let text = (site.name + " " + site.api + " " + site.key).lowercased()
+        return ["500px", "图片", "摄影", "图库", "壁纸", "photo"].contains { text.contains($0) }
+    }
+    func markImageSite(_ site: Site, origin: URL) {
+        let key = EpisodeSkipSettings.scope(origin: site.origin(or: origin), source: site.sourceKey, video: "")
+        var all = UserDefaults.standard.stringArray(forKey: "imageSites.v1") ?? []
+        guard !all.contains(key) else { return }
+        all.append(key)
+        UserDefaults.standard.set(all, forKey: "imageSites.v1")
+    }
+    /// The shown list, kept for the image viewer's cross-item swipes.
+    func rememberImageList(items: [SwipeFeed.Item],
+                           extend: (@MainActor () async -> [SwipeFeed.Item])? = nil) {
+        imageFeed = SwipeFeed(items: items, index: 0, extend: extend)
+    }
+    /// One Left/Right step in the full-screen image viewer: photos of this
+    /// detail first, then the neighbouring list item (its first photo going
+    /// forward, its last going back), loading the next page at the end.
+    func stepImage(_ delta: Int, from channel: Channel) {
+        guard playing == channel, !imageBusy, resolvingEpisode == nil else { return }
+        if let catalog = catalog(for: channel), let context = channel.historyContext {
+            let line = SwipeQueue.episodes(catalog.video.episodes, flag: context.episodeFlag)
+            if let place = line.firstIndex(where: { $0.id == context.episodeID }) {
+                let target = place + (delta > 0 ? 1 : -1)
+                if line.indices.contains(target) { selectEpisode(line[target], from: channel); return }
+            }
+        }
+        let feed = swipeActive(channel) ? swipeFeed : imageFeed
+        guard let feed else {
+            showToast(L10n.text(delta > 0 ? "No more pictures" : "This is the first picture")); return
+        }
+        let current = swipeActive(channel) ? feed.index
+            : feed.items.firstIndex { $0.video.id == catalog(for: channel)?.video.id }
+        guard let current else {
+            showToast(L10n.text(delta > 0 ? "No more pictures" : "This is the first picture")); return
+        }
+        imageBusy = true
+        Task { @MainActor in
+            defer { imageBusy = false }
+            var target = current + (delta > 0 ? 1 : -1)
+            if target >= feed.items.count, delta > 0, feed.extend != nil {
+                if await extendSwipe(feed) { target = current + 1 }
+            }
+            guard feed.items.indices.contains(target) else {
+                showToast(L10n.text(delta > 0 ? "No more pictures" : "This is the first picture")); return
+            }
+            do {
+                let item = feed.items[target]
+                let client = subscription.map { item.client.applying($0) } ?? item.client
+                let detail: Video
+                do { detail = try await client.detail(item.video.id) }
+                catch {
+                    guard !item.video.episodes.isEmpty else { throw error }
+                    detail = item.video
+                }
+                let video = detail.keepingPoster(item.video.poster, headers: item.video.posterHeaders)
+                markImageSite(client.site, origin: client.origin)
+                guard let flag = SwipeQueue.startingFlag(of: video.episodes) else { return }
+                let line = SwipeQueue.episodes(video.episodes, flag: flag)
+                guard let episode = delta > 0 ? line.first : line.last else { return }
+                let resolved = try await PlayDeadline.run(seconds: PlayDeadline.seconds * 2) {
+                    try await client.playback(episode)
+                }
+                guard playing == channel else { return }
+                if swipeFeed === feed { feed.index = target }
+                playing = catalogChannel(resolved, video: video, episode: episode, client: client)
+            } catch {
+                if playing == channel { showToast(error.localizedDescription) }
+            }
+        }
+    }
 
     /// Grows the queue by the list's next page; true when it actually grew.
     private func extendSwipe(_ feed: SwipeFeed) async -> Bool {

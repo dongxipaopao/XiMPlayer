@@ -2850,3 +2850,7 @@
 "An M3U or TXT playlist, a TVBox subscription with live playlists, or an Xtream get.php link." = "M3U / TXT 直播列表、带直播的 TVBox 订阅，或 Xtream 的 get.php 链接。";
 
 "Hidden lists are not shown, and refresh only reads the shown ones." = "隐藏的列表不显示，刷新也只读显示的列表。";
+
+"No more pictures" = "没有更多图片了";
+
+"This is the first picture" = "已经是第一张了";

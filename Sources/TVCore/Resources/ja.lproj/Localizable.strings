@@ -2877,3 +2877,7 @@
 "An M3U or TXT playlist, a TVBox subscription with live playlists, or an Xtream get.php link." = "M3U / TXT プレイリスト、ライブ付き TVBox 購読、または Xtream の get.php リンク。";
 
 "Hidden lists are not shown, and refresh only reads the shown ones." = "非表示のリストは表示されず、更新では表示中のものだけを読みます。";
+
+"No more pictures" = "これ以上写真はありません";
+
+"This is the first picture" = "最初の写真です";

@@ -2038,7 +2038,7 @@ struct SiteBrowseView: View {
                                                 if telegramOpening == video.id { ProgressView().appControlSize(.large) }
                                             }
                                         }.cardButton()
-                                    } else if swipeOn, !video.isFolder, video.action == nil {
+                                    } else if swipeOn || store.isImageSite(site, origin: origin), !video.isFolder, video.action == nil {
                                         // 刷视频 on for this source: the cover plays full screen,
                                         // queue = this list in display order, no detail page.
                                         Button { openSwipe(video) } label: {
@@ -2158,6 +2158,13 @@ struct SiteBrowseView: View {
         }
         .onDisappear { requestTask?.cancel(); browser.cancel() }
         .onChange(of: store.playing?.id) { _, _ in swipeOpening = nil }
+        .onChange(of: browser.videos.map(\.id)) { _, _ in
+            let browser = browser, client = client
+            store.rememberImageList(items: browser.videos.map { SwipeFeed.Item(video: $0, client: client) }) {
+                await browser.loadMore(client: client)
+                return browser.videos.map { SwipeFeed.Item(video: $0, client: client) }
+            }
+        }
         .onChange(of: store.error) { _, _ in swipeOpening = nil }
         .toolbar {
             // Handed the store: UIKit can size a bar item before SwiftUI gives it the page's environment, and these
@@ -3602,6 +3609,12 @@ struct VideoDetailView: View {
             // The episodes show as soon as they are in; their labels and badges follow, instead of holding the
             // whole list behind working them out for every line.
             detail = value
+            // R55: every episode an image file = a picture source; its covers
+            // open full screen from then on, no detail page in between.
+            if !value.episodes.isEmpty,
+               value.episodes.allSatisfy({ ImageSource.isImage(address: $0.address) }) {
+                store.markImageSite(client.site, origin: client.origin)
+            }
             probeShareLines(value.episodes)
             // Start on the line watched last (#362), else on one that can play: not one from a drive the viewer has no
             // way to sign in to.
