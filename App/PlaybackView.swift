@@ -1310,6 +1310,24 @@ import IOKit.pwr_mgt
             if let resolver = self.resolveLiveLine, let resolved = await resolver(channel) {
                 guard self.generation == activeGeneration, !Task.isCancelled else { return }
                 channel = resolved
+                // R60: a resolved Stalker channel can carry its other form as
+                // a second line (HLS first, the portal's TS line behind it);
+                // the lines were read from the unresolved channel, which had
+                // none, so take them from the resolved one.
+                if !resolved.alternates.isEmpty {
+                    self.lines = resolved.lines; self.line = 0; self.triedLines = [0]
+                }
+            }
+            // R60: a Stalker channel whose create_link failed is still its
+            // stalker-play address here. Playing that address waited forever
+            // on a black screen; say so instead, and the live list moves on
+            // to the next channel as it does for any channel that can't play.
+            if channel.url.scheme?.lowercased() == "stalker-play" {
+                guard self.generation == activeGeneration, !Task.isCancelled else { return }
+                Diagnostics.shared.record(.warning, "player", "stalker channel unresolved name=\(channel.name)")
+                self.error = L10n.text("The portal gave no playable address for this channel.")
+                self.loading = false
+                return
             }
             let prepared: Prepared
             do { prepared = try await self.prepare(channel) }

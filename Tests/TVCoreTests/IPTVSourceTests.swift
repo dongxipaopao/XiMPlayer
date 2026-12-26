@@ -75,3 +75,44 @@ import Testing
     #expect(subscription.lives[0].url == source.address)
     #expect(IPTVSource.parse(subscription.lives[0].url) == source)
 }
+
+@Test func stalkerLinkParsingFollowsAplTV() {
+    let portal = URL(string: "http://portal.example.com:8080/c")!
+    // Every player-name prefix a portal answers with, not only ffmpeg.
+    for prefix in ["ffmpeg", "ffrt", "ffrt2", "auto", "rtsp"] {
+        #expect(StalkerSession.playableLink(
+            answerCmd: "\(prefix) http://cdn.example.com/live.php?mac=00:1A:79:12:34:56&stream=42&extension=ts",
+            askedCmd: "ffrt http://localhost/ch/42_", portal: portal)?.absoluteString
+            == "http://cdn.example.com/live.php?mac=00:1A:79:12:34:56&stream=42&extension=ts")
+    }
+    // An empty stream= is filled from the cmd that was asked (apl-tv #83).
+    #expect(StalkerSession.playableLink(
+        answerCmd: "ffmpeg http://cdn.example.com/live.php?mac=00:1A:79:12:34:56&stream=&extension=ts",
+        askedCmd: "ffrt http://localhost/ch/42_", portal: portal)?.absoluteString
+        == "http://cdn.example.com/live.php?mac=00:1A:79:12:34:56&stream=42&extension=ts")
+    // A localhost placeholder is the portal itself.
+    #expect(StalkerSession.playableLink(
+        answerCmd: "ffmpeg http://localhost:8080/ch/42_?token=abc",
+        askedCmd: "ffrt http://localhost/ch/42_", portal: portal)?.absoluteString
+        == "http://portal.example.com:8080/ch/42_?token=abc")
+    // No link in the answer: the channel's own cmd, when it already is one.
+    #expect(StalkerSession.playableLink(
+        answerCmd: "", askedCmd: "ffmpeg http://cdn.example.com/ch/42.m3u8",
+        portal: portal)?.absoluteString == "http://cdn.example.com/ch/42.m3u8")
+    #expect(StalkerSession.playableLink(
+        answerCmd: nil, askedCmd: "ffrt http://localhost/ch/42_", portal: portal) == nil)
+    // The portal headers carry its /c/ as Referer, as apl-tv sends.
+    let headers = StalkerSession.headers(portal: portal, mac: "00:1A:79:12:34:56")
+    #expect(headers["Referer"] == "http://portal.example.com:8080/c/")
+    #expect(headers["X-User-Agent"] == "Model: MAG250; Link: WiFi")
+}
+
+@Test func stalkerTSLineGetsItsHLSForm() {
+    #expect(StalkerSession.hlsForm(URL(string:
+        "http://cdn.example.com/live.php?mac=00:1A:79:12:34:56&stream=42&extension=ts&play_token=abc")!)?.absoluteString
+        == "http://cdn.example.com/live.php?mac=00:1A:79:12:34:56&stream=42&extension=m3u8&play_token=abc")
+    #expect(StalkerSession.hlsForm(URL(string: "http://cdn.example.com/live/42.ts?token=abc")!)?.absoluteString
+        == "http://cdn.example.com/live/42.m3u8?token=abc")
+    #expect(StalkerSession.hlsForm(URL(string: "http://cdn.example.com/live/42.m3u8")!) == nil)
+    #expect(StalkerSession.hlsForm(URL(string: "http://cdn.example.com/ch/42_")!) == nil)
+}

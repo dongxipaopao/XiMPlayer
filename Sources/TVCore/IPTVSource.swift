@@ -302,7 +302,7 @@ extension HTTPClient {
                     }
                     var channel = Channel(name: name, group: group,
                                           url: StalkerSession.playAddress(portal: portal, mac: mac, cmd: cmd),
-                                          logo: logo, headers: StalkerSession.headers(mac: mac))
+                                          logo: logo, headers: StalkerSession.headers(portal: portal, mac: mac))
                     channel.guideID = fields["xmltv_id"]?.string.flatMap { $0.isEmpty ? nil : $0 }
                     channels.append(channel)
                 }
@@ -456,7 +456,7 @@ extension HTTPClient {
             var channel = Channel(name: name,
                                   group: groupNames[fields["tv_genre_id"]?.string ?? ""] ?? "",
                                   url: StalkerSession.playAddress(portal: portal, mac: mac, cmd: cmd),
-                                  logo: logo, headers: StalkerSession.headers(mac: mac))
+                                  logo: logo, headers: StalkerSession.headers(portal: portal, mac: mac))
             channel.guideID = fields["xmltv_id"]?.string.flatMap { $0.isEmpty ? nil : $0 }
             channels.append(channel)
         }
@@ -469,8 +469,18 @@ extension HTTPClient {
     func stalkerCall(session: StalkerSession.Session, portal: URL, mac: String,
                      params: String, retried: Bool = false) async throws -> JSONValue {
         do {
-            return try await StalkerSession.shared.request(api: session.api, portal: portal, mac: mac,
-                                                           token: session.token, params: params, http: self)
+            let answer = try await StalkerSession.shared.request(api: session.api, portal: portal, mac: mac,
+                                                                 token: session.token, params: params, http: self)
+            // A token the portal forgot answers js:false / "Authorization
+            // failed", not an HTTP error (apl-tv's tokenOk): handshake again.
+            switch answer {
+            case .null, .bool(false):
+                throw TVError.unsupported(L10n.text("The portal refused this MAC address."))
+            case .string(let text) where text.lowercased().contains("auth"):
+                throw TVError.unsupported(L10n.text("The portal refused this MAC address."))
+            default:
+                return answer
+            }
         } catch {
             guard !retried else { throw error }
             let fresh = try await StalkerSession.shared.session(portal: portal, mac: mac, http: self, fresh: true)
@@ -496,20 +506,39 @@ actor StalkerSession {
     private static let userAgent =
         "Mozilla/5.0 (QtEmbedded; U; Linux; C) AppleWebKit/533.3 (KHTML, like Gecko) MAG200 stbapp ver: 2 rev: 250 Safari/533.3"
 
-    static func headers(mac: String, token: String? = nil) -> [String: String] {
+    /// apl-tv's portal headers (stalker.js `headers`): the MAG name, the MAC
+    /// cookie and the portal's own `/c/` as Referer. R60: the Referer was
+    /// missing — portals that check it served the channel list but refused
+    /// `create_link` / the stream itself, so a channel never started.
+    static func headers(portal: URL, mac: String, token: String? = nil) -> [String: String] {
         let zone = TimeZone.current.identifier
         var headers = [
             "User-Agent": userAgent,
             "X-User-Agent": "Model: MAG250; Link: WiFi",
+            "Referer": portalRoot(portal) + "/c/",
             "Cookie": "mac=\(mac.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? mac); stb_lang=en; timezone=\(zone.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? zone)",
         ]
         if let token { headers["Authorization"] = "Bearer \(token)" }
         return headers
     }
 
+    /// The portal's root, its `/c`, `portal.php`, `server/load.php` or
+    /// `stalker_portal/…` tail taken off (apl-tv's Referer root).
+    static func portalRoot(_ portal: URL) -> String {
+        var root = portal.absoluteString
+        while root.hasSuffix("/") { root = String(root.dropLast()) }
+        if let range = root.range(of: "/stalker_portal", options: .caseInsensitive) {
+            root = String(root[..<range.lowerBound])
+        }
+        for tail in ["/c", "/portal.php", "/server/load.php"] where root.lowercased().hasSuffix(tail) {
+            root = String(root.dropLast(tail.count))
+        }
+        return root
+    }
+
     /// A channel not yet resolved: its portal, MAC and cmd, turned into a real
     /// address by `resolve` when it is about to play.
-    static func playAddress(portal: URL, mac: String, cmd: String) -> URL {
+    static func playAddress(portal: URL, mac: String, cmd: String, type: String = "itv") -> URL {
         var parts = URLComponents()
         parts.scheme = "stalker-play"
         parts.host = portal.host()
@@ -517,6 +546,7 @@ actor StalkerSession {
         parts.path = portal.path
         parts.queryItems = [URLQueryItem(name: "scheme", value: portal.scheme ?? "http"),
                             URLQueryItem(name: "mac", value: mac),
+                            URLQueryItem(name: "type", value: type),
                             URLQueryItem(name: "cmd", value: cmd)]
         return parts.url!
     }
@@ -535,12 +565,27 @@ actor StalkerSession {
                 let answer = try await request(api: api, portal: portal, mac: mac, token: nil,
                                                params: "type=stb&action=handshake&token=&prehash=0", http: http)
                 guard let token = answer.object?["token"]?.string, !token.isEmpty else { continue }
+                // The box's profile, asked the way apl-tv (and a MAG box) asks
+                // it: hd, the image/portal versions, the box type and
+                // auth_second_step complete the authorization. R60: a bare
+                // `get_profile` left some portals half-authorized — the list
+                // loaded, but create_link / the stream was refused.
+                let ver = "ImageDescription: 0.2.18-r23-250; PORTAL version: 5.6.1; API Version: JS API version: 343;"
+                let profile = "type=stb&action=get_profile&hd=1&ver="
+                    + (ver.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? ver)
+                    + "&num_banks=2&sn=&stb_type=MAG250&client_type=STB&image_version=218"
+                    + "&video_out=hdmi&device_id=&device_id2=&signature=&auth_second_step=1"
+                    + "&hw_version=1.7-BD-00&not_valid_token=0&timestamp=\(Int(Date().timeIntervalSince1970))"
+                    + "&api_signature=262&prehash=0"
+                let profileAnswer = try await request(api: api, portal: portal, mac: mac, token: token,
+                                                      params: profile, http: http)
+                if let fields = profileAnswer.object,
+                   (fields["status"]?.string == "1" || fields["blocked"]?.string == "1"),
+                   fields["id"]?.string == nil {
+                    throw TVError.unsupported(L10n.text("The portal refused this MAC address."))
+                }
                 let session = Session(api: api, token: token, at: Date())
                 sessions[key] = session
-                // The box's profile, as a MAG asks after the handshake; some
-                // portals only serve channels to a box that asked. Best effort.
-                _ = try? await request(api: api, portal: portal, mac: mac, token: token,
-                                       params: "type=stb&action=get_profile", http: http)
                 return session
             } catch {
                 lastError = error
@@ -582,7 +627,7 @@ actor StalkerSession {
         guard let url = URL(string: api.absoluteString + "?" + params + "&JsHttpRequest=1-xml") else {
             throw TVError.invalidURL
         }
-        let (data, _) = try await http.get(url, headers: Self.headers(mac: mac, token: token),
+        let (data, _) = try await http.get(url, headers: Self.headers(portal: portal, mac: mac, token: token),
                                            fresh: true, limit: HTTPClient.subscriptionLimit)
         guard let value = try? JSONDecoder().decode(JSONValue.self, from: data) else {
             let text = String(decoding: data.prefix(512), as: UTF8.self).lowercased()
@@ -594,8 +639,8 @@ actor StalkerSession {
         return value.object?["js"] ?? value
     }
 
-    /// `create_link` for a channel about to play; the answer's cmd, minus the
-    /// `ffmpeg ` a MAG box is told to run it with, is the playable address.
+    /// `create_link` for a channel about to play; the answer's cmd, read the
+    /// way apl-tv reads it (`linkOf` in stalker.js), is the playable address.
     func resolve(_ channel: Channel, http: HTTPClient) async throws -> Channel {
         let parts = URLComponents(url: channel.url, resolvingAgainstBaseURL: false)
         let query = Dictionary((parts?.queryItems ?? []).compactMap { item in
@@ -606,21 +651,99 @@ actor StalkerSession {
         portalParts.scheme = query["scheme"] ?? "http"
         portalParts.query = nil
         guard let portal = portalParts.url else { throw TVError.invalidURL }
+        let type = ["itv", "vod"].contains(query["type"] ?? "") ? query["type"]! : "itv"
         let session = try await session(portal: portal, mac: mac, http: http)
         let encoded = cmd.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? cmd
         let answer = try await http.stalkerCall(
             session: session, portal: portal, mac: mac,
-            params: "type=itv&action=create_link&cmd=\(encoded)&series=&forced_storage=0&disable_ad=0&download=0&force_ch_link_check=0")
-        var address = answer.object?["cmd"]?.string ?? ""
-        if address.lowercased().hasPrefix("ffmpeg ") { address = String(address.dropFirst(7)) }
-        address = address.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let url = try? WebAddress.resolve(address, relativeTo: portal) else {
-            throw TVError.unsupported(L10n.text("The portal gave no playable address for this channel."))
+            params: "type=\(type)&action=create_link&cmd=\(encoded)&series=&forced_storage=0&disable_ad=0&download=0&force_ch_link_check=0")
+        guard let url = Self.playableLink(answerCmd: answer.object?["cmd"]?.string,
+                                          askedCmd: cmd, portal: portal) else {
+            let said = answer.object?["error"]?.string ?? answer.object?["msg"]?.string ?? ""
+            Diagnostics.shared.record(.warning, "stalker",
+                "create_link gave no link host=\(portal.host() ?? "-") type=\(type)\(said.isEmpty ? "" : " portal said: " + String(said.prefix(80)))")
+            throw TVError.unsupported(L10n.text("The portal gave no playable address for this channel.")
+                + (said.isEmpty ? "" : " (" + String(said.prefix(80)) + ")"))
         }
-        var resolved = Channel(name: channel.name, group: channel.group, url: url,
-                               logo: channel.logo, headers: Self.headers(mac: mac))
+        let headers = Self.headers(portal: portal, mac: mac)
+        // A raw MPEG-TS line (extension=ts / .ts) is one AVPlayer cannot open
+        // at all — it waits on a black screen ("the server hasn't answered").
+        // The same portal serves the channel as HLS when the extension says
+        // m3u8, so that form plays first and the TS line stays as the other
+        // line to fall back on.
+        var resolved: Channel
+        if let hls = Self.hlsForm(url) {
+            resolved = Channel(name: channel.name, group: channel.group, url: hls,
+                               logo: channel.logo, headers: headers)
+            resolved.alternates = [ChannelLine(url: url, headers: headers)]
+        } else {
+            resolved = Channel(name: channel.name, group: channel.group, url: url,
+                               logo: channel.logo, headers: headers)
+        }
         resolved.guideID = channel.guideID
+        Diagnostics.shared.record(.info, "stalker",
+            "link resolved host=\(url.host() ?? "-") form=\(resolved.url.pathExtension.isEmpty ? "none" : resolved.url.pathExtension)")
         return resolved
+    }
+
+    /// apl-tv's `linkOf`: the portal's answer minus the player name a MAG box
+    /// is told to run it with (`ffmpeg`, `ffrt`, `auto`, `rtsp` — R60: only
+    /// `ffmpeg ` was stripped, so an `ffrt http://…` answer never resolved);
+    /// an empty `stream=` filled from the cmd that was asked; a `localhost`
+    /// placeholder read as the portal itself; and the channel's own cmd when
+    /// the portal gives no link but the cmd already is one.
+    static func playableLink(answerCmd: String?, askedCmd: String, portal: URL) -> URL? {
+        func stripped(_ text: String, rtsp: Bool) -> String {
+            let pattern = rtsp ? "^(ffmpeg|ffrt[0-9]*|auto|rtsp)\\s+" : "^(ffmpeg|ffrt[0-9]*|auto)\\s+"
+            return text.trimmingCharacters(in: .whitespacesAndNewlines)
+                .replacingOccurrences(of: pattern, with: "", options: [.regularExpression, .caseInsensitive])
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        func absolute(_ text: String) -> URL? {
+            guard let url = try? WebAddress.resolve(text, relativeTo: portal) else { return nil }
+            guard ["localhost", "127.0.0.1"].contains(url.host()?.lowercased() ?? "") else { return url }
+            var parts = URLComponents(url: url, resolvingAgainstBaseURL: false)
+            parts?.scheme = portal.scheme
+            parts?.host = portal.host()
+            parts?.port = portal.port
+            return parts?.url
+        }
+        var link = stripped(answerCmd ?? "", rtsp: true)
+        if link.range(of: "[?&]stream=(&|$)", options: .regularExpression) != nil,
+           let match = askedCmd.range(of: "/ch/([0-9]+)", options: .regularExpression)
+            ?? askedCmd.range(of: "[?&](stream|ch_id|channel_id)=([0-9]+)", options: .regularExpression) {
+            let id = askedCmd[match].filter(\.isNumber)
+            if !id.isEmpty {
+                link = link.replacingOccurrences(of: "([?&]stream=)(&|$)", with: "$1" + id + "$2",
+                                                 options: .regularExpression)
+            }
+        }
+        if link.range(of: "^(https?|rtsp|rtmp)://", options: [.regularExpression, .caseInsensitive]) != nil,
+           let url = absolute(link) {
+            return url
+        }
+        let own = stripped(askedCmd, rtsp: false)
+        guard own.range(of: "^https?://", options: [.regularExpression, .caseInsensitive]) != nil,
+              !own.lowercased().contains("localhost") else { return nil }
+        return absolute(own)
+    }
+
+    /// The HLS form of a raw-TS portal line, nil for any other address:
+    /// `live.php?…&extension=ts` and `…/123.ts` become their `m3u8` form.
+    static func hlsForm(_ url: URL) -> URL? {
+        guard var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return nil }
+        if var items = parts.queryItems,
+           let index = items.firstIndex(where: { $0.name.lowercased() == "extension"
+               && ($0.value ?? "").lowercased() == "ts" }) {
+            items[index] = URLQueryItem(name: items[index].name, value: "m3u8")
+            parts.queryItems = items
+            return parts.url
+        }
+        if url.pathExtension.lowercased() == "ts" {
+            parts.path = String(parts.path.dropLast(2)) + "m3u8"
+            return parts.url
+        }
+        return nil
     }
 }
 
@@ -629,7 +752,15 @@ extension HTTPClient {
     /// the channel is not one (it plays as it is).
     public func resolvedStalkerChannel(_ channel: Channel) async -> Channel? {
         guard StalkerSession.isPlayAddress(channel.url) else { return nil }
-        return try? await StalkerSession.shared.resolve(channel, http: self)
+        do {
+            return try await StalkerSession.shared.resolve(channel, http: self)
+        } catch {
+            // R60: this used to vanish into try? and the player was handed
+            // the stalker-play address itself, black and "still trying".
+            Diagnostics.shared.record(.warning, "stalker",
+                "resolve failed host=\(channel.url.host() ?? "-"): \(error.localizedDescription)")
+            return nil
+        }
     }
 }
 
@@ -864,7 +995,7 @@ extension HTTPClient {
                               let name = fields["name"]?.string else { continue }
                         let cmd = fields["cmd"]?.string ?? ""
                         let play = cmd.isEmpty ? "" :
-                            StalkerSession.playAddress(portal: portal, mac: mac, cmd: cmd).absoluteString
+                            StalkerSession.playAddress(portal: portal, mac: mac, cmd: cmd, type: "vod").absoluteString
                         rows.append(.object([
                             "vod_id": .string("\(prefix):\(id):\(play)"),
                             "vod_name": .string(name),
