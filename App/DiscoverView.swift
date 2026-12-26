@@ -2513,9 +2513,13 @@ struct DiscoverView: View {
         let site = isSite
         let heading = title
         page
-            #if os(tvOS)
-            .padding(.top, overlay && site ? 96 : 0)
-            #endif
+            // R59: no extra top padding for the overlay-capsule pages (盘搜/频道搜索).
+            // The old 96 sat on top of the tvOS safe area (110) plus the page's own
+            // container padding, leaving a huge gap under the capsule, and it pushed
+            // the page's backdrop down so the band above it showed the root canvas —
+            // the two-tone split the user kept reporting. The safe area alone already
+            // clears the capsule row (centre 76), and the page backdrop now fills the
+            // whole screen in one colour.
             .environment(\.discoverSwitchSource, { choosing = true })
             .environment(\.tvDiscoverSwitched, $tvSwitched)
             #if os(tvOS)
