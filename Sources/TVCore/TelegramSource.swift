@@ -318,8 +318,10 @@ public enum TelegramSource {
         if page == 1, fetched.isEmpty {
             throw TVError.unsupported(L10n.text("This Telegram channel's public preview is empty. Only public channels can be added, and some public channels do not show their posts in the web preview."))
         }
-        return ["class": .array([.object(["type_id": .string("latest"), "type_name": .string(L10n.text("Latest"))])]),
-                "list": .array(shown.map { .object(videoFields($0)) }), "pagecount": .number(pageCount)]
+        // No category chips for a channel (R51): the list itself is newest first,
+        // so a 推荐/最新 pair only repeated the same order behind two taps.
+        return ["class": .array([]),
+                "list": .array(shown.sorted { $0.id > $1.id }.map { .object(videoFields($0)) }), "pagecount": .number(pageCount)]
     }
 
     // MARK: - Video feed (T559)

@@ -1842,7 +1842,7 @@ struct SiteBrowseView: View {
     /// instead of leaving. Back again there pops one layer (or, outermost,
     /// hands to the system sidebar).
     private var tvTopFocusTarget: String {
-        if !browser.categories.isEmpty {
+        if !browser.categories.isEmpty && !site.isTelegram {
             return browser.query.isEmpty && browser.category.isEmpty ? "site.chip.selected" : "site.chip.home"
         }
         return "site.switcher"
@@ -1957,7 +1957,7 @@ struct SiteBrowseView: View {
                                 startRequest { await browser.load(.list(category: id, query: "", page: 1), client: client) }
                             }
                         }
-                        if !browser.categories.isEmpty { categoryBar } else if initialLoading && folder == nil { ChipSkeletonRow() }
+                        if !browser.categories.isEmpty && !site.isTelegram { categoryBar } else if initialLoading && folder == nil && !site.isTelegram { ChipSkeletonRow() }
                         if browser.query.isEmpty, let current = browser.categories.first(where: { $0.id == browser.category }), !current.filters.isEmpty {
                             CategoryFilterBar(filters: current.filters, choices: browser.filters) { choices in
                                 startRequest { await browser.load(.list(category: current.id, query: "", page: 1, filters: choices), client: client) }
