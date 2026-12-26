@@ -2456,6 +2456,22 @@ struct DiscoverView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .accessibilityIdentifier("discover.unresolved")
+        .task {
+            // Deleted-source case (user: 删除py源还是黑屏): once every enabled
+            // subscription has its cached copy loaded or has errored, a pick
+            // that still does not resolve is gone, not loading — fall back to
+            // TMDB by itself instead of waiting forever. While any enabled
+            // subscription is still loading (no copy, no error yet) the pick
+            // is kept, so a restart never drops it back to TMDB (R48).
+            for _ in 0..<60 {
+                if Task.isCancelled { return }
+                let settled = store.subscriptions.filter(\.enabled).allSatisfy {
+                    store.documents[$0.address] != nil || store.subscriptionErrors[$0.address] != nil
+                }
+                if settled { saved = DiscoverContent.library.saved; return }
+                try? await Task.sleep(for: .seconds(1))
+            }
+        }
     }
 
     /// R44: boxed so a scroll crossing re-renders only the overlay capsule that
