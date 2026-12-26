@@ -2836,3 +2836,17 @@
 "Its live channels join the Live section, grouped as the panel groups them." = "它的直播频道会进直播栏目，按面板的分组排列。";
 
 "Username" = "用户名";
+
+"Playlist Address" = "播放列表地址";
+
+"Edit List" = "编辑列表";
+
+"Edit List After Loading" = "加载后编辑列表";
+
+"List Password" = "列表密码";
+
+"Unchecked kinds are not loaded. A password-protected list is pulled with the list password." = "没勾选的种类不加载。带密码的加密列表用列表密码拉取。";
+
+"An M3U or TXT playlist, a TVBox subscription with live playlists, or an Xtream get.php link." = "M3U / TXT 直播列表、带直播的 TVBox 订阅，或 Xtream 的 get.php 链接。";
+
+"Hidden lists are not shown, and refresh only reads the shown ones." = "隐藏的列表不显示，刷新也只读显示的列表。";

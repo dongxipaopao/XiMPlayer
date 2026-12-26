@@ -14,31 +14,82 @@ import Foundation
 /// same way. Existing M3U/TXT/TVBox addresses are untouched — an Xtream
 /// `get.php` M3U address still imports as the playlist it always was.
 public enum IPTVSource: Equatable, Sendable {
-    case xtream(server: URL, username: String, password: String)
-    case stalker(portal: URL, mac: String)
+    case xtream(server: URL, username: String, password: String, options: Options = Options())
+    case stalker(portal: URL, mac: String, options: Options = Options())
+
+    /// What to load from the panel/portal (XiTV's checkboxes): live channels,
+    /// movies and series are each optional, the list editor pops after loading
+    /// when asked, and an encrypted/password list is pulled with `listPassword`
+    /// (0000 unless the viewer typed another).
+    public struct Options: Equatable, Sendable {
+        public var live = true
+        public var movies = true
+        public var series = true
+        public var editList = true
+        public var listPassword = "0000"
+        public init() {}
+    }
+
+    public var options: Options {
+        switch self {
+        case .xtream(_, _, _, let options), .stalker(_, _, let options): return options
+        }
+    }
+    public func with(options: Options) -> IPTVSource {
+        switch self {
+        case .xtream(let server, let user, let pass, _):
+            return .xtream(server: server, username: user, password: pass, options: options)
+        case .stalker(let portal, let mac, _):
+            return .stalker(portal: portal, mac: mac, options: options)
+        }
+    }
 
     /// The canonical address this source is stored under.
     public var address: URL {
         switch self {
-        case .xtream(let server, let username, let password):
+        case .xtream(let server, let username, let password, let options):
             var parts = URLComponents(url: server, resolvingAgainstBaseURL: false)!
             parts.scheme = server.scheme == "https" ? "xtreams" : "xtream"
             parts.queryItems = [URLQueryItem(name: "username", value: username),
                                 URLQueryItem(name: "password", value: password)]
+                + Self.optionItems(options)
             return parts.url!
-        case .stalker(let portal, let mac):
+        case .stalker(let portal, let mac, let options):
             var parts = URLComponents(url: portal, resolvingAgainstBaseURL: false)!
             parts.scheme = portal.scheme == "https" ? "stalkers" : "stalker"
-            parts.queryItems = [URLQueryItem(name: "mac", value: mac)]
+            parts.queryItems = [URLQueryItem(name: "mac", value: mac)] + Self.optionItems(options)
             return parts.url!
         }
     }
 
     public var host: String {
         switch self {
-        case .xtream(let server, _, _): return server.host() ?? "Xtream"
-        case .stalker(let portal, _): return portal.host() ?? "Stalker"
+        case .xtream(let server, _, _, _): return server.host() ?? "Xtream"
+        case .stalker(let portal, _, _): return portal.host() ?? "Stalker"
         }
+    }
+
+    private static func optionItems(_ options: Options) -> [URLQueryItem] {
+        var items: [URLQueryItem] = []
+        if !options.live { items.append(URLQueryItem(name: "live", value: "0")) }
+        let vod = [options.movies ? "movies" : nil, options.series ? "series" : nil]
+            .compactMap { $0 }.joined(separator: ",")
+        items.append(URLQueryItem(name: "vod", value: vod.isEmpty ? "none" : vod))
+        if !options.editList { items.append(URLQueryItem(name: "edit", value: "0")) }
+        items.append(URLQueryItem(name: "pwd", value: options.listPassword))
+        return items
+    }
+
+    static func options(from query: [String: String]) -> Options {
+        var options = Options()
+        if query["live"] == "0" { options.live = false }
+        if let vod = query["vod"] {
+            options.movies = vod.contains("movies")
+            options.series = vod.contains("series")
+        }
+        if query["edit"] == "0" { options.editList = false }
+        if let pwd = query["pwd"], !pwd.isEmpty { options.listPassword = pwd }
+        return options
     }
 
     public var kindName: String {
@@ -48,10 +99,21 @@ public enum IPTVSource: Equatable, Sendable {
         }
     }
 
-    /// The one-live-playlist subscription this source imports as.
+    /// The subscription this source imports as: its live playlist (when live
+    /// is on) and one on-demand source for its movies/series (when either is
+    /// on), both under the address it was added by.
     public func subscription() -> Subscription {
-        Subscription(origin: address, importedAt: Date(), sites: [],
-                     lives: [LiveSource(name: "\(kindName) · \(host)", url: address)], raw: [:])
+        let name = "\(kindName) · \(host)"
+        var sites: [Site] = []
+        if options.movies || options.series {
+            let key = "iptv-" + String(PluginChecksum.sha256(Data(address.absoluteString.utf8)).prefix(12))
+            sites = [Site(key: key, name: name, type: 4, api: address.absoluteString,
+                          raw: ["key": .string(key), "name": .string(name), "type": .number(4),
+                                "api": .string(address.absoluteString),
+                                "iptv": .string(address.absoluteString)])]
+        }
+        return Subscription(origin: address, importedAt: Date(), sites: sites,
+                            lives: options.live ? [LiveSource(name: name, url: address)] : [], raw: [:])
     }
 
     /// Reads an added address as an Xtream/Stalker source, or nil when it is
@@ -73,26 +135,32 @@ public enum IPTVSource: Equatable, Sendable {
                   let pass = query["password"], !pass.isEmpty,
                   let server = httpURL(scheme: scheme == "xtreams" ? "https" : "http",
                                        path: Self.serverPath(url.path)) else { return nil }
-            return .xtream(server: server, username: user, password: pass)
+            return .xtream(server: server, username: user, password: pass, options: Self.options(from: query))
         case "stalker", "stalkers":
             guard let mac = query["mac"].flatMap(Self.normalizedMAC),
                   let portal = httpURL(scheme: scheme == "stalkers" ? "https" : "http",
                                        path: url.path.isEmpty ? "/c" : url.path) else { return nil }
-            return .stalker(portal: portal, mac: mac)
+            return .stalker(portal: portal, mac: mac, options: Self.options(from: query))
         case "http", "https":
             let path = url.path.lowercased()
-            if path.hasSuffix("/player_api.php") || path == "/player_api.php" {
+            if path.hasSuffix("/player_api.php") || path == "/player_api.php"
+                || path.hasSuffix("/get.php") || path == "/get.php" {
+                // An Xtream M3U subscription link (get.php?username=…&password=…&type=m3u_plus)
+                // is the account itself: live, movies and series all read from the panel.
                 guard let user = query["username"], !user.isEmpty,
                       let pass = query["password"], !pass.isEmpty,
                       let server = httpURL(scheme: scheme,
-                                           path: Self.serverPath(String(url.path.dropLast("player_api.php".count))))
+                                           path: Self.serverPath(String(url.path.dropLast(
+                                               url.path.lowercased().hasSuffix("player_api.php")
+                                                   ? "player_api.php".count : "get.php".count))))
                 else { return nil }
-                return .xtream(server: server, username: user, password: pass)
+                return .xtream(server: server, username: user, password: pass,
+                               options: Self.options(from: query))
             }
             if let mac = query["mac"].flatMap(Self.normalizedMAC),
                path.hasSuffix("/c") || path.contains("portal.php") || path.contains("stalker") {
                 guard let portal = httpURL(scheme: scheme, path: url.path) else { return nil }
-                return .stalker(portal: portal, mac: mac)
+                return .stalker(portal: portal, mac: mac, options: Self.options(from: query))
             }
             return nil
         default:
@@ -149,31 +217,38 @@ extension HTTPClient {
     /// channels load when the live source is opened.
     public func iptvVerify(_ source: IPTVSource) async throws {
         switch source {
-        case .xtream(let server, let user, let pass):
+        case .xtream(let server, let user, let pass, _):
             _ = try await xtreamAuth(server: server, username: user, password: pass)
-        case .stalker(let portal, let mac):
+        case .stalker(let portal, let mac, _):
             _ = try await StalkerSession.shared.session(portal: portal, mac: mac, http: self, fresh: true)
         }
     }
 
     /// The source's live channels, grouped as the panel/portal groups them.
     public func iptvChannels(_ source: IPTVSource) async throws -> [Channel] {
+        let hidden = IPTVEditStore.hidden(for: source.address.absoluteString)
+        let channels: [Channel]
         switch source {
-        case .xtream(let server, let user, let pass):
-            return try await xtreamChannels(server: server, username: user, password: pass)
-        case .stalker(let portal, let mac):
-            return try await stalkerChannels(portal: portal, mac: mac)
+        case .xtream(let server, let user, let pass, _):
+            channels = try await xtreamChannels(server: server, username: user, password: pass)
+        case .stalker(let portal, let mac, _):
+            channels = try await stalkerChannels(portal: portal, mac: mac)
         }
+        // Groups hidden in the list editor stay out; everything shown reads
+        // as before. Hiding every group shows all rather than an empty list.
+        let shown = channels.filter { !hidden.contains("live:" + $0.group) }
+        return shown.isEmpty ? channels : shown
     }
 
     // MARK: Xtream
 
-    private func xtreamAPI(server: URL, username: String, password: String,
-                           action: String? = nil) async throws -> JSONValue {
+    func xtreamAPI(server: URL, username: String, password: String,
+                   action: String? = nil, extra: [(String, String)] = []) async throws -> JSONValue {
         var parts = URLComponents(url: server.appending(path: "player_api.php"), resolvingAgainstBaseURL: false)!
         var items = [URLQueryItem(name: "username", value: username),
                      URLQueryItem(name: "password", value: password)]
         if let action { items.append(URLQueryItem(name: "action", value: action)) }
+        items += extra.map { URLQueryItem(name: $0.0, value: $0.1) }
         parts.queryItems = items
         guard let url = parts.url else { throw TVError.invalidURL }
         let (data, _) = try await get(url, fresh: true, limit: Self.subscriptionLimit)
@@ -459,5 +534,325 @@ extension HTTPClient {
     public func resolvedStalkerChannel(_ channel: Channel) async -> Channel? {
         guard StalkerSession.isPlayAddress(channel.url) else { return nil }
         return try? await StalkerSession.shared.resolve(channel, http: self)
+    }
+}
+
+extension Site {
+    /// An Xtream/Stalker movies/series source added from the Live section.
+    public var isIPTV: Bool { raw["iptv"] != nil }
+}
+
+/// The categories the viewer hid in the list editor after loading, per source
+/// address: hidden live groups and movie/series categories stay out, and a
+/// refresh only reads what is shown.
+public enum IPTVEditStore {
+    private static let key = "iptvHiddenCategories"
+    public static func hidden(for address: String) -> Set<String> {
+        let all = UserDefaults.standard.dictionary(forKey: key) as? [String: [String]] ?? [:]
+        return Set(all[address] ?? [])
+    }
+    public static func setHidden(_ hidden: Set<String>, for address: String) {
+        var all = UserDefaults.standard.dictionary(forKey: key) as? [String: [String]] ?? [:]
+        all[address] = Array(hidden)
+        UserDefaults.standard.set(all, forKey: key)
+    }
+}
+
+extension IPTVSource {
+    /// One row of the list editor: a live group or a movie/series category.
+    public struct ListRow: Identifiable, Sendable {
+        public let id: String
+        public let title: String
+        public init(id: String, title: String) { self.id = id; self.title = title }
+    }
+
+    /// Every list this source offers, for the editor that pops after loading:
+    /// live groups, then movie categories, then series categories, only the
+    /// kinds that were switched on.
+    public func listRows(http: HTTPClient) async throws -> [ListRow] {
+        var rows: [ListRow] = []
+        if options.live {
+            for name in try await http.iptvLiveGroups(self) {
+                rows.append(ListRow(id: "live:" + name, title: L10n.text("Live") + " · " + name))
+            }
+        }
+        if options.movies || options.series {
+            for category in try await http.iptvVODCategories(self, includeHidden: true) {
+                rows.append(ListRow(id: category.id, title: category.name))
+            }
+        }
+        return rows
+    }
+}
+
+extension HTTPClient {
+    func iptvLiveGroups(_ source: IPTVSource) async throws -> [String] {
+        switch source {
+        case .xtream(let server, let user, let pass, _):
+            let answer = try await xtreamAPI(server: server, username: user, password: pass,
+                                             action: "get_live_categories")
+            return (answer.array ?? []).compactMap { $0.object?["category_name"]?.string }
+        case .stalker(let portal, let mac, _):
+            let session = try await StalkerSession.shared.session(portal: portal, mac: mac, http: self)
+            let answer = try await stalkerCall(session: session, portal: portal, mac: mac,
+                                               params: "type=itv&action=get_genres")
+            return (answer.array ?? []).compactMap {
+                $0.object?["title"]?.string ?? $0.object?["name"]?.string
+            }
+        }
+    }
+
+    /// Movie and series categories as catalog categories (`m:<id>` / `s:<id>`),
+    /// hidden ones left out.
+    func iptvVODCategories(_ source: IPTVSource, includeHidden: Bool = false) async throws -> [Category] {
+        let hidden = includeHidden ? [] : IPTVEditStore.hidden(for: source.address.absoluteString)
+        var categories: [Category] = []
+        func add(_ id: String, _ name: String) {
+            if !hidden.contains(id) { categories.append(Category(id: id, name: name)) }
+        }
+        switch source {
+        case .xtream(let server, let user, let pass, let options):
+            if options.movies {
+                let answer = try await xtreamAPI(server: server, username: user, password: pass,
+                                                 action: "get_vod_categories")
+                for row in answer.array ?? [] {
+                    guard let fields = row.object, let id = fields["category_id"]?.string,
+                          let name = fields["category_name"]?.string else { continue }
+                    add("m:" + id, L10n.text("Movies") + " · " + name)
+                }
+            }
+            if options.series {
+                let answer = try await xtreamAPI(server: server, username: user, password: pass,
+                                                 action: "get_series_categories")
+                for row in answer.array ?? [] {
+                    guard let fields = row.object, let id = fields["category_id"]?.string,
+                          let name = fields["category_name"]?.string else { continue }
+                    add("s:" + id, L10n.text("Series") + " · " + name)
+                }
+            }
+        case .stalker(let portal, let mac, let options):
+            let session = try await StalkerSession.shared.session(portal: portal, mac: mac, http: self)
+            if options.movies {
+                let answer = try await stalkerCall(session: session, portal: portal, mac: mac,
+                                                   params: "type=vod&action=get_categories")
+                for row in answer.array ?? [] {
+                    guard let fields = row.object, let id = fields["id"]?.string,
+                          let name = fields["title"]?.string ?? fields["name"]?.string else { continue }
+                    add("m:" + id, L10n.text("Movies") + " · " + name)
+                }
+            }
+            if options.series {
+                let answer = try? await stalkerCall(session: session, portal: portal, mac: mac,
+                                                    params: "type=series&action=get_categories")
+                for row in answer?.array ?? [] {
+                    guard let fields = row.object, let id = fields["id"]?.string,
+                          let name = fields["title"]?.string ?? fields["name"]?.string else { continue }
+                    add("s:" + id, L10n.text("Series") + " · " + name)
+                }
+            }
+        }
+        return categories
+    }
+
+    /// Answers a catalog request for an Xtream/Stalker source in TVBox JSON,
+    /// the way TelegramSource does: home categories, category pages, search,
+    /// detail episodes, and play (a Stalker cmd resolves through create_link).
+    static func iptvRequest(_ site: Site, params: [String: String],
+                            http: HTTPClient) async throws -> [String: JSONValue] {
+        guard let address = site.raw["iptv"]?.string, let url = URL(string: address),
+              let source = IPTVSource.parse(url) else { throw TVError.invalidURL }
+        if let play = params["play"] {
+            if let playURL = URL(string: play), StalkerSession.isPlayAddress(playURL) {
+                let channel = Channel(name: "", url: playURL)
+                let resolved = try await StalkerSession.shared.resolve(channel, http: http)
+                return ["parse": .number(0), "url": .string(resolved.url.absoluteString),
+                        "header": .object(resolved.headers.mapValues { .string($0) })]
+            }
+            return ["parse": .number(0), "url": .string(play), "header": .object([:])]
+        }
+        if let ids = params["ids"], let first = ids.split(separator: ",").first {
+            return ["list": .array([.object(try await http.iptvDetail(source, id: String(first)))])]
+        }
+        let page = max(1, Int(params["pg"] ?? "") ?? 1)
+        let query = params["wd"]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !query.isEmpty {
+            let all = try await http.iptvVODItems(source, category: nil)
+            let matched = all.filter {
+                ($0["vod_name"]?.string ?? "").localizedCaseInsensitiveContains(query)
+            }
+            return ["list": .array(Self.page(matched, page)), "pagecount": .number(Double(Self.pages(matched)))]
+        }
+        if let category = params["t"], !category.isEmpty {
+            let items = try await http.iptvVODItems(source, category: category)
+            return ["list": .array(Self.page(items, page)), "pagecount": .number(Double(Self.pages(items)))]
+        }
+        // Home: the categories, with the first shown category's first page.
+        let categories = try await http.iptvVODCategories(source)
+        var list: [JSONValue] = []
+        if let first = categories.first {
+            list = Self.page(try await http.iptvVODItems(source, category: first.id), 1)
+        }
+        return ["class": .array(categories.map {
+                    .object(["type_id": .string($0.id), "type_name": .string($0.name)])
+                }),
+                "list": .array(list), "pagecount": .number(1)]
+    }
+
+    private static func page(_ items: [JSONValue], _ page: Int) -> [JSONValue] {
+        let size = 60, start = (page - 1) * size
+        guard start < items.count else { return [] }
+        return Array(items[start..<min(items.count, start + size)])
+    }
+    private static func pages(_ items: [JSONValue]) -> Int {
+        max(1, (items.count + 59) / 60)
+    }
+
+    /// One category's titles (or every title, for search) as TVBox list rows.
+    /// Only the category asked for is read: hidden and unopened lists cost
+    /// nothing, which is what makes a big panel bearable.
+    func iptvVODItems(_ source: IPTVSource, category: String?) async throws -> [JSONValue] {
+        switch source {
+        case .xtream(let server, let user, let pass, let options):
+            var rows: [JSONValue] = []
+            func movies(categoryID: String?) async throws {
+                let answer = try await xtreamAPI(server: server, username: user, password: pass,
+                                                 action: "get_vod_streams",
+                                                 extra: categoryID.map { [("category_id", $0)] } ?? [])
+                for row in answer.array ?? [] {
+                    guard let fields = row.object, let id = fields["stream_id"]?.string,
+                          let name = fields["name"]?.string else { continue }
+                    rows.append(.object([
+                        "vod_id": .string("m:\(id):\(fields["container_extension"]?.string ?? "mp4")"),
+                        "vod_name": .string(name),
+                        "vod_pic": .string(fields["stream_icon"]?.string ?? ""),
+                        "vod_remarks": .string(fields["rating"]?.string.map { "★ " + $0 } ?? ""),
+                    ]))
+                }
+            }
+            func series(categoryID: String?) async throws {
+                let answer = try await xtreamAPI(server: server, username: user, password: pass,
+                                                 action: "get_series",
+                                                 extra: categoryID.map { [("category_id", $0)] } ?? [])
+                for row in answer.array ?? [] {
+                    guard let fields = row.object, let id = fields["series_id"]?.string,
+                          let name = fields["name"]?.string else { continue }
+                    rows.append(.object([
+                        "vod_id": .string("s:\(id)"),
+                        "vod_name": .string(name),
+                        "vod_pic": .string(fields["cover"]?.string ?? ""),
+                        "vod_remarks": .string(fields["rating"]?.string.map { "★ " + $0 } ?? ""),
+                    ]))
+                }
+            }
+            if let category {
+                if category.hasPrefix("m:") { try await movies(categoryID: String(category.dropFirst(2))) }
+                else if category.hasPrefix("s:") { try await series(categoryID: String(category.dropFirst(2))) }
+            } else {
+                if options.movies { try await movies(categoryID: nil) }
+                if options.series { try await series(categoryID: nil) }
+            }
+            return rows
+        case .stalker(let portal, let mac, let options):
+            let session = try await StalkerSession.shared.session(portal: portal, mac: mac, http: self)
+            var rows: [JSONValue] = []
+            func ordered(type: String, categoryID: String, prefix: String) async throws {
+                // The portal pages its ordered list; read up to 20 pages of the
+                // one category asked for.
+                for page in 1...20 {
+                    let answer = try await stalkerCall(
+                        session: session, portal: portal, mac: mac,
+                        params: "type=\(type)&action=get_ordered_list&category=\(categoryID)&genre=*&sortby=added&fav=0&p=\(page)")
+                    let data = answer.object?["data"]?.array ?? []
+                    for row in data {
+                        guard let fields = row.object, let id = fields["id"]?.string,
+                              let name = fields["name"]?.string else { continue }
+                        let cmd = fields["cmd"]?.string ?? ""
+                        let play = cmd.isEmpty ? "" :
+                            StalkerSession.playAddress(portal: portal, mac: mac, cmd: cmd).absoluteString
+                        rows.append(.object([
+                            "vod_id": .string("\(prefix):\(id):\(play)"),
+                            "vod_name": .string(name),
+                            "vod_pic": .string(fields["screenshot_uri"]?.string ?? fields["logo"]?.string ?? ""),
+                            "vod_remarks": .string(""),
+                        ]))
+                    }
+                    let total = answer.object?["total_items"]?.int ?? data.count
+                    if data.isEmpty || rows.count >= total { break }
+                }
+            }
+            if let category {
+                if category.hasPrefix("m:") {
+                    try await ordered(type: "vod", categoryID: String(category.dropFirst(2)), prefix: "m")
+                } else if category.hasPrefix("s:") {
+                    try await ordered(type: "series", categoryID: String(category.dropFirst(2)), prefix: "s")
+                }
+            } else {
+                // Search walks the shown categories only.
+                for category in try await iptvVODCategories(source) {
+                    rows += try await iptvVODItems(source, category: category.id)
+                }
+                _ = options
+            }
+            return rows
+        }
+    }
+
+    /// One title's detail: a movie's single line, a series' seasons/episodes.
+    func iptvDetail(_ source: IPTVSource, id: String) async throws -> [String: JSONValue] {
+        let parts = id.split(separator: ":", maxSplits: 2).map(String.init)
+        guard parts.count >= 2 else { throw TVError.invalidURL }
+        switch source {
+        case .xtream(let server, let user, let pass, _):
+            func segment(_ text: String) -> String {
+                text.addingPercentEncoding(withAllowedCharacters: .alphanumerics.union(CharacterSet(charactersIn: "-._~"))) ?? text
+            }
+            if parts[0] == "m" {
+                let ext = parts.count > 2 ? parts[2] : "mp4"
+                var components = URLComponents(url: server, resolvingAgainstBaseURL: false)!
+                components.percentEncodedPath =
+                    (server.path.hasSuffix("/") ? String(server.path.dropLast()) : server.path)
+                    + "/movie/\(segment(user))/\(segment(pass))/\(segment(parts[1])).\(ext)"
+                let url = components.url?.absoluteString ?? ""
+                return ["vod_id": .string(id), "vod_name": .string(""),
+                        "vod_play_from": .string("Xtream"),
+                        "vod_play_url": .string(L10n.text("Play") + "$" + url)]
+            }
+            let answer = try await xtreamAPI(server: server, username: user, password: pass,
+                                             action: "get_series_info", extra: [("series_id", parts[1])])
+            let info = answer.object?["info"]?.object ?? [:]
+            let episodes = answer.object?["episodes"]?.object ?? [:]
+            var flags: [String] = [], groups: [String] = []
+            for season in episodes.keys.sorted(by: { (Int($0) ?? 0) < (Int($1) ?? 0) }) {
+                var lines: [String] = []
+                for episode in episodes[season]?.array ?? [] {
+                    guard let fields = episode.object, let episodeID = fields["id"]?.string else { continue }
+                    let ext = fields["container_extension"]?.string ?? "mp4"
+                    var components = URLComponents(url: server, resolvingAgainstBaseURL: false)!
+                    components.percentEncodedPath =
+                        (server.path.hasSuffix("/") ? String(server.path.dropLast()) : server.path)
+                        + "/series/\(segment(user))/\(segment(pass))/\(segment(episodeID)).\(ext)"
+                    let title = fields["title"]?.string
+                        ?? fields["episode_num"]?.string.map { L10n.text("Episode %@", $0) } ?? episodeID
+                    lines.append(title.replacingOccurrences(of: "$", with: " ")
+                        + "$" + (components.url?.absoluteString ?? ""))
+                }
+                if !lines.isEmpty {
+                    flags.append(L10n.text("Season %@", season))
+                    groups.append(lines.joined(separator: "#"))
+                }
+            }
+            return ["vod_id": .string(id),
+                    "vod_name": .string(info["name"]?.string ?? ""),
+                    "vod_pic": .string(info["cover"]?.string ?? ""),
+                    "vod_content": .string(info["plot"]?.string ?? ""),
+                    "vod_play_from": .string(flags.joined(separator: "$$$")),
+                    "vod_play_url": .string(groups.joined(separator: "$$$"))]
+        case .stalker:
+            // The play address rode in the id (create_link resolves it at play).
+            let play = parts.count > 2 ? parts[2] : ""
+            return ["vod_id": .string(id), "vod_name": .string(""),
+                    "vod_play_from": .string("Stalker"),
+                    "vod_play_url": .string(L10n.text("Play") + "$" + play)]
+        }
     }
 }

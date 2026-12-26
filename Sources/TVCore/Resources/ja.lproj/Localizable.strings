@@ -2863,3 +2863,17 @@
 "Its live channels join the Live section, grouped as the panel groups them." = "そのライブチャンネルはライブ欄に入り、パネルのグループ順に並びます。";
 
 "Username" = "ユーザー名";
+
+"Playlist Address" = "プレイリストアドレス";
+
+"Edit List" = "リストを編集";
+
+"Edit List After Loading" = "読み込み後にリストを編集";
+
+"List Password" = "リストパスワード";
+
+"Unchecked kinds are not loaded. A password-protected list is pulled with the list password." = "チェックされていない種類は読み込まれません。パスワード付きリストはリストパスワードで取得します。";
+
+"An M3U or TXT playlist, a TVBox subscription with live playlists, or an Xtream get.php link." = "M3U / TXT プレイリスト、ライブ付き TVBox 購読、または Xtream の get.php リンク。";
+
+"Hidden lists are not shown, and refresh only reads the shown ones." = "非表示のリストは表示されず、更新では表示中のものだけを読みます。";

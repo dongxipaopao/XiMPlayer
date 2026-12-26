@@ -2771,3 +2771,17 @@
 "Its live channels join the Live section, grouped as the panel groups them." = "它的直播頻道會進直播欄目，按面板的分組排列。";
 
 "Username" = "用戶名";
+
+"Playlist Address" = "播放列表地址";
+
+"Edit List" = "編輯列表";
+
+"Edit List After Loading" = "載入後編輯列表";
+
+"List Password" = "列表密碼";
+
+"Unchecked kinds are not loaded. A password-protected list is pulled with the list password." = "沒勾選的種類不載入。帶密碼的加密列表用列表密碼拉取。";
+
+"An M3U or TXT playlist, a TVBox subscription with live playlists, or an Xtream get.php link." = "M3U / TXT 直播列表、帶直播的 TVBox 訂閱，或 Xtream 的 get.php 連結。";
+
+"Hidden lists are not shown, and refresh only reads the shown ones." = "隱藏的列表不顯示，重新整理也只讀顯示的列表。";

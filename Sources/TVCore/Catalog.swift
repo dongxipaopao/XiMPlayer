@@ -341,6 +341,7 @@ public struct CatalogClient: Sendable {
         }
     }
     private func perform(_ params: [String: String]) async throws -> [String: JSONValue] {
+        if site.isIPTV { return try await HTTPClient.iptvRequest(site, params: params, http: http) }
         if site.isCloudFiles { return try await CloudFilesSource.request(site, params: params) }
         if site.isTelegram { return try await TelegramSource.request(site, params: params, http: http) }
         if site.isPanSou { return try await PanSouSource.request(site, params: params, http: http) }

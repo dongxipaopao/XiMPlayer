@@ -9,6 +9,7 @@ struct LiveTVView: View {
     @State private var address = ""
     @State private var listName = ""
     @State private var removing: SubscriptionEntry?
+    @State private var editingList: IPTVSource?
 
     private var playlists: [LiveSource] { store.subscription?.lives ?? [] }
 
@@ -52,6 +53,11 @@ struct LiveTVView: View {
             Label(L10n.text(hidden ? "Show" : "Hide"), systemImage: hidden ? "eye" : "eye.slash")
         }
         .accessibilityIdentifier("live.playlist.hide")
+        if let iptv = IPTVSource.parse(source.url) {
+            Button { editingList = iptv } label: {
+                Label(L10n.text("Edit List"), systemImage: "checklist")
+            }
+        }
         if let entry = ownSubscription(source) {
             // T443: fetch this list again; a failure keeps its last good copy.
             Button { Task { await store.refreshSubscription(entry) } } label: {
@@ -228,13 +234,15 @@ struct LiveTVView: View {
         #endif
         .task(id: (store.subscription?.lives ?? []).map(\.id)) { remember() }
         .tabTitle(L10n.text("Live TV"))
-        .alert(L10n.text("Add Live Playlist"), isPresented: $adding) {
-            TextField("https://…", text: $address).autocorrectionDisabled()
-            TextField(L10n.text("Name (optional)"), text: $listName)
-            Button(L10n.text("Cancel"), role: .cancel) { address = ""; listName = "" }
-            Button(L10n.text("Add")) { add(address, name: listName); address = ""; listName = "" }
-        } message: {
-            Text(L10n.text("The address of an M3U or TXT live playlist, or of a TVBox subscription that lists live playlists."))
+        .sheet(isPresented: $adding) {
+            AddLivePlaylistSheet { iptv in
+                // Loaded, and the list editor was left on: pop it now, as XiTV does.
+                if let iptv, iptv.options.editList { editingList = iptv }
+            }
+            .environment(store)
+        }
+        .sheet(item: $editingList) { iptv in
+            EditIPTVListSheet(source: iptv).environment(store)
         }
         .confirmationDialog(removing.map { L10n.text("Remove the playlist %@?", $0.title) } ?? "",
                             isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }), titleVisibility: .visible) {
@@ -986,3 +994,216 @@ struct TVTopRowBar<Row: View>: ViewModifier {
     }
 }
 #endif
+
+extension IPTVSource: Identifiable {
+    public var id: String { address.absoluteString }
+}
+
+/// Adding a live list, the only place Xtream/Stalker live (R53, as XiTV):
+/// a playlist address (an Xtream get.php m3u_plus link reads as the account),
+/// an Xtream server with username/password, or a Stalker portal with its MAC.
+/// Live/movies/series loading and the list editor are checkboxes; an
+/// encrypted list is pulled with the list password, 0000 by default.
+struct AddLivePlaylistSheet: View {
+    @Environment(Store.self) private var store
+    @Environment(\.dismiss) private var dismiss
+    var onAdded: (IPTVSource?) -> Void = { _ in }
+    @State private var kind = 0   // 0 address, 1 Xtream, 2 Stalker
+    @State private var address = ""
+    @State private var server = ""
+    @State private var username = ""
+    @State private var password = ""
+    @State private var mac = ""
+    @State private var name = ""
+    @State private var live = true
+    @State private var movies = true
+    @State private var series = true
+    @State private var editList = true
+    @State private var listPassword = "0000"
+    @State private var busy = false
+
+    private var options: IPTVSource.Options {
+        var options = IPTVSource.Options()
+        options.live = live; options.movies = movies; options.series = series
+        options.editList = editList
+        options.listPassword = listPassword.trimmingCharacters(in: .whitespaces).isEmpty
+            ? "0000" : listPassword.trimmingCharacters(in: .whitespaces)
+        return options
+    }
+    /// The Xtream/Stalker source the form describes, when it describes one.
+    private var iptv: IPTVSource? {
+        switch kind {
+        case 1:
+            return IPTVSource.xtream(server: server, username: username, password: password)?
+                .with(options: options)
+        case 2:
+            return IPTVSource.stalker(portal: server, mac: mac)?.with(options: options)
+        default:
+            // A get.php / player_api.php / portal?mac= address is the account.
+            let typed = address.trimmingCharacters(in: .whitespacesAndNewlines)
+            let url = URL(string: typed) ?? (try? WebAddress.resolve(typed: typed))
+            return url.flatMap(IPTVSource.parse)?.with(options: options)
+        }
+    }
+    private var canAdd: Bool {
+        guard !busy, !store.importing else { return false }
+        if kind == 0 { return !address.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        return iptv != nil
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    Picker(L10n.text("Type"), selection: $kind) {
+                        Text(L10n.text("Playlist Address")).tag(0)
+                        Text("Xtream").tag(1)
+                        Text("Stalker").tag(2)
+                    }.pickerStyle(.segmented).labelsHidden()
+                    if kind == 0 {
+                        TextField("https://…", text: $address)
+                            .autocorrectionDisabled()
+                            #if !os(tvOS)
+                            .textInputAutocapitalization(.never).keyboardType(.URL)
+                            #endif
+                    } else if kind == 1 {
+                        TextField(L10n.text("Server (host:port)"), text: $server)
+                            .autocorrectionDisabled()
+                            #if !os(tvOS)
+                            .textInputAutocapitalization(.never).keyboardType(.URL)
+                            #endif
+                        TextField(L10n.text("Username"), text: $username)
+                            .autocorrectionDisabled()
+                            #if !os(tvOS)
+                            .textInputAutocapitalization(.never)
+                            #endif
+                        SecureField(L10n.text("Password"), text: $password)
+                    } else {
+                        TextField(L10n.text("Portal (host:port/c)"), text: $server)
+                            .autocorrectionDisabled()
+                            #if !os(tvOS)
+                            .textInputAutocapitalization(.never).keyboardType(.URL)
+                            #endif
+                        TextField("MAC (00:1A:79:…)", text: $mac)
+                            .autocorrectionDisabled()
+                            #if !os(tvOS)
+                            .textInputAutocapitalization(.characters)
+                            #endif
+                    }
+                    TextField(L10n.text("Name (optional)"), text: $name)
+                } footer: {
+                    if let error = store.importError { Text(error).foregroundStyle(Brand.amber) }
+                    else {
+                        Text(L10n.text("An M3U or TXT playlist, a TVBox subscription with live playlists, or an Xtream get.php link."))
+                    }
+                }
+                Section {
+                    Toggle(L10n.text("Live"), isOn: $live)
+                    Toggle(L10n.text("Movies"), isOn: $movies)
+                    Toggle(L10n.text("Series"), isOn: $series)
+                    Toggle(L10n.text("Edit List After Loading"), isOn: $editList)
+                    HStack {
+                        Text(L10n.text("List Password"))
+                        Spacer()
+                        TextField("0000", text: $listPassword)
+                            .multilineTextAlignment(.trailing)
+                            .autocorrectionDisabled()
+                            #if !os(tvOS)
+                            .keyboardType(.numberPad)
+                            #endif
+                    }
+                } footer: {
+                    Text(L10n.text("Unchecked kinds are not loaded. A password-protected list is pulled with the list password."))
+                }
+            }
+            .navigationTitle(L10n.text("Add Live Playlist"))
+            #if !os(tvOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(L10n.text("Cancel")) { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    if busy || store.importing { ProgressView() }
+                    else { Button(L10n.text("Add"), action: add).fontWeight(.semibold).disabled(!canAdd) }
+                }
+            }
+        }
+    }
+
+    private func add() {
+        guard canAdd else { return }
+        busy = true
+        let source = iptv
+        let typed = source?.address.absoluteString
+            ?? address.trimmingCharacters(in: .whitespacesAndNewlines)
+        Task {
+            await store.importSubscription(address: typed, name: name)
+            busy = false
+            if store.importError == nil {
+                dismiss()
+                onAdded(source)
+            }
+        }
+    }
+}
+
+/// The list editor that pops after an Xtream/Stalker source loads (and from
+/// its long-press menu later): every live group and movie/series category
+/// with a switch, hide/show all; hidden lists are not shown or refreshed.
+struct EditIPTVListSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    let source: IPTVSource
+    @State private var rows: [IPTVSource.ListRow] = []
+    @State private var hidden: Set<String> = []
+    @State private var loading = true
+    @State private var error: String?
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                if loading {
+                    HStack { ProgressView(); Text(L10n.text("Loading channels…")) }
+                } else if let error {
+                    Text(error).foregroundStyle(Brand.amber)
+                } else {
+                    Section {
+                        HStack {
+                            Button(L10n.text("Hide All")) { hidden = Set(rows.map(\.id)) }
+                            Spacer()
+                            Button(L10n.text("Show All")) { hidden = [] }
+                        }
+                        ForEach(rows) { row in
+                            Toggle(row.title, isOn: Binding(
+                                get: { !hidden.contains(row.id) },
+                                set: { shown in
+                                    if shown { hidden.remove(row.id) } else { hidden.insert(row.id) }
+                                }))
+                        }
+                    } footer: {
+                        Text(L10n.text("Hidden lists are not shown, and refresh only reads the shown ones."))
+                    }
+                }
+            }
+            .navigationTitle(L10n.text("Edit List"))
+            #if !os(tvOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(L10n.text("Done")) {
+                        IPTVEditStore.setHidden(hidden, for: source.address.absoluteString)
+                        dismiss()
+                    }.fontWeight(.semibold)
+                }
+            }
+        }
+        .task {
+            hidden = IPTVEditStore.hidden(for: source.address.absoluteString)
+            do { rows = try await source.listRows(http: HTTPClient()) }
+            catch { self.error = error.localizedDescription }
+            loading = false
+        }
+    }
+}

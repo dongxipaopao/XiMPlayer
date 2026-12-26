@@ -1864,68 +1864,27 @@ struct AddSubscriptionSheet: View {
     @Environment(\.dismiss) private var dismiss
     @FocusState private var focused: Bool
     @State private var choosesFile = false
-    // R52: an Xtream account / Stalker portal is added with its own fields;
-    // the subscription form is the default and unchanged.
-    @State private var kind = 0   // 0 subscription, 1 Xtream, 2 Stalker
-    @State private var iptvServer = ""
-    @State private var iptvUser = ""
-    @State private var iptvPassword = ""
-    @State private var iptvMAC = ""
-    private var iptv: IPTVSource? {
-        switch kind {
-        case 1: return IPTVSource.xtream(server: iptvServer, username: iptvUser, password: iptvPassword)
-        case 2: return IPTVSource.stalker(portal: iptvServer, mac: iptvMAC)
-        default: return nil
-        }
-    }
-    private var canAdd: Bool {
-        guard !store.importing else { return false }
-        return kind == 0
-            ? !store.subscriptionAddress.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            : iptv != nil
-    }
+    private var canAdd: Bool { !store.importing && !store.subscriptionAddress.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
     var body: some View {
         @Bindable var store = store
         NavigationStack {
             Form { Group {
                 Section {
-                    Picker(L10n.text("Type"), selection: $kind) {
-                        Text(L10n.text("Subscription")).tag(0)
-                        Text("Xtream").tag(1)
-                        Text("Stalker").tag(2)
-                    }.pickerStyle(.segmented).labelsHidden()
-                    if kind == 0 {
-                        TextField(L10n.text("Subscription URL (TVBox JSON, M3U or TXT)"), text: $store.subscriptionAddress, prompt: Text(L10n.text("Subscription URL (TVBox JSON, M3U or TXT)")))
-                            .labelsHidden()
-                            .autocorrectionDisabled()
-                            .textInputAutocapitalization(.never).keyboardType(.URL)
-                            .submitLabel(.done)
-                            .focused($focused)
-                            .onSubmit(add)
-                    } else if kind == 1 {
-                        TextField(L10n.text("Server (host:port)"), text: $iptvServer, prompt: Text(L10n.text("Server (host:port)")))
-                            .labelsHidden().autocorrectionDisabled()
-                            .textInputAutocapitalization(.never).keyboardType(.URL)
-                        TextField(L10n.text("Username"), text: $iptvUser, prompt: Text(L10n.text("Username")))
-                            .labelsHidden().autocorrectionDisabled().textInputAutocapitalization(.never)
-                        SecureField(L10n.text("Password"), text: $iptvPassword, prompt: Text(L10n.text("Password")))
-                            .labelsHidden()
-                    } else {
-                        TextField(L10n.text("Portal (host:port/c)"), text: $iptvServer, prompt: Text(L10n.text("Portal (host:port/c)")))
-                            .labelsHidden().autocorrectionDisabled()
-                            .textInputAutocapitalization(.never).keyboardType(.URL)
-                        TextField("MAC (00:1A:79:…)", text: $iptvMAC, prompt: Text("MAC (00:1A:79:…)"))
-                            .labelsHidden().autocorrectionDisabled().textInputAutocapitalization(.characters)
-                    }
+                    TextField(L10n.text("Subscription URL (TVBox JSON, M3U or TXT)"), text: $store.subscriptionAddress, prompt: Text(L10n.text("Subscription URL (TVBox JSON, M3U or TXT)")))
+                        .labelsHidden()
+                        .autocorrectionDisabled()
+                        .textInputAutocapitalization(.never).keyboardType(.URL)
+                        .submitLabel(.done)
+                        .focused($focused)
+                        .onSubmit(add)
                     TextField(L10n.text("Name (optional)"), text: $store.subscriptionName, prompt: Text(L10n.text("Name (optional)")))
                         .labelsHidden()
                         .submitLabel(.done)
                         .onSubmit(add)
                 } footer: {
                     if let error = store.importError { Text(error).foregroundStyle(Brand.amber) }
-                    else if kind == 0 { Text(L10n.text("Paste the address of a TVBox JSON subscription, an M3U or TXT live playlist, or an AList server.")) }
-                    else { Text(L10n.text("Its live channels join the Live section, grouped as the panel groups them.")) }
+                    else { Text(L10n.text("Paste the address of a TVBox JSON subscription, an M3U or TXT live playlist, or an AList server.")) }
                 }
                 Section {
                     Button { choosesFile = true } label: {
@@ -1964,10 +1923,6 @@ struct AddSubscriptionSheet: View {
 
     private func add() {
         guard canAdd else { return }
-        if kind != 0 {
-            guard let iptv else { return }
-            store.subscriptionAddress = iptv.address.absoluteString
-        }
         Task {
             await store.importSubscription()
             if store.importError == nil { dismiss() }
@@ -3371,43 +3326,14 @@ struct TVAddSubscriptionPage: View {
     @Environment(Store.self) private var store
     @Environment(\.dismiss) private var dismiss
     @State private var receiving = false
-    // R52: Xtream / Stalker fields beside the subscription address; the
-    // subscription form is the default and unchanged.
-    @State private var kind = 0   // 0 subscription, 1 Xtream, 2 Stalker
-    @State private var iptvServer = ""
-    @State private var iptvUser = ""
-    @State private var iptvPassword = ""
-    @State private var iptvMAC = ""
-    private var iptv: IPTVSource? {
-        switch kind {
-        case 1: return IPTVSource.xtream(server: iptvServer, username: iptvUser, password: iptvPassword)
-        case 2: return IPTVSource.stalker(portal: iptvServer, mac: iptvMAC)
-        default: return nil
-        }
-    }
     var body: some View {
         @Bindable var store = store
-        let empty = kind == 0
-            ? store.subscriptionAddress.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            : iptv == nil
+        let empty = store.subscriptionAddress.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         TVSettingsSubpage(symbol: "plus.rectangle.on.rectangle", title: L10n.text("Add Subscription")) {
             TVSettingsSection(title: L10n.text("Subscription"), footer: store.importError ?? store.notice) {
-                ForEach([(0, L10n.text("Subscription")), (1, "Xtream"), (2, "Stalker")], id: \.0) { value, title in
-                    TVSettingsAction(title: title + (kind == value ? " ✓" : "")) { kind = value }
-                }
-                if kind == 0 {
-                    TVSettingsField(title: L10n.text("Subscription URL (TVBox JSON, M3U or TXT)"), text: $store.subscriptionAddress)
-                } else if kind == 1 {
-                    TVSettingsField(title: L10n.text("Server (host:port)"), text: $iptvServer)
-                    TVSettingsField(title: L10n.text("Username"), text: $iptvUser)
-                    TVSettingsField(title: L10n.text("Password"), text: $iptvPassword)
-                } else {
-                    TVSettingsField(title: L10n.text("Portal (host:port/c)"), text: $iptvServer)
-                    TVSettingsField(title: "MAC (00:1A:79:…)", text: $iptvMAC)
-                }
+                TVSettingsField(title: L10n.text("Subscription URL (TVBox JSON, M3U or TXT)"), text: $store.subscriptionAddress)
                 TVSettingsField(title: L10n.text("Name (optional)"), text: $store.subscriptionName)
                 TVSettingsAction(title: store.importing ? L10n.text("Importing…") : L10n.text("Add Subscription"), busy: store.importing) {
-                    if kind != 0, let iptv { store.subscriptionAddress = iptv.address.absoluteString }
                     Task {
                         let before = store.subscriptions.count
                         await store.importSubscription()

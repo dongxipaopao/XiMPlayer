@@ -8,7 +8,8 @@ import Testing
     #expect(stored == .xtream(server: URL(string: "http://panel.example.com:8080")!,
                               username: "u1", password: "p1"))
     #expect(stored.address.absoluteString ==
-            "xtream://panel.example.com:8080?username=u1&password=p1")
+            "xtream://panel.example.com:8080?username=u1&password=p1&vod=movies,series&pwd=0000")
+    #expect(IPTVSource.parse(stored.address) == stored)
     // A pasted player_api.php address is the same account.
     let pasted = try #require(IPTVSource.parse(
         URL(string: "http://panel.example.com:8080/player_api.php?username=u1&password=p1")!))
@@ -17,9 +18,9 @@ import Testing
     #expect(IPTVSource.xtream(server: "panel.example.com:8080", username: "u1", password: "p1") == stored)
     #expect(IPTVSource.xtream(server: "http://panel.example.com:8080/player_api.php",
                               username: "u1", password: "p1") == stored)
-    // An Xtream get.php M3U address stays the playlist it always was.
+    // An Xtream get.php M3U subscription link is the account itself.
     #expect(IPTVSource.parse(URL(string:
-        "http://panel.example.com:8080/get.php?username=u1&password=p1&type=m3u_plus")!) == nil)
+        "http://panel.example.com:8080/get.php?username=u1&password=p1&type=m3u_plus")!) == stored)
     #expect(IPTVSource.xtream(server: "panel.example.com:8080", username: "", password: "p1") == nil)
 }
 
@@ -68,7 +69,8 @@ import Testing
     let source = try #require(IPTVSource.xtream(server: "panel.example.com:8080",
                                                 username: "u1", password: "p1"))
     let subscription = source.subscription()
-    #expect(subscription.sites.isEmpty)
+    #expect(subscription.sites.count == 1)
+    #expect(subscription.sites[0].isIPTV)
     #expect(subscription.lives.count == 1)
     #expect(subscription.lives[0].url == source.address)
     #expect(IPTVSource.parse(subscription.lives[0].url) == source)

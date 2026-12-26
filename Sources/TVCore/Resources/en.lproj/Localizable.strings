@@ -2778,3 +2778,17 @@
 "Its live channels join the Live section, grouped as the panel groups them." = "Its live channels join the Live section, grouped as the panel groups them.";
 
 "Username" = "Username";
+
+"Playlist Address" = "Playlist Address";
+
+"Edit List" = "Edit List";
+
+"Edit List After Loading" = "Edit List After Loading";
+
+"List Password" = "List Password";
+
+"Unchecked kinds are not loaded. A password-protected list is pulled with the list password." = "Unchecked kinds are not loaded. A password-protected list is pulled with the list password.";
+
+"An M3U or TXT playlist, a TVBox subscription with live playlists, or an Xtream get.php link." = "An M3U or TXT playlist, a TVBox subscription with live playlists, or an Xtream get.php link.";
+
+"Hidden lists are not shown, and refresh only reads the shown ones." = "Hidden lists are not shown, and refresh only reads the shown ones.";

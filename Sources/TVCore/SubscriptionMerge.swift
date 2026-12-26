@@ -192,8 +192,27 @@ extension HTTPClient {
         }
         // A public Telegram channel's address is a subscription of its own; its page is not fetched as one.
         if let channel = TelegramSource.channel(url) { return .subscription(TelegramSource.subscription(channel, origin: url)) }
-        let (data, finalURL) = try await get(url, headers: ["User-Agent": Self.subscriptionUserAgent].merging(headers) { $1 },
+        let (data, finalURL): (Data, URL)
+        do {
+            (data, finalURL) = try await get(url, headers: ["User-Agent": Self.subscriptionUserAgent].merging(headers) { $1 },
                                              fresh: fresh, limit: Self.subscriptionLimit)
+        } catch TVError.http(let code) where code == 401 || code == 403 {
+            // A password-protected (encrypted) list is pulled with 0000, the
+            // password these lists ship with, as XiTV does: as the password
+            // query and as basic auth, whichever the server asks for.
+            var parts = URLComponents(url: url, resolvingAgainstBaseURL: false)!
+            var items = parts.queryItems ?? []
+            if !items.contains(where: { ["password", "pass", "pwd"].contains($0.name.lowercased()) }) {
+                items.append(URLQueryItem(name: "password", value: "0000"))
+            }
+            parts.queryItems = items
+            let retry = parts.url ?? url
+            let basic = Data(":0000".utf8).base64EncodedString()
+            (data, finalURL) = try await get(retry, headers: ["User-Agent": Self.subscriptionUserAgent,
+                                                              "Authorization": "Basic " + basic]
+                                                .merging(headers) { $1 },
+                                             fresh: fresh, limit: Self.subscriptionLimit)
+        }
         if let bundle = CatPawOpen.bundle(data, at: finalURL) { return .subscription(try await CatPawOpen.subscription(bundle: bundle, origin: finalURL, http: self)) }
         if let servers = AListServer.list(from: data) { return .alist(servers) }
         if let entries = Subscription.directory(data, origin: finalURL) { return .directory(entries) }
