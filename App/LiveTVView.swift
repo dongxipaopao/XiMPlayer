@@ -564,7 +564,7 @@ struct TVLiveChannelsPanel: View {
                             .accessibilityIdentifier("live.panel.group")
                     }
                 }
-            }.frame(width: 240)
+            }.frame(width: 240).tvFocusSection()
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
                     ForEach(renderedChannels) { channel in
@@ -575,7 +575,7 @@ struct TVLiveChannelsPanel: View {
                         .accessibilityIdentifier("live.panel.channel")
                     }
                 }
-            }.frame(width: 440)
+            }.frame(width: 440).tvFocusSection()
         }
         .frame(width: 728, height: 560)
         .padding(24)
@@ -688,6 +688,25 @@ struct LiveRail: View {
         guard let index = store.liveList.firstIndex(where: { $0.id == channelID }) else { return }
         if index < windowStart || index >= windowStart + Self.windowSize { centreWindow(on: index) }
     }
+    /// R50: the group column gets the same window as the channels. With hundreds of
+    /// groups the row Right aims at was not rendered, the focus assignment was
+    /// rejected and focus stayed on the channel — Right could not cross over.
+    @State private var groupWindowStart = 0
+    private var renderedGroups: [String] {
+        let list = groups
+        guard list.count > Self.windowSize else { return list }
+        let start = min(max(0, groupWindowStart), list.count - Self.windowSize)
+        return Array(list[start..<(start + Self.windowSize)])
+    }
+    private func centreGroupWindow(on index: Int) {
+        let count = groups.count
+        guard count > Self.windowSize else { groupWindowStart = 0; return }
+        groupWindowStart = min(max(0, index - Self.windowSize / 2), count - Self.windowSize)
+    }
+    private func ensureGroupWindowContains(_ name: String) {
+        guard let index = groups.firstIndex(of: name) else { return }
+        if index < groupWindowStart || index >= groupWindowStart + Self.windowSize { centreGroupWindow(on: index) }
+    }
 
     private var groups: [String] { store.liveGroups }
     private func touch() { lastTouch = Date() }
@@ -713,53 +732,55 @@ struct LiveRail: View {
         DispatchQueue.main.async { if let target = channelTarget { focusChannel(target) } }
     }
     /// Focuses a channel row by id. A lazy list does not render an off-screen row, and focusing an unrendered row
-    /// fails silently; the nil-focus recovery then put the focus back on the group column, so Left could not return
-    /// to the channels (the user's report). Try at once; when the row is not rendered, scroll it on screen and retry.
-    private func focusChannel(_ target: String, attempts: Int = 3) {
+    /// fails silently — focus then stays on the old row (not nil), so a retry that only runs while focus is nil
+    /// abandons the crossing and Left/Right can never leave the column (the user's report). Scroll the row on
+    /// screen and keep assigning until it lands, bounded; a crossing the other way cancels this one.
+    private func focusChannel(_ target: String) {
         touch()
         ensureWindowContains(String(target.dropFirst(2)))
+        pendingGroupFocus = nil
         pendingChannelFocus = target
         focus = target
         Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(120))
-            guard pendingChannelFocus == target else { return }
-            if focus == target { pendingChannelFocus = nil; return }
-            guard focus == nil else { pendingChannelFocus = nil; return }
-            withAnimation { channelProxy?.scrollTo(String(target.dropFirst(2)), anchor: .center) }
-            try? await Task.sleep(for: .milliseconds(300))
-            guard pendingChannelFocus == target, focus == nil || focus == target else { return }
-            pendingChannelFocus = nil
-            focus = target
-            if attempts > 1 {
+            for _ in 0..<5 {
                 try? await Task.sleep(for: .milliseconds(150))
-                if focus != target, pendingChannelFocus == nil { focusChannel(target, attempts: attempts - 1) }
+                guard pendingChannelFocus == target else { return }
+                if focus == target { pendingChannelFocus = nil; return }
+                channelProxy?.scrollTo(String(target.dropFirst(2)), anchor: .center)
+                try? await Task.sleep(for: .milliseconds(150))
+                guard pendingChannelFocus == target else { return }
+                focus = target
             }
+            try? await Task.sleep(for: .milliseconds(150))
+            if pendingChannelFocus == target { pendingChannelFocus = nil }
         }
     }
 
-    /// Focuses a category row by name, scrolling it on screen first when the lazy list has not rendered it:
-    /// a plain `focus =` on an off-screen category failed silently, the nil-focus recovery put focus back on
-    /// the channels, and Right (swipe or button) could never reach the categories on the right.
-    private func focusGroup(_ target: String, attempts: Int = 3) {
+    /// Focuses a category row by name, same crossing as `focusChannel`: window the
+    /// group column on the target first so its row is rendered, scroll it on screen
+    /// without animation (an animated scroll raced the assignment), then keep
+    /// assigning until it lands instead of giving up while focus sits on a channel.
+    private func focusGroup(_ target: String) {
         touch()
         pinned = nil
+        if target != "g:" { ensureGroupWindowContains(String(target.dropFirst(2))) }
+        pendingChannelFocus = nil
         pendingGroupFocus = target
-        withAnimation { groupProxy?.scrollTo(target, anchor: .center) }
+        groupProxy?.scrollTo(target, anchor: .center)
         focus = target
         Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(200))
-            guard pendingGroupFocus == target else { return }
-            if focus == target { pendingGroupFocus = nil; return }
-            guard focus == nil else { pendingGroupFocus = nil; return }
-            withAnimation { groupProxy?.scrollTo(target, anchor: .center) }
-            try? await Task.sleep(for: .milliseconds(300))
-            guard pendingGroupFocus == target, focus == nil || focus == target else { return }
-            pendingGroupFocus = nil
-            focus = target
-            if attempts > 1 {
+            for _ in 0..<5 {
                 try? await Task.sleep(for: .milliseconds(150))
-                if focus != target, pendingGroupFocus == nil { focusGroup(target, attempts: attempts - 1) }
+                guard pendingGroupFocus == target else { return }
+                if focus == target { pendingGroupFocus = nil; return }
+                if target != "g:" { ensureGroupWindowContains(String(target.dropFirst(2))) }
+                groupProxy?.scrollTo(target, anchor: .center)
+                try? await Task.sleep(for: .milliseconds(150))
+                guard pendingGroupFocus == target else { return }
+                focus = target
             }
+            try? await Task.sleep(for: .milliseconds(150))
+            if pendingGroupFocus == target { pendingGroupFocus = nil }
         }
     }
 
@@ -798,7 +819,7 @@ struct LiveRail: View {
                                 Button { pick(nil) } label: { RailLabel(text: L10n.text("All"), width: groupColumn - 68) }
                                     .font(.callout).buttonStyle(RailRowStyle())
                                     .accessibilityIdentifier("live.rail.group").focused($focus, equals: "g:").id("g:")
-                                ForEach(groups, id: \.self) { name in
+                                ForEach(renderedGroups, id: \.self) { name in
                                     Button { pick(name) } label: { RailLabel(text: name.isEmpty ? L10n.text("Ungrouped") : name, width: groupColumn - 68) }
                                         .font(.callout).buttonStyle(RailRowStyle())
                                         .accessibilityIdentifier("live.rail.group").focused($focus, equals: "g:" + name).id("g:" + name)
@@ -836,6 +857,8 @@ struct LiveRail: View {
             if let id = store.playing?.id, let current = store.liveAll.first(where: { $0.id == id }) {
                 if store.liveGroup != current.group { store.liveGroup = current.group }
                 ensureWindowContains(id)
+                // R50: the group Right aims at must already be rendered when pressed.
+                if let index = groups.firstIndex(of: current.group) { centreGroupWindow(on: index) }
                 focusChannel("c:" + id)
             }
         }
@@ -861,6 +884,11 @@ struct LiveRail: View {
                let index = store.liveList.firstIndex(where: { "c:" + $0.id == new }),
                index < windowStart + 24 || index >= windowStart + Self.windowSize - 24 {
                 centreWindow(on: index)
+            }
+            if let new, new.hasPrefix("g:"), new != "g:",
+               let index = groups.firstIndex(of: String(new.dropFirst(2))),
+               index < groupWindowStart + 24 || index >= groupWindowStart + Self.windowSize - 24 {
+                centreGroupWindow(on: index)
             }
             if let new, let pinned, new != pinned, new.hasPrefix("c:"), Date().timeIntervalSince(pinnedAt) < 1.5,
                Date().timeIntervalSince(lastPress) > 0.6 {
