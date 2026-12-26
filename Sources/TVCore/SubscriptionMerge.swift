@@ -184,6 +184,12 @@ extension HTTPClient {
     /// becomes the one its source runs. Adding a script again is how people get its new version (#1431).
     public func subscriptionImport(_ address: URL, fresh: Bool = false) async throws -> SubscriptionImport {
         let (url, headers) = Subscription.headerSuffix(address)
+        // R52: an Xtream account / Stalker portal is a live source of its own;
+        // the account is verified, its channels load when it is opened.
+        if let iptv = IPTVSource.parse(url) {
+            try await iptvVerify(iptv)
+            return .subscription(iptv.subscription())
+        }
         // A public Telegram channel's address is a subscription of its own; its page is not fetched as one.
         if let channel = TelegramSource.channel(url) { return .subscription(TelegramSource.subscription(channel, origin: url)) }
         let (data, finalURL) = try await get(url, headers: ["User-Agent": Self.subscriptionUserAgent].merging(headers) { $1 },

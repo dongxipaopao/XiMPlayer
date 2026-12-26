@@ -36,6 +36,7 @@ public struct HTTPClient: Sendable {
         }
     }
     public func subscription(_ url: URL) async throws -> Subscription {
+        if let iptv = IPTVSource.parse(url) { try await iptvVerify(iptv); return iptv.subscription() }
         if let channel = TelegramSource.channel(url) { return TelegramSource.subscription(channel, origin: url) }
         let (data, finalURL) = try await get(url, headers: ["User-Agent": Self.subscriptionUserAgent])
         if let bundle = CatPawOpen.bundle(data, at: finalURL) { return try await CatPawOpen.subscription(bundle: bundle, origin: finalURL, http: self) }

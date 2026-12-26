@@ -244,6 +244,9 @@ import TVCore
     /// for a playlist channel, a direct address, a channel not in the live
     /// list on screen, or a spider that answers with the line itself.
     func resolvedLiveChannel(_ channel: Channel) async -> Channel? {
+        // R52: a Stalker channel resolves through create_link at play time,
+        // wherever it was tapped (the live list, a favorite, resume).
+        if let stalker = await HTTPClient().resolvedStalkerChannel(channel) { return stalker }
         guard channel.historyContext == nil, let client = liveSpiderClient,
               CatalogClient.isSpiderProxyLine(channel.url),
               liveIDs.contains(channel.id) || liveAll.contains(where: {
@@ -1271,7 +1274,14 @@ import TVCore
             }
         }
         do {
-            let url = try WebAddress.resolve(typed: typed)
+            // R52: xtream:// / stalker:// addresses (the add form builds them)
+            // are not web addresses; everything else resolves as before.
+            let url: URL
+            if let iptv = URL(string: typed).flatMap(IPTVSource.parse) {
+                url = iptv.address
+            } else {
+                url = try WebAddress.resolve(typed: typed)
+            }
             switch try await http.subscriptionImport(url, fresh: true) {
             case .subscription(let value):
                 let title = (address == nil ? subscriptionName : (name ?? "")).trimmingCharacters(in: .whitespacesAndNewlines)

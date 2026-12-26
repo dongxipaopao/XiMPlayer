@@ -2749,3 +2749,25 @@
 "Previous picture" = "上一張";
 
 "Next picture" = "下一張";
+
+"The Xtream server did not answer as an Xtream panel. Check the server address." = "Xtream 伺服器沒有按 Xtream 面板應答，檢查伺服器地址。";
+
+"The Xtream server refused this username or password." = "Xtream 伺服器拒絕了這個用戶名或密碼。";
+
+"This Xtream account is %@." = "這個 Xtream 賬號狀態：%@。";
+
+"The Xtream server returned no channel list." = "Xtream 伺服器沒有返回頻道列表。";
+
+"The portal did not answer as a Stalker portal. Check the portal address and MAC." = "門戶沒有按 Stalker 門戶應答，檢查門戶地址和 MAC。";
+
+"The portal refused this MAC address." = "門戶拒絕了這個 MAC 地址。";
+
+"The portal gave no playable address for this channel." = "門戶沒有給出這個頻道可播放的地址。";
+
+"Server (host:port)" = "伺服器（主機:端口）";
+
+"Portal (host:port/c)" = "門戶（主機:端口/c）";
+
+"Its live channels join the Live section, grouped as the panel groups them." = "它的直播頻道會進直播欄目，按面板的分組排列。";
+
+"Username" = "用戶名";

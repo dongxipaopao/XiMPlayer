@@ -2814,3 +2814,25 @@
 "Previous picture" = "上一张";
 
 "Next picture" = "下一张";
+
+"The Xtream server did not answer as an Xtream panel. Check the server address." = "Xtream 服务器没有按 Xtream 面板应答，检查服务器地址。";
+
+"The Xtream server refused this username or password." = "Xtream 服务器拒绝了这个用户名或密码。";
+
+"This Xtream account is %@." = "这个 Xtream 账号状态：%@。";
+
+"The Xtream server returned no channel list." = "Xtream 服务器没有返回频道列表。";
+
+"The portal did not answer as a Stalker portal. Check the portal address and MAC." = "门户没有按 Stalker 门户应答，检查门户地址和 MAC。";
+
+"The portal refused this MAC address." = "门户拒绝了这个 MAC 地址。";
+
+"The portal gave no playable address for this channel." = "门户没有给出这个频道可播放的地址。";
+
+"Server (host:port)" = "服务器（主机:端口）";
+
+"Portal (host:port/c)" = "门户（主机:端口/c）";
+
+"Its live channels join the Live section, grouped as the panel groups them." = "它的直播频道会进直播栏目，按面板的分组排列。";
+
+"Username" = "用户名";

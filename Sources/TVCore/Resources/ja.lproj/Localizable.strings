@@ -2841,3 +2841,25 @@
 "Previous picture" = "前の画像";
 
 "Next picture" = "次の画像";
+
+"The Xtream server did not answer as an Xtream panel. Check the server address." = "Xtream サーバーが Xtream パネルとして応答しませんでした。サーバーアドレスを確認してください。";
+
+"The Xtream server refused this username or password." = "Xtream サーバーがこのユーザー名またはパスワードを拒否しました。";
+
+"This Xtream account is %@." = "この Xtream アカウントの状態：%@。";
+
+"The Xtream server returned no channel list." = "Xtream サーバーがチャンネルリストを返しませんでした。";
+
+"The portal did not answer as a Stalker portal. Check the portal address and MAC." = "ポータルが Stalker ポータルとして応答しませんでした。ポータルアドレスと MAC を確認してください。";
+
+"The portal refused this MAC address." = "ポータルがこの MAC アドレスを拒否しました。";
+
+"The portal gave no playable address for this channel." = "ポータルがこのチャンネルの再生可能なアドレスを返しませんでした。";
+
+"Server (host:port)" = "サーバー（ホスト:ポート）";
+
+"Portal (host:port/c)" = "ポータル（ホスト:ポート/c）";
+
+"Its live channels join the Live section, grouped as the panel groups them." = "そのライブチャンネルはライブ欄に入り、パネルのグループ順に並びます。";
+
+"Username" = "ユーザー名";

@@ -2756,3 +2756,25 @@
 "Previous picture" = "Previous picture";
 
 "Next picture" = "Next picture";
+
+"The Xtream server did not answer as an Xtream panel. Check the server address." = "The Xtream server did not answer as an Xtream panel. Check the server address.";
+
+"The Xtream server refused this username or password." = "The Xtream server refused this username or password.";
+
+"This Xtream account is %@." = "This Xtream account is %@.";
+
+"The Xtream server returned no channel list." = "The Xtream server returned no channel list.";
+
+"The portal did not answer as a Stalker portal. Check the portal address and MAC." = "The portal did not answer as a Stalker portal. Check the portal address and MAC.";
+
+"The portal refused this MAC address." = "The portal refused this MAC address.";
+
+"The portal gave no playable address for this channel." = "The portal gave no playable address for this channel.";
+
+"Server (host:port)" = "Server (host:port)";
+
+"Portal (host:port/c)" = "Portal (host:port/c)";
+
+"Its live channels join the Live section, grouped as the panel groups them." = "Its live channels join the Live section, grouped as the panel groups them.";
+
+"Username" = "Username";
