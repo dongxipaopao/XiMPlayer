@@ -98,10 +98,17 @@ import TVCore
     /// Kept as stored values, rebuilt only when the list or the group changes: `Channel.id` builds a string from the
     /// address, so scanning a list of thousands on every view update (as a computed property did) made the player and
     /// the lists slow on a long playlist.
+    /// R54: an Xtream/Stalker source opened by groups (Air Client shape):
+    /// `liveAll` holds only the opened group's channels, while the group
+    /// list is the panel's whole shown list. Picking another group reads
+    /// that group then (`pickLiveGroup`); nil for an ordinary playlist.
+    @ObservationIgnored var liveIPTV: IPTVSource?
+    @ObservationIgnored var liveGroupCache: [String: [Channel]] = [:]
+    @ObservationIgnored var liveGroupsOverride: [String]?
     var liveAll: [Channel] = [] {
         didSet {
             var seen = Set<String>()
-            liveGroups = liveAll.map(\.group).filter { seen.insert($0).inserted }
+            liveGroups = liveGroupsOverride ?? liveAll.map(\.group).filter { seen.insert($0).inserted }
             liveIDs = Set(liveAll.map(\.id))
             refreshLiveList()
         }
@@ -154,6 +161,8 @@ import TVCore
     func hideLiveGroup(_ group: String) {
         liveHidden.groups.insert(group)
         saveLiveHidden()
+        liveGroupsOverride?.removeAll { $0 == group }
+        liveGroupCache[group] = nil
         if liveGroup == group { liveGroup = nil }
         let listed = liveIDs
         liveAll = liveAll.filter { $0.group != group }
@@ -175,6 +184,7 @@ import TVCore
         guard channel.historyContext == nil, liveIDs.contains(channel.id), !liveSourceID.isEmpty else { return }
         var all = allLiveLast()
         all[liveSourceID] = channel.id
+        all[liveSourceID + "|group"] = channel.group
         all[Self.liveLastSource] = liveSourceID
         if let data = try? JSONEncoder().encode(all) { playbackDefaults.set(data, forKey: Self.liveLastKey) }
     }
@@ -187,11 +197,98 @@ import TVCore
     @ObservationIgnored var liveSpiderClient: CatalogClient?
     func playLive(source: LiveSource) async {
         liveSpiderClient = nil
+        if let iptv = IPTVSource.parse(source.url) {
+            await playLiveIPTV(iptv, id: source.id)
+            return
+        }
+        liveIPTV = nil; liveGroupsOverride = nil; liveGroupCache = [:]
         await playLive(id: source.id) { try await HTTPClient().liveChannels(source) }
+    }
+
+    /// R54: open a panel/portal source by its groups, Air Client style:
+    /// read the shown groups, then only the group being opened (the last
+    /// watched group, else the first) — not every channel of the account.
+    private func playLiveIPTV(_ iptv: IPTVSource, id: String) async {
+        guard !liveOpening else {
+            showToast(L10n.text("Opening a live source, please wait"))
+            return
+        }
+        liveOpening = true
+        defer { liveOpening = false }
+        loadLiveHidden(source: id)
+        showToast(L10n.text("Opening live source…"))
+        do {
+            let groups = try await Task.detached(priority: .userInitiated) {
+                try await HTTPClient().iptvShownLiveGroups(iptv)
+            }.value
+            guard let firstGroup = groups.first else {
+                showToast(L10n.text("Unable to Load Channels"))
+                return
+            }
+            let lastGroup = allLiveLast()[id + "|group"]
+            let openGroup = lastGroup.flatMap { groups.contains($0) ? $0 : nil } ?? firstGroup
+            let channels = try await Task.detached(priority: .userInitiated) {
+                try await HTTPClient().iptvChannels(iptv, group: openGroup)
+            }.value
+            let visible = channels.filter { !liveHidden.hides($0) }
+            guard let first = visible.first else {
+                showToast(L10n.text("Unable to Load Channels"))
+                return
+            }
+            liveIPTV = iptv
+            liveGroupsOverride = groups
+            liveGroupCache = [openGroup: visible]
+            liveAll = visible
+            liveGroup = openGroup
+            let last = allLiveLast()[id]
+            playing = visible.first { $0.id == last } ?? first
+        } catch is CancellationError {
+        } catch {
+            Diagnostics.shared.record(.warning, "live", "live source failed: \(error.localizedDescription)")
+            showToast(error.localizedDescription)
+        }
+    }
+
+    /// The channel page handing its already-read group list to the player.
+    func adoptLiveList(channels: [Channel], groups: [String]?, group: String?,
+                       iptv: IPTVSource?, cache: [String: [Channel]]) {
+        liveIPTV = iptv
+        liveGroupsOverride = groups
+        liveGroupCache = cache
+        liveAll = channels
+        liveGroup = group
+    }
+
+    /// Pick a group in the player's lists. For a panel/portal source the
+    /// group's channels are read now, on opening it (cached after); All
+    /// reads the whole shown list, only when explicitly picked.
+    func pickLiveGroup(_ name: String?) {
+        guard let iptv = liveIPTV else { liveGroup = name; return }
+        if let name, let cached = liveGroupCache[name] {
+            liveAll = cached
+            liveGroup = name
+            return
+        }
+        showToast(L10n.text("Opening live source…"))
+        Task {
+            do {
+                let channels = try await Task.detached(priority: .userInitiated) {
+                    if let name { return try await HTTPClient().iptvChannels(iptv, group: name) }
+                    return try await HTTPClient().iptvChannels(iptv)
+                }.value
+                let visible = channels.filter { !liveHidden.hides($0) }
+                if let name { liveGroupCache[name] = visible }
+                liveAll = visible
+                liveGroup = name
+            } catch {
+                showToast(error.localizedDescription)
+            }
+        }
     }
     /// R32: a live-classified spider (live_all.py moved to live) plays from the
     /// Live section the same way a playlist does.
     func playLive(site: Site) async {
+        liveIPTV = nil; liveGroupsOverride = nil; liveGroupCache = [:]
         guard let config = subscription else { return }
         let client = CatalogClient(site: site, origin: config.origin, jarURL: config.spiderURL)
         liveSpiderClient = client

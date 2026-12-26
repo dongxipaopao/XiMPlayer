@@ -240,6 +240,83 @@ extension HTTPClient {
         return channels.filter { !hidden.contains("live:" + $0.group) }
     }
 
+    /// R54, the Air Client shape: a panel/portal source is opened by its
+    /// groups first — only the groups are read, and a group's channels are
+    /// read when that group is opened, never the whole account up front.
+    /// The shown live groups (hidden ones left out), in panel order.
+    public func iptvShownLiveGroups(_ source: IPTVSource) async throws -> [String] {
+        let hidden = IPTVEditStore.hidden(for: source.address.absoluteString)
+        var seen = Set<String>()
+        return try await iptvLiveGroups(source).filter {
+            !$0.isEmpty && !hidden.contains("live:" + $0) && seen.insert($0).inserted
+        }
+    }
+
+    /// One live group's channels, read on opening that group.
+    public func iptvChannels(_ source: IPTVSource, group: String) async throws -> [Channel] {
+        switch source {
+        case .xtream(let server, let user, let pass, _):
+            // Hide every other group for this read: the panel is then asked
+            // per shown category, i.e. this group only (category_id).
+            let groups = try await iptvLiveGroups(source)
+            let hidden = Set(groups.filter { $0 != group }.map { "live:" + $0 })
+            return try await xtreamChannels(server: server, username: user, password: pass, hidden: hidden)
+                .filter { $0.group == group }
+        case .stalker(let portal, let mac, _):
+            return try await stalkerGroupChannels(portal: portal, mac: mac, group: group)
+        }
+    }
+
+    /// A Stalker genre's channels page by page (get_ordered_list, as OTT
+    /// Navigator / apl-tv read a category); a portal that answers that
+    /// badly falls back to the full list filtered to the group.
+    private func stalkerGroupChannels(portal: URL, mac: String, group: String) async throws -> [Channel] {
+        let session = try await StalkerSession.shared.session(portal: portal, mac: mac, http: self)
+        let genres = try await stalkerCall(session: session, portal: portal, mac: mac,
+                                           params: "type=itv&action=get_genres")
+        var genreID: String?
+        for genre in genres.array ?? [] {
+            guard let fields = genre.object, let id = fields["id"]?.string else { continue }
+            if (fields["title"]?.string ?? fields["name"]?.string) == group { genreID = id; break }
+        }
+        guard let genreID else { return [] }
+        do {
+            var channels: [Channel] = [], seen = Set<String>(), page = 1
+            while page <= 300 {
+                let params = "type=itv&action=get_ordered_list&genre=\(genreID)"
+                    + "&force_ch_link_check=&fav=0&sortby=number&hd=0&p=\(page)"
+                let answer = try await stalkerCall(session: session, portal: portal, mac: mac, params: params)
+                let rows = answer.object?["data"]?.array ?? answer.array ?? []
+                for row in rows {
+                    guard let fields = row.object,
+                          let id = fields["id"]?.string, !id.isEmpty,
+                          let name = fields["name"]?.string?.trimmingCharacters(in: .whitespacesAndNewlines),
+                          !name.isEmpty, seen.insert(id).inserted else { continue }
+                    var cmd = fields["cmd"]?.string ?? ""
+                    if cmd.isEmpty, let first = fields["cmds"]?.array?.first?.object {
+                        cmd = first["url"]?.string ?? first["cmd"]?.string ?? ""
+                    }
+                    if cmd.isEmpty { cmd = "ffrt http://localhost/ch/\(id)_" }
+                    let logo = fields["logo"]?.string.flatMap {
+                        $0.isEmpty ? nil : try? WebAddress.resolve($0, relativeTo: portal)
+                    }
+                    var channel = Channel(name: name, group: group,
+                                          url: StalkerSession.playAddress(portal: portal, mac: mac, cmd: cmd),
+                                          logo: logo, headers: StalkerSession.headers(mac: mac))
+                    channel.guideID = fields["xmltv_id"]?.string.flatMap { $0.isEmpty ? nil : $0 }
+                    channels.append(channel)
+                }
+                let total = Int(answer.object?["total_items"]?.string ?? "") ?? channels.count
+                if rows.isEmpty || channels.count >= total { break }
+                page += 1
+            }
+            if !channels.isEmpty { return channels }
+        } catch {
+            // Fall through to the full list below.
+        }
+        return try await stalkerChannels(portal: portal, mac: mac).filter { $0.group == group }
+    }
+
     // MARK: Xtream
 
     func xtreamAPI(server: URL, username: String, password: String,

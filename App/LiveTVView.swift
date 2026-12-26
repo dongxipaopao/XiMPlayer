@@ -312,6 +312,12 @@ struct LiveChannelsView: View {
     /// source can carry tens of thousands of channels; building a tile (and
     /// a focus target) for every one froze the page. The window grows as
     /// focus nears its end, as the player's rail already does (R44/R50).
+    /// R54: a panel/portal source opened by groups (Air Client shape):
+    /// the shown groups, and each opened group's channels cached. Only the
+    /// opened group is ever read; All reads the whole list on request.
+    @State private var iptvGroups: [String]?
+    @State private var groupCache: [String: [Channel]] = [:]
+    private var iptvSource: IPTVSource? { site == nil ? IPTVSource.parse(source.url) : nil }
     @State private var renderedCount = 240
     private var rendered: [Channel] { Array(filtered.prefix(renderedCount)) }
 
@@ -375,6 +381,7 @@ struct LiveChannelsView: View {
     }
     /// The groups in the viewer's order, else the playlist's.
     private var groups: [String] {
+        if let iptvGroups { return iptvGroups }
         var seen = Set<String>()
         let listed = visible.map(\.group).filter { seen.insert($0).inserted }
         guard !groupOrder.isEmpty else { return listed }
@@ -389,12 +396,12 @@ struct LiveChannelsView: View {
 
     /// The group chips: on Apple TV they sit in the top row, level with the tab's own title.
     @ViewBuilder private var groupChips: some View {
-        if !channels.isEmpty, groups.count > 1 {
+        if (!channels.isEmpty || iptvGroups != nil), groups.count > 1 {
             ChipRow {
                 HStack(spacing: 12) {
-                    Chip(title: L10n.text("All"), selected: group == nil) { group = nil }
+                    Chip(title: L10n.text("All"), selected: group == nil) { selectGroup(nil) }
                     ForEach(groups, id: \.self) { value in
-                        Chip(title: value.isEmpty ? L10n.text("Ungrouped") : value, selected: group == value) { group = value }
+                        Chip(title: value.isEmpty ? L10n.text("Ungrouped") : value, selected: group == value) { selectGroup(value) }
                             .contextMenu {
                                 Button { moveGroup(value, by: -1) } label: { Label(L10n.text("Move Left"), systemImage: "arrow.left") }
                                 Button { moveGroup(value, by: 1) } label: { Label(L10n.text("Move Right"), systemImage: "arrow.right") }
@@ -443,7 +450,7 @@ struct LiveChannelsView: View {
                     }
                     LazyVGrid(columns: Layout.cardColumns, spacing: Layout.cardSpacing) {
                         ForEach(rendered) { channel in
-                            Button { store.loadLiveHidden(source: entryID); store.liveAll = visible; store.liveGroup = group; store.playing = channel } label: { LiveChannelTile(channel: channel) }
+                            Button { store.loadLiveHidden(source: entryID); store.adoptLiveList(channels: visible, groups: iptvGroups, group: group, iptv: iptvSource, cache: groupCache); store.playing = channel } label: { LiveChannelTile(channel: channel) }
                                 .tileButton().accessibilityIdentifier("live.channel")
                                 .focused($focusedChannel, equals: channel.id)
                                 .contextMenu {
@@ -487,10 +494,60 @@ struct LiveChannelsView: View {
         }
     }
 
+    /// Open a group: its channels are read now (cached after); All reads
+    /// the whole shown list, only when explicitly picked.
+    private func selectGroup(_ value: String?) {
+        group = value
+        guard let iptv = iptvSource else { return }
+        if let value, let cached = groupCache[value] { channels = cached; return }
+        Task { await loadGroup(iptv, value) }
+    }
+
+    private func loadGroup(_ iptv: IPTVSource, _ value: String?) async {
+        loading = true; error = nil
+        defer { loading = false }
+        do {
+            let read = try await Task.detached(priority: .userInitiated) {
+                if let value { return try await HTTPClient().iptvChannels(iptv, group: value) }
+                return try await HTTPClient().iptvChannels(iptv)
+            }.value
+            guard group == value else { return }
+            channels = read
+            if let value { groupCache[value] = read }
+            renderedCount = 240
+            focusedChannel = channels.first?.id
+        } catch is CancellationError {
+        } catch {
+            guard !Task.isCancelled else { return }
+            self.error = error.localizedDescription
+        }
+    }
+
     private func load() async {
         guard !loading else { return }
         loading = true; error = nil
         defer { loading = false; if !Task.isCancelled { loaded = true } }
+        // R54: panel/portal sources open by groups — read the shown groups,
+        // then only the first group's channels.
+        if let iptv = iptvSource {
+            do {
+                let shown = try await Task.detached(priority: .userInitiated) {
+                    try await HTTPClient().iptvShownLiveGroups(iptv)
+                }.value
+                iptvGroups = shown
+                if let first = shown.first {
+                    group = first
+                    await loadGroup(iptv, first)
+                } else {
+                    channels = []
+                }
+            } catch is CancellationError {
+            } catch {
+                guard !Task.isCancelled else { return }
+                self.error = error.localizedDescription
+            }
+            return
+        }
         do {
             if let site, let config = store.subscription {
                 let client = CatalogClient(site: site, origin: config.origin, jarURL: config.spiderURL)
@@ -586,11 +643,11 @@ struct TVLiveChannelsPanel: View {
         HStack(alignment: .top, spacing: 24) {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
-                    Button { store.liveGroup = nil } label: { RailLabel(text: L10n.text("All"), width: 200) }
+                    Button { store.pickLiveGroup(nil) } label: { RailLabel(text: L10n.text("All"), width: 200) }
                         .font(.callout).buttonStyle(RailRowStyle())
                         .accessibilityIdentifier("live.panel.group")
                     ForEach(store.liveGroups, id: \.self) { name in
-                        Button { store.liveGroup = name } label: { RailLabel(text: name.isEmpty ? L10n.text("Ungrouped") : name, width: 200) }
+                        Button { store.pickLiveGroup(name) } label: { RailLabel(text: name.isEmpty ? L10n.text("Ungrouped") : name, width: 200) }
                             .font(.callout).buttonStyle(RailRowStyle())
                             .accessibilityIdentifier("live.panel.group")
                     }
@@ -758,7 +815,7 @@ struct LiveRail: View {
     private func pick(_ name: String?) {
         touch()
         pinned = nil
-        store.liveGroup = name
+        store.pickLiveGroup(name)
         if let target = channelTarget { ensureWindowContains(String(target.dropFirst(2))) }
         DispatchQueue.main.async { if let target = channelTarget { focusChannel(target) } }
     }
@@ -957,9 +1014,13 @@ struct LiveRail: View {
             // left still returns to the channels, and left again still leaves for the sections.
             case .right:
                 if focus?.hasPrefix("g:") == true {
-                    let next = Store.steppedLiveGroup(current: store.liveGroup, groups: groups, delta: 1)
+                    // R54: a panel/portal source cycles its groups only —
+                    // the All stop would read the whole account on a swipe.
+                    let next: String? = store.liveIPTV == nil
+                        ? Store.steppedLiveGroup(current: store.liveGroup, groups: groups, delta: 1)
+                        : groups.firstIndex(of: store.liveGroup ?? "").map { groups[($0 + 1) % groups.count] } ?? groups.first
                     pinned = nil
-                    store.liveGroup = next
+                    store.pickLiveGroup(next)
                     focusGroup("g:" + (next ?? ""))
                 } else {
                     focusGroup("g:" + (store.liveGroup ?? ""))
