@@ -2108,7 +2108,7 @@ struct SiteBrowseView: View {
                     query = value
                     if value.isEmpty && !browser.query.isEmpty { startRequest { await home() } }
                 }), prompt: L10n.text("Search videos"), leading: tvHasLeading ? AnyView(tvSourceTitle) : nil,
-                lift: inDiscover ? TVSearchEntry.topRowLift : 0, magnifierHidden: tvMagnifierHidden,
+                lift: 0, // R48: same top-row path as 点播源; the lifted slot + its geometry reader lagged Discover and ate focus magnifierHidden: tvMagnifierHidden,
                 // R44: scrolled down inside the source, the top three (换源 capsule,
                 // 刷视频, magnifier) hide instead of covering the covers; back at the
                 // top they show again. Detail pages draw no row, as before.

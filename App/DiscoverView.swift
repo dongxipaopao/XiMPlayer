@@ -2265,11 +2265,12 @@ enum DiscoverContent: Equatable {
         let parts = value.split(separator: "\u{1}", omittingEmptySubsequences: false).map(String.init)
         let head = parts.first ?? value
         if let bar = head.lastIndex(of: "|") {
-            guard String(head[head.index(after: bar)...]) == site.key,
-                  String(head[..<bar]) == site.origin(or: fallbackOrigin ?? URL(string: "about:blank")!).absoluteString
-            else { return false }
+            // R48: name+api is the entry's identity across restarts; the merged
+            // origin and a clash-renamed key can differ after relaunch, which
+            // made the saved pick unmatchable and Discover fell back to TMDB.
             if parts.count >= 3 { return parts[1] == site.name && parts[2] == site.api }
-            return true
+            return String(head[head.index(after: bar)...]) == site.key
+                && String(head[..<bar]) == site.origin(or: fallbackOrigin ?? URL(string: "about:blank")!).absoluteString
         }
         return value == site.key
     }
@@ -2334,6 +2335,36 @@ private struct DiscoverOverlayCapsule: View {
     }
 }
 
+/// R48: the scroll watch + geometry + overlay, attached only when the overlay
+/// capsule actually shows (live / 盘搜 / 频道搜索). Inactive, it is identity:
+/// no preference subscription, no geometry reader, no extra backdrop over the
+/// source page, so Discover renders a cat/py source exactly as 点播源 does.
+private struct DiscoverOverlayWatch: ViewModifier {
+    let active: Bool
+    let box: DiscoverRowScrolled
+    let title: String
+    let isSite: Bool
+    @Binding var rowInset: CGFloat
+    let action: () -> Void
+    func body(content: Content) -> some View {
+        if active {
+            content
+                .onPreferenceChange(TVTopRowScrolledKey.self) { box.scrolled = $0 }
+                .background(GeometryReader { proxy in
+                    Color.clear
+                        .onAppear { rowInset = proxy.safeAreaInsets.top }
+                        .onChange(of: proxy.safeAreaInsets.top) { _, new in rowInset = new }
+                })
+                .overlay(alignment: .topLeading) {
+                    DiscoverOverlayCapsule(box: box, title: title, isSite: isSite,
+                                           rowInset: rowInset, action: action)
+                }
+        } else {
+            content
+        }
+    }
+}
+
 #endif
 
 /// The Discover tab. A menu at the top left picks what the page shows: the library (TMDB, as before), any on-demand
@@ -2348,14 +2379,16 @@ struct DiscoverView: View {
     /// A source was just picked in the menu: the page it opens focuses its first cover, not the capsule (T581).
     @State private var tvSwitched = false
 
-    private var sites: [Site] { store.sourceGroups(includeHidden: false).flatMap(\.sites) }
+    private var sites: [Site] { store.sourceGroups(includeHidden: true).flatMap(\.sites) }
     private var lives: [LiveSource] { store.subscription?.lives ?? [] }
     private var content: DiscoverContent {
         let value = DiscoverContent(saved: saved)
         switch value {
         case .library: return value
-        case .site: return sites.contains { value.matches($0, fallbackOrigin: store.subscription?.origin) } ? value : .library
-        case .live(let url): return lives.contains { $0.url.absoluteString == url } ? value : .library
+        // R48: a saved pick stays picked across restarts. While subscriptions are
+        // still loading (or the source is hidden) sites/lives are empty and the old
+        // fallback showed TMDB every launch; only an explicit TMDB pick is library.
+        case .site, .live: return value
         }
     }
     private var title: String {
@@ -2416,40 +2449,31 @@ struct DiscoverView: View {
     }
 
     var body: some View {
+        // R48: resolve content/title/overlay once per body. The computed properties
+        // each re-flattened every source group and re-matched the saved pick, and the
+        // scroll preference + geometry reader below were attached to the whole page
+        // even when no overlay capsule showed: on tvOS a cat/py source in Discover
+        // re-rendered through all of it on every scroll/focus move (all actions and
+        // the sidebar lagged, focus vanished), while the same source in 点播源 —
+        // no such wrapper — was fine. Now a source page carries none of it.
+        let overlay = needsOverlayCapsule
+        let site = isSite
+        let heading = title
         page
             #if os(tvOS)
-            // R44: the capsule row ends near 108 and the page's own top padding adds
-            // 28 more; 96 keeps a small gap to the search box instead of a wide band.
-            .padding(.top, needsOverlayCapsule && isSite ? 96 : 0)
-            // R44: one colour top to bottom — the band above the page (the capsule's
-            // row) takes the page's own backdrop colour, not the container's. The
-            // library keeps its hero backdrop.
-            .background { if content != .library { Backdrop() } }
+            .padding(.top, overlay && site ? 96 : 0)
             #endif
             .environment(\.discoverSwitchSource, { choosing = true })
             .environment(\.tvDiscoverSwitched, $tvSwitched)
             #if os(tvOS)
-            .onPreferenceChange(TVTopRowScrolledKey.self) { rowScrolledBox.scrolled = $0 }
-            .background(GeometryReader { proxy in
-                Color.clear
-                    .onAppear { rowInset = proxy.safeAreaInsets.top }
-                    .onChange(of: proxy.safeAreaInsets.top) { _, new in rowInset = new }
-            })
-            .overlay(alignment: .topLeading) {
-                // TMDB's own page draws this button in its first row, beside the magnifier; a source's page draws it as
-                // the leading of its own top row (`SiteBrowseView`), inside the magnifier's focus section (T581). Only a
-                // live playlist's page still needs it here.
-                if needsOverlayCapsule {
-                    DiscoverOverlayCapsule(box: rowScrolledBox, title: title, isSite: isSite,
-                                           rowInset: rowInset) { choosing = true }
-                }
-            }
+            .modifier(DiscoverOverlayWatch(active: overlay, box: rowScrolledBox, title: heading,
+                                           isSite: site, rowInset: $rowInset) { choosing = true })
             #else
             .toolbar {
                 ToolbarItem(placement: .navigation) {
                     Button { choosing = true } label: { menuLabel }
                         .accessibilityLabel(L10n.text("Switch Source"))
-                        .accessibilityValue(title)
+                        .accessibilityValue(heading)
                         .accessibilityIdentifier("discover.source")
                 }
             }
