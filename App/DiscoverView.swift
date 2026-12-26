@@ -2394,8 +2394,13 @@ struct DiscoverView: View {
     private var title: String {
         switch content {
         case .library: return "TMDB"
-        case .site: return sites.first { content.matches($0, fallbackOrigin: store.subscription?.origin) }?.name ?? "TMDB"
-        case .live(let url): return lives.first { $0.url.absoluteString == url }.map { store.liveName($0) } ?? "TMDB"
+        case .site(let key):
+            if let name = sites.first(where: { content.matches($0, fallbackOrigin: store.subscription?.origin) })?.name { return name }
+            // R56: unresolved (still loading / renamed) — show the saved name,
+            // not a false TMDB, so the capsule says what is being waited on.
+            let parts = key.split(separator: "\u{1}", omittingEmptySubsequences: false).map(String.init)
+            return parts.count >= 2 && !parts[1].isEmpty ? parts[1] : L10n.text("Switch Source")
+        case .live(let url): return lives.first { $0.url.absoluteString == url }.map { store.liveName($0) } ?? L10n.text("Switch Source")
         }
     }
 
@@ -2414,13 +2419,43 @@ struct DiscoverView: View {
                     SiteView(site: site, origin: config.origin, jarURL: config.spiderURL).id(key)
                         .environment(\.inDiscover, true)
                 }
+            } else {
+                unresolvedPage
             }
         case .live(let url):
             if let source = lives.first(where: { $0.url.absoluteString == url }) {
                 LiveChannelsView(source: source).id(url)
                     .environment(\.inDiscover, true)
+            } else {
+                unresolvedPage
             }
         }
+    }
+
+    /// R56: the saved pick is kept across restarts (R48), but while its
+    /// subscription is still loading — or the source was renamed/removed so
+    /// it never resolves — `page` had no else branch and rendered an empty
+    /// view: a black Discover tab with no toolbar capsule to escape through
+    /// (iOS, R53). Never blank: show the loading state and both exits; the
+    /// saved pick itself is untouched, so the page swaps in by itself the
+    /// moment the source resolves.
+    private var unresolvedPage: some View {
+        VStack(spacing: 18) {
+            ProgressView()
+            Text(L10n.text("Loading source content…"))
+                .foregroundStyle(.secondary)
+            HStack(spacing: 14) {
+                Button(L10n.text("Switch Source")) { choosing = true }
+                Button("TMDB") { saved = DiscoverContent.library.saved }
+            }
+            #if os(tvOS)
+            .controlButton()
+            #else
+            .buttonStyle(.bordered)
+            #endif
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .accessibilityIdentifier("discover.unresolved")
     }
 
     /// R44: boxed so a scroll crossing re-renders only the overlay capsule that
