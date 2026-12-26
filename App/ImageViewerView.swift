@@ -104,7 +104,7 @@ struct ImageViewerView: View {
                 .accessibilityIdentifier("imageViewer.close")
                 Spacer()
                 Text("\(index + 1) / \(total)")
-                    .font(.headline.monospacedDigit())
+                    .font(.caption.monospacedDigit())
                     .padding(.horizontal, 14).padding(.vertical, 7)
                     .background(.black.opacity(0.45), in: Capsule())
                     .accessibilityIdentifier("imageViewer.counter")

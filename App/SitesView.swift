@@ -4145,13 +4145,30 @@ struct VideoDetailView: View {
         // episode numbers, so its stills fade into the same tiles instead of chips turning into tiles.
         let stills = tmdb.episodes(items)
         let showsStills = items.count > 1 && (!tmdb.episodeTiles(items).isEmpty || (tmdbPending && items.count <= 60))
-        let columns = showsStills ? [GridItem(.adaptive(minimum: TMDBMetrics.episodeTile), spacing: TMDBMetrics.spacing, alignment: .top)]
+        // R57: a picture source's episodes are the photos themselves — each
+        // tile previews its own picture, tap opens it full screen.
+        let imageTiles = !items.isEmpty && items.allSatisfy { ImageSource.isImage(address: $0.address) }
+        let columns = (showsStills || imageTiles) ? [GridItem(.adaptive(minimum: TMDBMetrics.episodeTile), spacing: TMDBMetrics.spacing, alignment: .top)]
             : longNames ? rowColumns : [GridItem(.adaptive(minimum: episodeMin), spacing: 8)]
-        return LazyVGrid(columns: columns, spacing: showsStills ? TMDBMetrics.spacing : longNames ? 4 : 8) {
+        return LazyVGrid(columns: columns, spacing: (showsStills || imageTiles) ? TMDBMetrics.spacing : longNames ? 4 : 8) {
             ForEach(shownOrder(items)) { episode in
                 let saved = download(episode)
                 Group {
-                    if showsStills {
+                    if imageTiles {
+                        Button { startRequest(key: "play:\(episode.id)") { await play(episode) } } label: {
+                            VStack(alignment: .leading, spacing: 6) {
+                                Color.clear.aspectRatio(4.0 / 3.0, contentMode: .fit)
+                                    .overlay { PosterImage(url: URL(string: episode.address), symbol: "photo") }
+                                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                    .overlay(alignment: .center) {
+                                        if loadingEpisode == episode.id { ProgressView().appControlSize(.large) }
+                                    }
+                            }
+                        }
+                        .cardButton()
+                        .accessibilityLabel(episode.name)
+                        .accessibilityIdentifier("detail.imagePreview")
+                    } else if showsStills {
                         Button { startRequest(key: "play:\(episode.id)") { await play(episode) } } label: {
                             TMDBEpisodeTile(name: episodeTitle(episode), info: stills[episode.id], detail: episodeDetails[episode.id],
                                             loading: loadingEpisode == episode.id, width: nil, backdrops: tmdb.episodeBackdrops)
