@@ -2325,12 +2325,12 @@ private struct DiscoverOverlayCapsule: View {
         .accessibilityIdentifier("discover.source")
         // R44: hides scrolled down, shows back at the top, as the other top rows.
         // The same gap after the tab pill as the TMDB page's capsule: 225 (user 23:34).
-        .padding(.top, isSite ? 0 : 50).padding(.leading, 225)
+        .padding(.top, isSite ? 0 : 47).padding(.leading, 225) // R49: centre 76, the TMDB/site row line; the switch capsule never moves between sources
         .opacity(box.scrolled ? 0 : 1)
         .disabled(box.scrolled)
         .animation(.easeOut(duration: 0.2), value: box.scrolled)
         .focusSection()
-        .offset(y: isSite ? TVTopRowMetrics.top - rowInset : 0)
+        .offset(y: isSite ? 47 - rowInset : 0)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
@@ -2409,6 +2409,7 @@ struct DiscoverView: View {
                 // as in the Live section, not the on-demand source page.
                 if store.liveSiteClassification.isLive(site, origin: config.origin) {
                     LiveChannelsView(source: LiveSource(name: site.name, url: config.origin), site: site).id(key)
+                        .environment(\.inDiscover, true)
                 } else {
                     SiteView(site: site, origin: config.origin, jarURL: config.spiderURL).id(key)
                         .environment(\.inDiscover, true)
@@ -2417,6 +2418,7 @@ struct DiscoverView: View {
         case .live(let url):
             if let source = lives.first(where: { $0.url.absoluteString == url }) {
                 LiveChannelsView(source: source).id(url)
+                    .environment(\.inDiscover, true)
             }
         }
     }

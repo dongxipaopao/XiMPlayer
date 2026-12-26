@@ -1769,7 +1769,7 @@ struct SiteBrowseView: View {
     private var showsSwipeButton: Bool { !isIndex && !site.isCloudFiles && !site.isPanSou }
     @ViewBuilder private var tvSourceTitle: some View {
         if !isBilibiliSpace, !showsBilibiliTVSpace {
-            HStack(spacing: 16) {
+            HStack(alignment: .center, spacing: 16) {
                 if inDiscover, let discoverSwitch {
                     Button(action: discoverSwitch) {
                         HStack(spacing: 6) {
@@ -2108,13 +2108,21 @@ struct SiteBrowseView: View {
                     query = value
                     if value.isEmpty && !browser.query.isEmpty { startRequest { await home() } }
                 }), prompt: L10n.text("Search videos"), leading: tvHasLeading ? AnyView(tvSourceTitle) : nil,
-                lift: 0, // R48: same top-row path as 点播源; the lifted slot + its geometry reader lagged Discover and ate focus magnifierHidden: tvMagnifierHidden,
+                lift: 0, // R48: same top-row path as 点播源; the lifted slot + its geometry reader lagged Discover and ate focus
+                magnifierHidden: tvMagnifierHidden,
                 // R44: scrolled down inside the source, the top three (换源 capsule,
                 // 刷视频, magnifier) hide instead of covering the covers; back at the
                 // top they show again. Detail pages draw no row, as before.
                 hidesOnScroll: true,
                 // The Discover tab's capsule keeps the 225 gap after the collapsed tab pill (user 23:34).
                 leadingPadding: inDiscover ? 225 : nil,
+                // R49: one row, one centre line. In Discover the row sat a full band below the 发现 tab pill
+                // (safe area 110 + 8 + half the 58 pill = centre 147) while the TMDB page's row centres on the
+                // pill at 76 (38 + half its 76 row). Raise the whole row — capsule, 刷视频 and magnifier
+                // together — by the 71 difference, visually only: the inset height, content and focus stay put.
+                // Folder pages keep the 点播源 line (back pill, no tab pill); 点播源 itself is unchanged.
+                trailingPadding: inDiscover && folder == nil ? 50 : nil, // R49: magnifier right edge as on the TMDB row (50), not the gutter (64)
+                rowOffsetY: inDiscover && folder == nil ? -71 : 0,
                 // The magnifier's horizontal-only gate (T600): only where the row has a button left of it to arm it
                 // from; the Bilibili space has none, so there the magnifier stays reachable as before.
                 gate: tvHasLeading ? magnifierGate : nil) { startRequest { await search() } }

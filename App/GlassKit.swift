@@ -27,9 +27,9 @@ extension View {
     /// Apple TV opens the page on its content, with a magnifier at the top right: only pressing it opens the keyboard
     /// (the system search line sat over the keyboard row and pushed the page down). Elsewhere it is `catalogSearchable`.
     /// `onSubmit` runs when a search is submitted from the keyboard's screen, which closes first.
-    @ViewBuilder func tvSearchEntry(text: Binding<String>, prompt: String, leading: AnyView? = nil, trailing: AnyView? = nil, lift: CGFloat = 0, external: Binding<Bool>? = nil, hidden: Bool = false, magnifierHidden: Bool = false, hidesOnScroll: Bool = true, inset: CGFloat? = nil, leadingPadding: CGFloat? = nil, trailingPadding: CGFloat? = nil, rowTop: CGFloat? = nil, top: CGFloat = TVTopRowMetrics.top, onMagnifier: (() -> Void)? = nil, gate: TVMagnifierGate? = nil, onSubmit: @escaping () -> Void = {}) -> some View {
+    @ViewBuilder func tvSearchEntry(text: Binding<String>, prompt: String, leading: AnyView? = nil, trailing: AnyView? = nil, lift: CGFloat = 0, external: Binding<Bool>? = nil, hidden: Bool = false, magnifierHidden: Bool = false, hidesOnScroll: Bool = true, inset: CGFloat? = nil, leadingPadding: CGFloat? = nil, trailingPadding: CGFloat? = nil, rowTop: CGFloat? = nil, rowOffsetY: CGFloat = 0, top: CGFloat = TVTopRowMetrics.top, onMagnifier: (() -> Void)? = nil, gate: TVMagnifierGate? = nil, onSubmit: @escaping () -> Void = {}) -> some View {
         #if os(tvOS)
-        if hidden { self } else { modifier(TVSearchEntry(text: text, prompt: prompt, leading: leading, trailing: trailing, lift: lift, external: external, magnifierHidden: magnifierHidden, hidesOnScroll: hidesOnScroll, inset: inset, leadingPadding: leadingPadding, trailingPadding: trailingPadding, rowTop: rowTop, onMagnifier: onMagnifier, gate: gate, top: top, onSubmit: onSubmit)) }
+        if hidden { self } else { modifier(TVSearchEntry(text: text, prompt: prompt, leading: leading, trailing: trailing, lift: lift, external: external, magnifierHidden: magnifierHidden, hidesOnScroll: hidesOnScroll, inset: inset, leadingPadding: leadingPadding, trailingPadding: trailingPadding, rowTop: rowTop, rowOffsetY: rowOffsetY, onMagnifier: onMagnifier, gate: gate, top: top, onSubmit: onSubmit)) }
         #else
         catalogSearchable(text: text, prompt: prompt)
         #endif
@@ -924,6 +924,10 @@ struct TVSearchEntry: ViewModifier {
     var trailingPadding: CGFloat? = nil
     /// The row's own top padding in the un-lifted layout when it differs from the default 8 (the library page's 38).
     var rowTop: CGFloat? = nil
+    /// Visual-only vertical shift of the un-lifted row (R49): the Discover tab's source page raises its row onto
+    /// the tab pill's centre line without changing the inset's height, so the content, scroll and focus geometry
+    /// below stay exactly as R48 left them (no geometry reader, no lifted slot).
+    var rowOffsetY: CGFloat = 0
     /// The page runs its own search presentation instead of the built-in keyboard (the library page's search sheet).
     var onMagnifier: (() -> Void)? = nil
     /// The deterministic horizontal-only rule (Dong, T600): gated, the magnifier joins the focus graph only when the
@@ -949,7 +953,7 @@ struct TVSearchEntry: ViewModifier {
     }
 
     private var row: some View {
-        HStack(spacing: 0) {
+        HStack(alignment: .center, spacing: 0) {
             if let leading { leading.padding(.leading, leadingPadding ?? inset ?? Layout.gutter).prefersDefaultFocus(true, in: rowScope) }
             Spacer(minLength: 0)
             if let trailing { trailing.padding(.trailing, 20).prefersDefaultFocus(leading == nil, in: rowScope) }
@@ -994,7 +998,7 @@ struct TVSearchEntry: ViewModifier {
                     // R44: as in the lifted layout above — the row fades out scrolled
                     // down, back in at the top. The inset keeps its
                     // height either way, so the covers never jump.
-                    row.padding(.top, rowTop ?? inset ?? 8).padding(.bottom, 8)
+                    row.padding(.top, rowTop ?? inset ?? 8).padding(.bottom, 8).offset(y: rowOffsetY)
                         .opacity(hidesOnScroll && scrolled ? 0 : 1)
                         .disabled(hidesOnScroll && scrolled)
                         .animation(.easeOut(duration: 0.2), value: scrolled)

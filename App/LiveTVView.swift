@@ -292,6 +292,7 @@ struct LiveChannelsView: View {
     var site: Site? = nil
     @Environment(Store.self) private var store
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.inDiscover) private var inDiscover
     @State private var channels: [Channel] = []
     @State private var group: String?
     @State private var query = ""
@@ -451,7 +452,7 @@ struct LiveChannelsView: View {
         #endif
         // The Discover tab's Live tile opens this page on Apple TV. Its top row has no button left of the magnifier,
         // so the magnifier stays reachable by the engine as before (T600).
-        .tvSearchEntry(text: $query, prompt: L10n.text("Search channels"), lift: 92)
+        .tvSearchEntry(text: $query, prompt: L10n.text("Search channels"), lift: 92, trailingPadding: inDiscover ? 50 : nil, top: inDiscover ? 47 : TVTopRowMetrics.top) // R49: in Discover the magnifier keeps the TMDB row centre (76) and right edge (50)
         .task(id: entryID) { store.loadLiveHidden(source: entryID); loadOrder(); if !loaded { await load() } }
         .liveDeleteConfirmation($deleting, count: { name in channels.filter { $0.group == name && !store.liveHidden.hides($0) }.count }) { item in
             switch item {
