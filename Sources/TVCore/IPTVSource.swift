@@ -384,10 +384,19 @@ extension HTTPClient {
             }
             rows = gathered
         }
-        // The panel's own formats decide the line order; ts first, m3u8 as the
-        // other line the player falls back to, as apl-tv switches TS↔HLS.
-        let exts = ["ts", "m3u8"].filter { formats.isEmpty || formats.contains($0) }
-        let ordered = exts.isEmpty ? ["ts"] : exts
+        // R61: HLS first, always. apl-tv defaults an Xtream account to
+        // MPEG-TS on a TV (its player opens TS) but to m3u8 on iOS
+        // (core.js: liveFormat defaults to m3u8 on iOS/Fire TV/web), because
+        // AVPlayer cannot open a raw TS stream at all — it waits on a black
+        // screen. The old ts-first order, filtered by allowed_output_formats
+        // (often just ["ts"]), left many accounts with no playable line.
+        // The m3u8 line is tried even when the account doesn't list it: most
+        // panels serve it anyway, and it is the only form AVPlayer opens.
+        // Behind it, the same HLS line under VLC's name (apl-tv's first
+        // player name for a panel that refuses the native one), then TS.
+        Diagnostics.shared.record(.info, "xtream",
+            "live lines host=\(server.host() ?? "-") formats=\(formats.joined(separator: ","))")
+        let ordered = ["m3u8", "m3u8-vlc", "ts"]
         var channels: [Channel] = [], seen = Set<String>()
         for row in rows {
             guard let fields = row.object,
@@ -403,7 +412,7 @@ extension HTTPClient {
                     + "/live/\(segment(username))/\(segment(password))/\(segment(id)).\(ext)"
                 return parts.url
             }
-            guard let first = line(ordered[0]) else { continue }
+            guard let first = line("m3u8") else { continue }
             let logo = fields["stream_icon"]?.string.flatMap {
                 $0.isEmpty ? nil : try? WebAddress.resolve($0, relativeTo: server)
             }
@@ -412,7 +421,12 @@ extension HTTPClient {
                                   url: first, logo: logo)
             channel.guideID = fields["epg_channel_id"]?.string.flatMap { $0.isEmpty ? nil : $0 }
             for ext in ordered.dropFirst() {
-                if let alternate = line(ext) { channel.alternates.append(ChannelLine(url: alternate)) }
+                if ext == "m3u8-vlc" {
+                    channel.alternates.append(ChannelLine(
+                        url: first, headers: ["User-Agent": "VLC/3.0.21 LibVLC/3.0.21"]))
+                } else if let alternate = line(ext) {
+                    channel.alternates.append(ChannelLine(url: alternate))
+                }
             }
             channels.append(channel)
         }
@@ -675,10 +689,15 @@ actor StalkerSession {
         if let hls = Self.hlsForm(url) {
             resolved = Channel(name: channel.name, group: channel.group, url: hls,
                                logo: channel.logo, headers: headers)
-            resolved.alternates = [ChannelLine(url: url, headers: headers)]
+            // apl-tv plays a portal's live link directly, under the player's
+            // own name; a stream server that refuses the MAG headers gets
+            // that form next, then the portal's TS line as given.
+            resolved.alternates = [ChannelLine(url: hls),
+                                   ChannelLine(url: url, headers: headers)]
         } else {
             resolved = Channel(name: channel.name, group: channel.group, url: url,
                                logo: channel.logo, headers: headers)
+            resolved.alternates = [ChannelLine(url: url)]
         }
         resolved.guideID = channel.guideID
         Diagnostics.shared.record(.info, "stalker",
