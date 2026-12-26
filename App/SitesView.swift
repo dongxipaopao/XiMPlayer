@@ -2083,6 +2083,17 @@ struct SiteBrowseView: View {
                     .padding(.top, -8)
                     #endif
                     .pageContainer()
+                    #if os(tvOS)
+                    // R62: in the Discover tab the top row is only raised visually (R49,
+                    // offset -71 onto the tab pill's centre 76, capsule bottom 105) while
+                    // its safe-area inset still reserves the un-raised band, so the
+                    // category chips started at 244 — a 139 gap under the capsule the
+                    // user flagged. Pull the page content up 96 on the source's root
+                    // page only: chips land at 148, a 43 gap. The capsule row, its
+                    // centre line and the switch button do not move; folder pages and
+                    // 点播源 keep their layout, and scroll/focus follow the content.
+                    .padding(.top, inDiscover && folder == nil ? -96 : 0)
+                    #endif
                 }
                 #if os(tvOS)
                 .defaultFocus($tvFocus, discoverSwitched?.wrappedValue == true ? "site.firstPoster"
