@@ -308,6 +308,12 @@ struct LiveChannelsView: View {
     @State private var loaded = false
     @State private var error: String?
     @FocusState private var focusedChannel: String?
+    /// R54: only a window of the channel grid is rendered. A panel/portal
+    /// source can carry tens of thousands of channels; building a tile (and
+    /// a focus target) for every one froze the page. The window grows as
+    /// focus nears its end, as the player's rail already does (R44/R50).
+    @State private var renderedCount = 240
+    private var rendered: [Channel] { Array(filtered.prefix(renderedCount)) }
 
     /// The subscription that is just this playlist (an M3U or TXT address added on its own); removing it removes the playlist.
     /// A TVBox configuration's playlists are managed in Settings with the configuration.
@@ -423,6 +429,11 @@ struct LiveChannelsView: View {
                         })
                     }
                 }
+                if loaded && !loading && channels.isEmpty && error == nil {
+                    // Every group hidden in Edit List: say so instead of a blank page.
+                    EmptyResults(symbol: "eye.slash", title: L10n.text("Edit List"),
+                                 message: L10n.text("Hidden lists are not shown, and refresh only reads the shown ones."))
+                }
                 if !channels.isEmpty {
                     Text(L10n.text("Channels: %lld", filtered.count)).font(.callout).foregroundStyle(.secondary)
                         .accessibilityIdentifier("live.count")
@@ -431,7 +442,7 @@ struct LiveChannelsView: View {
                             .accessibilityIdentifier("live.restore")
                     }
                     LazyVGrid(columns: Layout.cardColumns, spacing: Layout.cardSpacing) {
-                        ForEach(filtered) { channel in
+                        ForEach(rendered) { channel in
                             Button { store.loadLiveHidden(source: entryID); store.liveAll = visible; store.liveGroup = group; store.playing = channel } label: { LiveChannelTile(channel: channel) }
                                 .tileButton().accessibilityIdentifier("live.channel")
                                 .focused($focusedChannel, equals: channel.id)
@@ -461,6 +472,12 @@ struct LiveChannelsView: View {
         // The Discover tab's Live tile opens this page on Apple TV. Its top row has no button left of the magnifier,
         // so the magnifier stays reachable by the engine as before (T600).
         .tvSearchEntry(text: $query, prompt: L10n.text("Search channels"), lift: 92, trailingPadding: inDiscover ? 50 : nil, top: inDiscover ? 47 : TVTopRowMetrics.top) // R49: in Discover the magnifier keeps the TMDB row centre (76) and right edge (50)
+        .onChange(of: group) { renderedCount = 240 }
+        .onChange(of: query) { renderedCount = 240 }
+        .onChange(of: focusedChannel) { _, focused in
+            guard let focused, let index = filtered.firstIndex(where: { $0.id == focused }) else { return }
+            if index >= renderedCount - 60 { renderedCount = min(filtered.count, renderedCount + 240) }
+        }
         .task(id: entryID) { store.loadLiveHidden(source: entryID); loadOrder(); if !loaded { await load() } }
         .liveDeleteConfirmation($deleting, count: { name in channels.filter { $0.group == name && !store.liveHidden.hides($0) }.count }) { item in
             switch item {
@@ -481,8 +498,14 @@ struct LiveChannelsView: View {
                 channels = try await client.liveChannels()
             } else {
                 store.liveSpiderClient = nil
-                channels = try await HTTPClient().liveChannels(source)
+                // R54: downloading and parsing tens of thousands of channels
+                // on the main actor froze the whole page; do it detached.
+                let source = source
+                channels = try await Task.detached(priority: .userInitiated) {
+                    try await HTTPClient().liveChannels(source)
+                }.value
             }
+            renderedCount = 240
             focusedChannel = channels.first?.id
             if let group, !groups.contains(group) { self.group = nil }
         } catch is CancellationError {
@@ -1157,8 +1180,21 @@ struct EditIPTVListSheet: View {
     let source: IPTVSource
     @State private var rows: [IPTVSource.ListRow] = []
     @State private var hidden: Set<String> = []
+    /// The eye switch: whether lists already hidden are shown in this editor.
+    @State private var showsHidden = true
     @State private var loading = true
     @State private var error: String?
+
+    private var shownRows: [IPTVSource.ListRow] {
+        showsHidden ? rows : rows.filter { !hidden.contains($0.id) }
+    }
+
+    /// Every change is saved at once, so leaving with Menu (not only Done)
+    /// keeps it — and the next channel load already honours it.
+    private func setHidden(_ next: Set<String>) {
+        hidden = next
+        IPTVEditStore.setHidden(next, for: source.address.absoluteString)
+    }
 
     var body: some View {
         NavigationStack {
@@ -1168,17 +1204,31 @@ struct EditIPTVListSheet: View {
                 } else if let error {
                     Text(error).foregroundStyle(Brand.amber)
                 } else {
+                    // R54: the first three controls are each their own row.
+                    // Hide All and Show All used to share one HStack row,
+                    // which tvOS merges into a single focus row — neither
+                    // button could be reached or clicked, so a huge list
+                    // could never be trimmed and the channels froze.
                     Section {
-                        HStack {
-                            Button(L10n.text("Hide All")) { hidden = Set(rows.map(\.id)) }
-                            Spacer()
-                            Button(L10n.text("Show All")) { hidden = [] }
+                        Button { setHidden(Set(rows.map(\.id))) } label: {
+                            Label(L10n.text("Hide All"), systemImage: "eye.slash")
                         }
-                        ForEach(rows) { row in
+                        Button { setHidden([]) } label: {
+                            Label(L10n.text("Show All"), systemImage: "eye")
+                        }
+                        Toggle(isOn: $showsHidden) {
+                            Label(L10n.text(showsHidden ? "Hide Hidden Playlists" : "Show Hidden Playlists"),
+                                  systemImage: showsHidden ? "eye" : "eye.slash")
+                        }
+                    }
+                    Section {
+                        ForEach(shownRows) { row in
                             Toggle(row.title, isOn: Binding(
                                 get: { !hidden.contains(row.id) },
                                 set: { shown in
-                                    if shown { hidden.remove(row.id) } else { hidden.insert(row.id) }
+                                    var next = hidden
+                                    if shown { next.remove(row.id) } else { next.insert(row.id) }
+                                    setHidden(next)
                                 }))
                         }
                     } footer: {
@@ -1192,10 +1242,7 @@ struct EditIPTVListSheet: View {
             #endif
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
-                    Button(L10n.text("Done")) {
-                        IPTVEditStore.setHidden(hidden, for: source.address.absoluteString)
-                        dismiss()
-                    }.fontWeight(.semibold)
+                    Button(L10n.text("Done")) { dismiss() }.fontWeight(.semibold)
                 }
             }
         }

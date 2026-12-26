@@ -230,14 +230,14 @@ extension HTTPClient {
         let channels: [Channel]
         switch source {
         case .xtream(let server, let user, let pass, _):
-            channels = try await xtreamChannels(server: server, username: user, password: pass)
+            channels = try await xtreamChannels(server: server, username: user, password: pass, hidden: hidden)
         case .stalker(let portal, let mac, _):
             channels = try await stalkerChannels(portal: portal, mac: mac)
         }
-        // Groups hidden in the list editor stay out; everything shown reads
-        // as before. Hiding every group shows all rather than an empty list.
-        let shown = channels.filter { !hidden.contains("live:" + $0.group) }
-        return shown.isEmpty ? channels : shown
+        // Groups hidden in the list editor stay out — hiding every group
+        // shows none (R54: the old all-hidden fallback put the whole huge
+        // list back, so Hide All appeared to do nothing).
+        return channels.filter { !hidden.contains("live:" + $0.group) }
     }
 
     // MARK: Xtream
@@ -271,22 +271,41 @@ extension HTTPClient {
         return info["allowed_output_formats"]?.array?.compactMap(\.string) ?? []
     }
 
-    private func xtreamChannels(server: URL, username: String, password: String) async throws -> [Channel] {
+    private func xtreamChannels(server: URL, username: String, password: String,
+                                hidden: Set<String> = []) async throws -> [Channel] {
         let formats = try await xtreamAuth(server: server, username: username, password: password)
-        async let categoriesAnswer = xtreamAPI(server: server, username: username, password: password,
-                                               action: "get_live_categories")
-        async let streamsAnswer = xtreamAPI(server: server, username: username, password: password,
-                                            action: "get_live_streams")
-        let categories = try await categoriesAnswer
-        let streams = try await streamsAnswer
-        guard let rows = streams.array else {
-            throw TVError.unsupported(L10n.text("The Xtream server returned no channel list."))
-        }
+        let categories = try await xtreamAPI(server: server, username: username, password: password,
+                                             action: "get_live_categories")
         var groupNames: [String: String] = [:]
+        var categoryOrder: [(id: String, name: String)] = []
         for category in categories.array ?? [] {
             guard let fields = category.object, let id = fields["category_id"]?.string,
                   let name = fields["category_name"]?.string else { continue }
             groupNames[id] = name
+            categoryOrder.append((id, name))
+        }
+        // R54: refresh reads only the shown lists. With groups hidden, ask
+        // the panel per shown category instead of pulling every channel of
+        // a huge account and throwing most of it away.
+        let rows: [JSONValue]
+        if hidden.isEmpty {
+            let streams = try await xtreamAPI(server: server, username: username, password: password,
+                                              action: "get_live_streams")
+            guard let all = streams.array else {
+                throw TVError.unsupported(L10n.text("The Xtream server returned no channel list."))
+            }
+            rows = all
+        } else {
+            let shownIDs = categoryOrder.filter { !hidden.contains("live:" + $0.name) }.map(\.id)
+            if shownIDs.isEmpty && !categoryOrder.isEmpty { return [] }
+            var gathered: [JSONValue] = []
+            for id in shownIDs {
+                let streams = try await xtreamAPI(server: server, username: username, password: password,
+                                                  action: "get_live_streams",
+                                                  extra: [("category_id", id)])
+                gathered += streams.array ?? []
+            }
+            rows = gathered
         }
         // The panel's own formats decide the line order; ts first, m3u8 as the
         // other line the player falls back to, as apl-tv switches TS↔HLS.
@@ -320,7 +339,7 @@ extension HTTPClient {
             }
             channels.append(channel)
         }
-        guard !channels.isEmpty else { throw TVError.emptyPlaylist }
+        guard !channels.isEmpty || !hidden.isEmpty else { throw TVError.emptyPlaylist }
         return channels
     }
 
