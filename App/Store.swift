@@ -210,7 +210,10 @@ import TVCore
             // R44: no 25s cap — a py live spider (live_all.py) with thousands of
             // entries legitimately takes longer, and the cap made it never open.
             // The opening toast + liveOpening guard name the wait instead.
-            let channels = try await load()
+            // R54: load off the main actor. Parsing a panel/portal list of
+            // tens of thousands of channels here froze the whole Live page
+            // (spinner included) and no other section could be entered.
+            let channels = try await Task.detached(priority: .userInitiated) { try await load() }.value
             let visible = channels.filter { !liveHidden.hides($0) }
             guard let first = visible.first else {
                 showToast(L10n.text("Unable to Load Channels"))
