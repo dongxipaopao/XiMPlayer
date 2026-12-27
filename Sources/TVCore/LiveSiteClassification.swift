@@ -106,6 +106,9 @@ import Observation
     /// holds sources that can move, or it is a lone `.py` not loaded yet. A live
     /// playlist and a Telegram subscription have no such move.
     public func canMoveSubscription(address: String, document: Subscription?) -> Bool {
+        // An Xtream/Stalker account lists under Live Sources in Settings
+        // as itself (R74); there is no move back to on-demand to offer.
+        if SubscriptionCategory.isIPTV(address: address, document: document) { return false }
         if let document, !document.sites.isEmpty { return !document.sites.allSatisfy(\.isTelegram) }
         return URL(string: address)?.path.lowercased().hasSuffix(".py") == true
     }

@@ -187,4 +187,28 @@ struct LocalAccelProxyTests {
                                  keys: ["screenshot_uri", "logo"], base: portal, logoPrefix: "stalker_portal/misc/logos/320/")
                 == "http://portal.example.com/stalker_portal/misc/logos/320/123.png")
     }
+
+    /// R74: an Xtream/Stalker account lists under Settings' Live Sources,
+    /// not TVBox — loaded or not, movies/series on or off. Its one catalog
+    /// source used to make the whole subscription read as TVBox.
+    @Test func aPanelAccountListsUnderLiveSources() {
+        let xtream = IPTVSource.xtream(server: "http://panel.example.com:8080",
+                                       username: "u", password: "p")!
+        #expect(SubscriptionCategory.of(address: xtream.address.absoluteString,
+                                        document: xtream.subscription()) == .live)
+        #expect(SubscriptionCategory.base(address: xtream.address.absoluteString,
+                                          document: xtream.subscription()) == .live)
+        #expect(SubscriptionCategory.of(address: xtream.address.absoluteString, document: nil) == .live)
+        let stalker = IPTVSource.stalker(portal: "http://portal.example.com/c",
+                                         mac: "00:1A:79:12:34:56")!
+        #expect(SubscriptionCategory.of(address: stalker.address.absoluteString,
+                                        document: stalker.subscription()) == .live)
+        #expect(SubscriptionCategory.of(address: stalker.address.absoluteString, document: nil) == .live)
+        // A panel address pasted as a subscription reads the same way.
+        #expect(SubscriptionCategory.of(
+            address: "http://panel.example.com/get.php?username=u&password=p&type=m3u_plus",
+            document: nil) == .live)
+        // An ordinary TVBox subscription is untouched.
+        #expect(SubscriptionCategory.of(address: "https://example.com/tang.json", document: nil) == .tvbox)
+    }
 }
