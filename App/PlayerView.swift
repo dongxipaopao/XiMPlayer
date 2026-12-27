@@ -162,6 +162,7 @@ struct PlaybackView: View {
                                     : telegramSteps && !telegramList ? { [transportBar] delta in if !transportBar.visible { store.stepTelegram(delta) } } : nil,
                                  liveSelect: liveListed && !liveRail && !liveVOD ? { liveRail = true } : nil,
                                  liveLongSelect: liveListed && !liveRail && liveVOD ? { liveRail = true } : nil,
+                                 liveLongLeft: liveListed && !liveRail ? { liveRail = true } : nil,
                                  hidesControls: (liveListed && !liveVOD) || bilibiliList || telegramList || (quietVOD && !bilibiliWake),
                                  backHidesBar: quietVOD, guardBilibiliSelect: channel.bilibiliPart != nil,
                                  quietSelect: quietVOD && !bilibiliWake && !bilibiliList && !telegramList ? { bilibiliWake = true } : nil,
@@ -996,6 +997,11 @@ final class TitleSafePlayerController: AVPlayerViewController {
     /// A live-list on-demand video (T403): holding the centre press opens the channel list. A timer sees the hold:
     /// AVKit takes a select press before any gesture recognizer does (QA), so a recognizer would never fire.
     var onLiveLongSelect: (@MainActor () -> Void)?
+    /// R80: holding Left opens the channel list. A cached X/S live
+    /// channel keeps AVKit's bar on the centre press, so the list
+    /// needs a press of its own that works with the bar up or hidden;
+    /// a short Left keeps its usual meaning (focus/seek).
+    var onLiveLongLeft: (@MainActor () -> Void)?
     var backHidesBar = false
     var guardBilibiliSelect = false
     private var quietSelectInProgress = false
@@ -1005,6 +1011,8 @@ final class TitleSafePlayerController: AVPlayerViewController {
     /// The select press being timed: its release (or the list opening) ends the hold.
     private var heldSelectAt: Date?
     private var heldSelectOpened = false
+    private var heldLeftAt: Date?
+    private var heldLeftOpened = false
     override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
         if backHidesBar, presses.contains(where: { $0.type == .menu }), barVisible() {
             backSwallowed = true
@@ -1055,6 +1063,15 @@ final class TitleSafePlayerController: AVPlayerViewController {
                 self.onLiveLongSelect?()
             }
         }
+        if onLiveLongLeft != nil, presses.contains(where: { $0.type == .leftArrow }) {
+            heldLeftAt = Date(); heldLeftOpened = false
+            let held = heldLeftAt
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.55) { [weak self] in
+                guard let self, self.heldLeftAt == held, !self.heldLeftOpened else { return }
+                self.heldLeftOpened = true
+                self.onLiveLongLeft?()
+            }
+        }
         super.pressesBegan(presses, with: event)
     }
     override func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
@@ -1064,6 +1081,11 @@ final class TitleSafePlayerController: AVPlayerViewController {
             let opened = heldSelectOpened
             heldSelectAt = nil; heldSelectOpened = false
             // The hold already opened the list: the release is not AVKit's click (it would pop the bar under the list).
+            if opened { return }
+        }
+        if presses.contains(where: { $0.type == .leftArrow }) {
+            let opened = heldLeftOpened
+            heldLeftAt = nil; heldLeftOpened = false
             if opened { return }
         }
         if quietSelectInProgress {
@@ -1078,6 +1100,7 @@ final class TitleSafePlayerController: AVPlayerViewController {
     }
     override func pressesCancelled(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
         if presses.contains(where: { $0.type == .select }) { heldSelectAt = nil; heldSelectOpened = false }
+        if presses.contains(where: { $0.type == .leftArrow }) { heldLeftAt = nil; heldLeftOpened = false }
         if quietSelectInProgress {
             let select = presses.filter { $0.type == .select }
             if !select.isEmpty {
@@ -1193,6 +1216,8 @@ private struct NativePlayerView: UIViewControllerRepresentable {
     /// A live-list on-demand video (T403): the centre click stays AVKit's (the bar and its progress bar, the swipes
     /// seek); holding the centre opens the channel list, the only press that still does.
     var liveLongSelect: (@MainActor () -> Void)? = nil
+    /// R80: holding Left opens the channel list (cached X/S live channels).
+    var liveLongLeft: (@MainActor () -> Void)? = nil
     /// Live TV from a known playlist: AVKit's own bar and menus stay away. With the bar on, its hidden
     /// show-on-Select handling and its focused controls take the centre press before any gesture recognizer sees it
     /// (QA: Select never reached `selectTap`), so a live channel list could not open; with it off, Select, Up, Down and
@@ -1464,6 +1489,7 @@ private struct NativePlayerView: UIViewControllerRepresentable {
         (controller as? TitleSafePlayerController)?.stepsChannels = { [weak coordinator = context.coordinator] in liveStep != nil && coordinator?.transportBar?.visible != true }
         (controller as? TitleSafePlayerController)?.onLiveSelect = liveSelect
         (controller as? TitleSafePlayerController)?.onLiveLongSelect = liveLongSelect
+        (controller as? TitleSafePlayerController)?.onLiveLongLeft = liveLongLeft
         (controller as? TitleSafePlayerController)?.backHidesBar = backHidesBar
         (controller as? TitleSafePlayerController)?.guardBilibiliSelect = guardBilibiliSelect
         (controller as? TitleSafePlayerController)?.onQuietSelect = quietSelect
