@@ -318,6 +318,16 @@ import IOKit.pwr_mgt
     private(set) var lines: [Channel] = []
     private(set) var line = 0
     private var triedLines: Set<Int> = []
+    /// R67: the live source this channel was picked from and the route
+    /// (line) that last played for that source, set before `start`. The
+    /// next channel of the same source starts on that route; when a route
+    /// fails and the next one plays, that becomes the remembered route.
+    /// Nil/0 for anything that is not a live-list channel. This app opens
+    /// every stream as non-live (`isLive` stays false, the live-list VOD
+    /// rules depend on it), so live-only playback fixes key off this.
+    var liveSourceKey: String?
+    var rememberedLine = 0
+    var onLinePlayed: ((String, Int) -> Void)?
     /// When the line playing became ready. One that isn't ready in time gives way to the next, as one that
     /// fails does: a dead IPTV address can keep AVPlayer waiting a minute before it says so. How long that
     /// is — and how long a line may stay silent inside it — is `LocalAccelProxy.startWait` and
@@ -376,6 +386,8 @@ import IOKit.pwr_mgt
     private var proxyRetried = false
     /// A video file AVPlayer could not open gets one retry repackaged (R63).
     private var fileRemuxRetried = false
+    /// An HLS stream AVPlayer refused gets one retry repackaged (R65).
+    private var liveRemuxRetried = false
     /// When the episode last asked its source for a fresh link after the server refused the one playing (`renewRefusedLink`).
     private var refusalRenewedAt: ContinuousClock.Instant?
     /// When the loopback server behind the episode last listened again (`recoverLoopback`).
@@ -750,9 +762,20 @@ import IOKit.pwr_mgt
     /// 'fmt?'. It opens again repackaged (`HLSRemux`): the picture copied, the sound converted to AAC. When that doesn't
     /// work either, the channel's next line, or the error.
     private func retryConvertingAudio(after failure: Error?, channel: Channel, url: URL, generation active: UUID) -> Bool {
-        guard Self.unsupportedFormat(failure), !Remux.isRemuxed(url), ["http", "https"].contains(url.scheme) else { return false }
+        // R65: a live HLS channel AVPlayer cannot open at all, refuses, or
+        // stalls on with no picture (failure nil, from `noPicture`) gets the
+        // same repackaged retry as the MP2 'fmt?' refusal: the repackager
+        // fetches the playlist and segments itself and serves them from
+        // loopback, past whatever stopped AVPlayer reaching them directly
+        // (ilook's http channels with bare-IP segments and MP2 sound).
+        let liveHLS = liveSourceKey != nil && url.pathExtension.lowercased() == "m3u8"
+            && (failure == nil || Self.cannotOpen(failure) || Self.refusedContent(failure)
+                || Self.networkFailure(failure))
+        guard !liveRemuxRetried, Self.unsupportedFormat(failure) || liveHLS,
+              !Remux.isRemuxed(url), ["http", "https"].contains(url.scheme) else { return false }
+        liveRemuxRetried = true
         detachItem(); observation = nil
-        Diagnostics.shared.record(.warning, "player", "format refused; repackaging host=\(url.host() ?? "-") \(Self.describe(failure!))")
+        Diagnostics.shared.record(.warning, "player", "format refused; repackaging host=\(url.host() ?? "-") \(failure.map(Self.describe) ?? "no picture")")
         note(L10n.text("Repackaging the video for this device"))
         loading = true
         preparation = Task { [weak self] in
@@ -1185,10 +1208,14 @@ import IOKit.pwr_mgt
         // The queue has already moved on to this episode by itself.
         if let advanced, advanced == channel { self.advanced = nil; return }
         lines = channel.alternates.isEmpty ? [] : channel.lines
-        line = 0; triedLines = [0]
+        // R67: start on the route that last played for this live source,
+        // not always route one; failure still walks to the next route
+        // (wrapping), and the route that plays is remembered in turn.
+        line = lines.isEmpty ? 0 : min(max(rememberedLine, 0), lines.count - 1)
+        triedLines = [line]
         // A new channel is another source's try: it earns its own lines and, when they fail, its own source switch.
         sourceSwitched = false
-        open(channel)
+        open(lines.isEmpty ? channel : lines[line])
     }
 
     /// Plays line `index` of the live channel, as the viewer chose: the others are there to fall back on again.
@@ -1311,7 +1338,7 @@ import IOKit.pwr_mgt
         begin(channel, live: live)
         isLive = live
         rangeRetried = false
-        proxyRetried = false; fileRemuxRetried = false; refusalRenewedAt = nil
+        proxyRetried = false; fileRemuxRetried = false; liveRemuxRetried = false; refusalRenewedAt = nil
         loopbackRecovered = nil; dropRecovery = PlaybackDropRecovery(); reopenedAfterDrop = false; silentStall.reset(); progressStall.reset()
         ErrorReports.shared.playing(live: isLive, format: channel.url.pathExtension, source: channel.historyContext?.sourceKey)
         let activeGeneration = generation
@@ -1322,12 +1349,12 @@ import IOKit.pwr_mgt
             // not the dead host the check exists for (`LocalAccelProxy`).
             let localProxy = LocalAccelProxy.isProxy(channel.url)
             let multipleLines = lines.count > 1
-            let wait = Duration.seconds(LocalAccelProxy.startWait(hasMultipleLines: multipleLines, localProxy: localProxy))
+            let wait = Duration.seconds(LivePlayback.startWait(live: liveSourceKey != nil, hasMultipleLines: multipleLines, localProxy: localProxy))
             lineWatch = Task { [weak self] in
                 // A source that never sends a byte (the host doesn't answer) gives way at the silent check; one that has
                 // started sending gets the full wait. With no next line and no other source either, the wait ends in
                 // an error the viewer can retry or leave from, never in "still connecting" forever (tvbox 玩偶).
-                let first = Duration.seconds(LocalAccelProxy.startSilentCheck(hasMultipleLines: multipleLines, localProxy: localProxy))
+                let first = Duration.seconds(LivePlayback.startSilentCheck(live: liveSourceKey != nil, hasMultipleLines: multipleLines, localProxy: localProxy))
                 try? await Task.sleep(for: first)
                 guard let self, !Task.isCancelled, self.generation == activeGeneration, self.lineReadyAt == nil, self.error == nil else { return }
                 if first < wait, self.transfer.received > 0 {
@@ -1343,7 +1370,7 @@ import IOKit.pwr_mgt
                 }
             }
         }
-        Diagnostics.shared.record(.info, "player", "start name=\(channel.name) group=\(channel.group) url=\(channel.url.absoluteString) headers=\(channel.headers.keys.sorted().joined(separator: ","))")
+        Diagnostics.shared.record(.info, "player", "start name=\(channel.name) group=\(channel.group) host=\(channel.url.host() ?? "-") ext=\(channel.url.pathExtension) live=\(liveSourceKey != nil) headers=\(channel.headers.keys.sorted().joined(separator: ","))")
         preparation = Task { [weak self] in
             guard let self else { return }
             var channel = channel
@@ -1358,7 +1385,10 @@ import IOKit.pwr_mgt
                 // the lines were read from the unresolved channel, which had
                 // none, so take them from the resolved one.
                 if !resolved.alternates.isEmpty {
-                    self.lines = resolved.lines; self.line = 0; self.triedLines = [0]
+                    self.lines = resolved.lines
+                    self.line = min(max(self.rememberedLine, 0), self.lines.count - 1)
+                    self.triedLines = [self.line]
+                    channel = self.lines[self.line]
                 }
             }
             // R60: a Stalker channel whose create_link failed is still its
@@ -1403,12 +1433,16 @@ import IOKit.pwr_mgt
             // look below would fetch that file whole, as a playlist, ahead of the first frame.
             // A playlist behind one that really needs repackaging is still caught while it plays
             // (`checkSegmentedPicture`).
-            if Self.mayBeSegmentedHLS(address), HEVCTransportMemory.verdict(address) != false, !Remux.isRemuxed(address),
-               !LocalAccelProxy.isProxy(address) {
+            if Self.mayBeSegmentedHLS(address),
+               LivePlayback.preprobesHEVC(live: liveSourceKey != nil, verdict: HEVCTransportMemory.verdict(address)),
+               !Remux.isRemuxed(address), !LocalAccelProxy.isProxy(address) {
                 if HEVCTransportMemory.verdict(address) == nil { self.note(L10n.text("Connecting to %@", Self.server(address.host()))) }
                 let remuxed = try? await HLSRemux.open(address, headers: channel.headers, hevcOnly: true)
                 guard self.generation == activeGeneration, !Task.isCancelled else { if let remuxed { Remux.stop(remuxed) }; return }
-                HEVCTransportMemory.remember(address, hevc: remuxed != nil)
+                // A known-HEVC live channel whose repackager could not open
+                // this time keeps its verdict; the direct open below and the
+                // no-picture repackager still get their chance.
+                if liveSourceKey == nil || remuxed != nil { HEVCTransportMemory.remember(address, hevc: remuxed != nil) }
                 if let remuxed {
                     Diagnostics.shared.record(.info, "player", "hls hevc in ts; repackaged at start host=\(address.host() ?? "-")")
                     self.note(L10n.text("Repackaging the video for this device"))
@@ -1512,7 +1546,10 @@ import IOKit.pwr_mgt
         // ahead makes it fetch against the accelerator's threads before the first frame, which
         // is the prefetch that starved the start. The episode's address names the proxy after
         // repackaging or the cloud stream hid it.
-        else if !isLive, !LocalAccelProxy.isProxy(anyOf: channel.url, url) { item.preferredForwardBufferDuration = 20 }
+        else if let forward = LivePlayback.forwardBufferDuration(live: liveSourceKey != nil || isLive,
+                                                                  localProxy: LocalAccelProxy.isProxy(anyOf: channel.url, url)) {
+            item.preferredForwardBufferDuration = forward
+        }
         item.textStyleRules = Self.subtitleRules()
         subtitles.attach(item)
         #if DEBUG
@@ -1714,8 +1751,9 @@ import IOKit.pwr_mgt
                 if state == .playing, !drawn, !repackaged, budget.played + 1 >= PictureWaitBudget.playTicks { trusted = await Self.mayBeHEVC(video) }
                 // Buffering without a picture: tightened to 12 s where another line or source can
                 // play it, the full 20 s through a loopback accelerator (`LocalAccelProxy`).
-                let stallTicks = LocalAccelProxy.pictureStallTicks(hasFallback: self.lines.count > 1 || self.onSourceExhausted != nil,
-                                                                   localProxy: LocalAccelProxy.isProxy(anyOf: channel.url, url))
+                let stallTicks = LivePlayback.pictureStallTicks(live: self.liveSourceKey != nil,
+                                                                hasFallback: self.lines.count > 1 || self.onSourceExhausted != nil,
+                                                                localProxy: LocalAccelProxy.isProxy(anyOf: channel.url, url))
                 switch budget.tick(playing: state == .playing, waiting: state == .waitingToPlayAtSpecifiedRate, frameDrawn: drawn, trustedWithoutFrames: trusted, stallTicks: stallTicks) {
                 case .waiting: continue
                 case .reveal: self.revealPicture(); return
@@ -1794,6 +1832,9 @@ import IOKit.pwr_mgt
     private func noPicture(channel: Channel, url: URL, item: AVPlayerItem, generation active: UUID, why: String) {
         guard generation == active, !showsPicture, error == nil else { return }
         Diagnostics.shared.record(.error, "player", "\(why) host=\(transfer.host ?? "-") \(failureContext(channel, url: url, item: item))")
+        // R65: a live HLS channel that brought no picture is repackaged once
+        // before its next line or the next channel is tried.
+        if retryConvertingAudio(after: nil, channel: channel, url: url, generation: active) { return }
         if tryNextLine(after: nil) { return }
         loading = false
         errorSymbol = "play.slash.fill"
@@ -1873,6 +1914,12 @@ import IOKit.pwr_mgt
                     #endif
                     if self.isLive { self.liveReadyAt = .now }
                     self.lineReadyAt = .now; self.lineWatch?.cancel(); self.lineWatch = nil
+                    // R67: this route plays, so it is the source's route
+                    // now — the next channel starts here directly.
+                    if let key = self.liveSourceKey, self.lines.count > 1 {
+                        self.rememberedLine = self.line
+                        self.onLinePlayed?(key, self.line)
+                    }
                     self.watchPicture(item, channel: channel, url: url, generation: activeGeneration)
                     if UngroupedAudio.playOne(item) { Diagnostics.shared.record(.info, "player", "ungrouped audio tracks; playing the first") }
                     Task { [weak self] in
@@ -2513,6 +2560,19 @@ extension PlaybackSession {
             address = CloudStreams.markCopy(LiveRepair.address(address, headers: channel.headers))
             prepared.url = address
         }
+        // R65: an http live HLS line whose https spelling answers as a
+        // playlist plays by https — its segments then come over https too
+        // (ilook lists http channels with bare-IP http segments AVPlayer
+        // never reaches on device, while the same channel over https
+        // lists https segments). Probed once per host; a server without
+        // TLS keeps its http line exactly as before.
+        if liveSourceKey != nil, prepared.url == address, let upgraded = Playlist.httpsUpgrade(address),
+           await Self.httpsPlaylistAnswers(upgraded, headers: channel.headers) {
+            try Task.checkCancellation()
+            Diagnostics.shared.record(.info, "player", "live http hls upgraded to https host=\(address.host() ?? "-")")
+            address = upgraded
+            prepared.url = address
+        }
         #if os(macOS)
         if address.pathExtension.lowercased() == "m3u8", ["http", "https"].contains(address.scheme), channel.url.scheme != DownloadLibrary.scheme {
             let adapter = HLSProxy(headers: channel.headers.merging(CloudStreams.playlistHeaders(for: address) ?? [:]) { $1 })
@@ -2525,13 +2585,35 @@ extension PlaybackSession {
         }
         #else
         // A video whose playlist carries spliced-in ads opens through the loader that cuts them (#567); any other plays as it is.
-        if prepared.url == address, address.pathExtension.lowercased() == "m3u8", ["http", "https"].contains(address.scheme),
+        if prepared.url == address, LivePlayback.routesAds(live: liveSourceKey != nil),
+           address.pathExtension.lowercased() == "m3u8", ["http", "https"].contains(address.scheme),
            channel.url.scheme != DownloadLibrary.scheme,
            let routed = await AdSkip.route(address, headers: channel.headers.merging(CloudStreams.playlistHeaders(for: address) ?? [:]) { $1 }) {
             prepared.url = routed
         }
         #endif
         return prepared
+    }
+
+    /// Hosts whose https playlist spelling answered (R65), and hosts where
+    /// it did not, so a channel change does not probe again.
+    private static var httpsHosts: [String: Bool] = [:]
+    /// Whether the https spelling of a live channel's playlist answers as a
+    /// playlist within a few seconds. Only the answer is kept, per host.
+    private static func httpsPlaylistAnswers(_ url: URL, headers: [String: String]) async -> Bool {
+        guard let host = url.host()?.lowercased() else { return false }
+        if let known = httpsHosts[host] { return known }
+        var request = URLRequest(url: url, timeoutInterval: 4)
+        headers.forEach { request.setValue($1, forHTTPHeaderField: $0) }
+        let answers: Bool
+        if let (data, response) = try? await URLSession.shared.data(for: request),
+           (response as? HTTPURLResponse).map({ (200..<300).contains($0.statusCode) }) ?? false,
+           String(decoding: data.prefix(64), as: UTF8.self)
+               .trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("#EXTM3U") {
+            answers = true
+        } else { answers = false }
+        httpsHosts[host] = answers
+        return answers
     }
 
     /// Why a Dolby Vision 5 file didn't play: it was refused, and so was its conversion to SDR. While the screen is

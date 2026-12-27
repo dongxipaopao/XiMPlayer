@@ -211,6 +211,36 @@ public enum IPTVSource: Equatable, Sendable {
     }
 }
 
+/// R66: panel/portal group metadata kept a few minutes, so opening a
+/// group is one request, not five. Opening an Xtream group used to ask
+/// auth + categories to name the groups, then auth + categories again
+/// inside the channel read, then the category's streams — five serial
+/// panel calls before a channel showed ("点开分组，频道加载不及时").
+/// Auth, live categories and Stalker genres now answer from here while
+/// fresh; the group's own channels are still read on opening it.
+actor IPTVGroupCache {
+    static let shared = IPTVGroupCache()
+    private var xtreamAuth: [String: (at: Date, formats: [String])] = [:]
+    private var xtreamCategories: [String: (at: Date, rows: [(id: String, name: String)])] = [:]
+    private var stalkerGenres: [String: (at: Date, rows: [(id: String, title: String)])] = [:]
+    private static let fresh: TimeInterval = 600
+    func auth(_ key: String) -> [String]? {
+        guard let hit = xtreamAuth[key], Date().timeIntervalSince(hit.at) < Self.fresh else { return nil }
+        return hit.formats
+    }
+    func setAuth(_ key: String, _ formats: [String]) { xtreamAuth[key] = (Date(), formats) }
+    func categories(_ key: String) -> [(id: String, name: String)]? {
+        guard let hit = xtreamCategories[key], Date().timeIntervalSince(hit.at) < Self.fresh else { return nil }
+        return hit.rows
+    }
+    func setCategories(_ key: String, _ rows: [(id: String, name: String)]) { xtreamCategories[key] = (Date(), rows) }
+    func genres(_ key: String) -> [(id: String, title: String)]? {
+        guard let hit = stalkerGenres[key], Date().timeIntervalSince(hit.at) < Self.fresh else { return nil }
+        return hit.rows
+    }
+    func setGenres(_ key: String, _ rows: [(id: String, title: String)]) { stalkerGenres[key] = (Date(), rows) }
+}
+
 extension HTTPClient {
     /// Proves the account answers (Xtream auth / Stalker handshake) without
     /// reading the whole channel list: adding and refreshing stay light, the
@@ -256,11 +286,14 @@ extension HTTPClient {
     public func iptvChannels(_ source: IPTVSource, group: String) async throws -> [Channel] {
         switch source {
         case .xtream(let server, let user, let pass, _):
-            // Hide every other group for this read: the panel is then asked
-            // per shown category, i.e. this group only (category_id).
-            let groups = try await iptvLiveGroups(source)
-            let hidden = Set(groups.filter { $0 != group }.map { "live:" + $0 })
-            return try await xtreamChannels(server: server, username: user, password: pass, hidden: hidden)
+            // R66: this group only, by category_id, straight away — the
+            // categories (and auth) answer from IPTVGroupCache while fresh,
+            // so opening a group is the one streams request, as Air Client
+            // opens it, not five serial panel calls.
+            let categories = try await xtreamLiveCategories(server: server, username: user, password: pass)
+            guard let category = categories.first(where: { $0.name == group }) else { return [] }
+            return try await xtreamChannels(server: server, username: user, password: pass,
+                                            onlyCategoryID: category.id)
                 .filter { $0.group == group }
         case .stalker(let portal, let mac, _):
             return try await stalkerGroupChannels(portal: portal, mac: mac, group: group)
@@ -272,21 +305,41 @@ extension HTTPClient {
     /// badly falls back to the full list filtered to the group.
     private func stalkerGroupChannels(portal: URL, mac: String, group: String) async throws -> [Channel] {
         let session = try await StalkerSession.shared.session(portal: portal, mac: mac, http: self)
-        let genres = try await stalkerCall(session: session, portal: portal, mac: mac,
-                                           params: "type=itv&action=get_genres")
-        var genreID: String?
-        for genre in genres.array ?? [] {
-            guard let fields = genre.object, let id = fields["id"]?.string else { continue }
-            if (fields["title"]?.string ?? fields["name"]?.string) == group { genreID = id; break }
-        }
-        guard let genreID else { return [] }
+        let genres = try await stalkerGenres(session: session, portal: portal, mac: mac)
+        guard let genreID = genres.first(where: { $0.title == group })?.id else { return [] }
         do {
-            var channels: [Channel] = [], seen = Set<String>(), page = 1
-            while page <= 300 {
+            var channels: [Channel] = [], seen = Set<String>()
+            // R66: pages after the first are read six at a time, in page
+            // order — a genre of hundreds is dozens of small pages, and
+            // reading them one by one left the opened group blank for
+            // seconds after the tap. The first page says how many there are.
+            func pageRows(_ page: Int) async throws -> (rows: [JSONValue], total: Int) {
                 let params = "type=itv&action=get_ordered_list&genre=\(genreID)"
                     + "&force_ch_link_check=&fav=0&sortby=number&hd=0&p=\(page)"
                 let answer = try await stalkerCall(session: session, portal: portal, mac: mac, params: params)
                 let rows = answer.object?["data"]?.array ?? answer.array ?? []
+                return (rows, Int(answer.object?["total_items"]?.string ?? "") ?? rows.count)
+            }
+            let firstPage = try await pageRows(1)
+            var pages: [[JSONValue]] = [firstPage.rows]
+            if !firstPage.rows.isEmpty, firstPage.total > firstPage.rows.count {
+                let pageCount = min(300, (firstPage.total + firstPage.rows.count - 1) / firstPage.rows.count)
+                var next = 2
+                while next <= pageCount {
+                    let batch = Array(next...min(pageCount, next + 5))
+                    let fetched = try await withThrowingTaskGroup(of: (Int, [JSONValue]).self) { tasks in
+                        for page in batch {
+                            tasks.addTask { (page, try await pageRows(page).rows) }
+                        }
+                        var byPage: [Int: [JSONValue]] = [:]
+                        for try await (page, rows) in tasks { byPage[page] = rows }
+                        return batch.map { byPage[$0] ?? [] }
+                    }
+                    pages += fetched
+                    next += batch.count
+                }
+            }
+            for rows in pages {
                 for row in rows {
                     guard let fields = row.object,
                           let id = fields["id"]?.string, !id.isEmpty,
@@ -306,9 +359,6 @@ extension HTTPClient {
                     channel.guideID = fields["xmltv_id"]?.string.flatMap { $0.isEmpty ? nil : $0 }
                     channels.append(channel)
                 }
-                let total = Int(answer.object?["total_items"]?.string ?? "") ?? channels.count
-                if rows.isEmpty || channels.count >= total { break }
-                page += 1
             }
             if !channels.isEmpty { return channels }
         } catch {
@@ -337,7 +387,46 @@ extension HTTPClient {
 
     /// The account check apl-tv makes first: auth must be 1 and the account
     /// active, said plainly when it is not. Returns the allowed output formats.
+    private func xtreamCacheKey(server: URL, username: String, password: String) -> String {
+        PluginChecksum.sha256(Data("\(server.absoluteString)|\(username)|\(password)".utf8))
+    }
+
+    /// The panel's live categories, from IPTVGroupCache while fresh (R66).
+    private func xtreamLiveCategories(server: URL, username: String, password: String)
+        async throws -> [(id: String, name: String)] {
+        let key = xtreamCacheKey(server: server, username: username, password: password)
+        if let cached = await IPTVGroupCache.shared.categories(key) { return cached }
+        _ = try await xtreamAuth(server: server, username: username, password: password)
+        let answer = try await xtreamAPI(server: server, username: username, password: password,
+                                         action: "get_live_categories")
+        let rows: [(id: String, name: String)] = (answer.array ?? []).compactMap { category in
+            guard let fields = category.object, let id = fields["category_id"]?.string,
+                  let name = fields["category_name"]?.string else { return nil }
+            return (id, name)
+        }
+        await IPTVGroupCache.shared.setCategories(key, rows)
+        return rows
+    }
+
+    /// A portal's genres, from IPTVGroupCache while fresh (R66).
+    private func stalkerGenres(session: StalkerSession.Session, portal: URL, mac: String)
+        async throws -> [(id: String, title: String)] {
+        let key = portal.absoluteString + "|" + mac
+        if let cached = await IPTVGroupCache.shared.genres(key) { return cached }
+        let answer = try await stalkerCall(session: session, portal: portal, mac: mac,
+                                           params: "type=itv&action=get_genres")
+        let rows: [(id: String, title: String)] = (answer.array ?? []).compactMap { genre in
+            guard let fields = genre.object, let id = fields["id"]?.string,
+                  let title = fields["title"]?.string ?? fields["name"]?.string else { return nil }
+            return (id, title)
+        }
+        await IPTVGroupCache.shared.setGenres(key, rows)
+        return rows
+    }
+
     private func xtreamAuth(server: URL, username: String, password: String) async throws -> [String] {
+        let key = xtreamCacheKey(server: server, username: username, password: password)
+        if let cached = await IPTVGroupCache.shared.auth(key) { return cached }
         let answer = try await xtreamAPI(server: server, username: username, password: password)
         guard let info = answer.object?["user_info"]?.object, info["auth"]?.string == "1" else {
             throw TVError.unsupported(L10n.text("The Xtream server refused this username or password."))
@@ -345,27 +434,27 @@ extension HTTPClient {
         if let status = info["status"]?.string, !status.isEmpty, status.lowercased() != "active" {
             throw TVError.unsupported(L10n.text("This Xtream account is %@.", status))
         }
-        return info["allowed_output_formats"]?.array?.compactMap(\.string) ?? []
+        let formats = info["allowed_output_formats"]?.array?.compactMap(\.string) ?? []
+        await IPTVGroupCache.shared.setAuth(key, formats)
+        return formats
     }
 
     private func xtreamChannels(server: URL, username: String, password: String,
-                                hidden: Set<String> = []) async throws -> [Channel] {
+                                hidden: Set<String> = [], onlyCategoryID: String? = nil) async throws -> [Channel] {
         let formats = try await xtreamAuth(server: server, username: username, password: password)
-        let categories = try await xtreamAPI(server: server, username: username, password: password,
-                                             action: "get_live_categories")
+        let categoryOrder = try await xtreamLiveCategories(server: server, username: username, password: password)
         var groupNames: [String: String] = [:]
-        var categoryOrder: [(id: String, name: String)] = []
-        for category in categories.array ?? [] {
-            guard let fields = category.object, let id = fields["category_id"]?.string,
-                  let name = fields["category_name"]?.string else { continue }
-            groupNames[id] = name
-            categoryOrder.append((id, name))
-        }
+        for category in categoryOrder { groupNames[category.id] = category.name }
         // R54: refresh reads only the shown lists. With groups hidden, ask
         // the panel per shown category instead of pulling every channel of
         // a huge account and throwing most of it away.
         let rows: [JSONValue]
-        if hidden.isEmpty {
+        if let onlyCategoryID {
+            let streams = try await xtreamAPI(server: server, username: username, password: password,
+                                              action: "get_live_streams",
+                                              extra: [("category_id", onlyCategoryID)])
+            rows = streams.array ?? []
+        } else if hidden.isEmpty {
             let streams = try await xtreamAPI(server: server, username: username, password: password,
                                               action: "get_live_streams")
             guard let all = streams.array else {
@@ -896,16 +985,10 @@ extension HTTPClient {
     func iptvLiveGroups(_ source: IPTVSource) async throws -> [String] {
         switch source {
         case .xtream(let server, let user, let pass, _):
-            let answer = try await xtreamAPI(server: server, username: user, password: pass,
-                                             action: "get_live_categories")
-            return (answer.array ?? []).compactMap { $0.object?["category_name"]?.string }
+            return try await xtreamLiveCategories(server: server, username: user, password: pass).map(\.name)
         case .stalker(let portal, let mac, _):
             let session = try await StalkerSession.shared.session(portal: portal, mac: mac, http: self)
-            let answer = try await stalkerCall(session: session, portal: portal, mac: mac,
-                                               params: "type=itv&action=get_genres")
-            return (answer.array ?? []).compactMap {
-                $0.object?["title"]?.string ?? $0.object?["name"]?.string
-            }
+            return try await stalkerGenres(session: session, portal: portal, mac: mac).map(\.title)
         }
     }
 

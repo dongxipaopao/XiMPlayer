@@ -174,6 +174,25 @@ import TVCore
     }
     /// The channel each live playlist played last (this device, per profile), and the playlist watched last of all:
     /// a playlist's tile and the Live section resume there (T425).
+    /// R67: the route (line index) that last played per live source, so
+    /// the next channel of the same source starts on that route instead
+    /// of always route one; a failure walks to the next route and the
+    /// one that plays replaces the memory.
+    private static let liveLineKey = "xiLiveLine"
+    func rememberedLiveLine(source: String) -> Int {
+        guard let data = playbackDefaults.data(forKey: Self.liveLineKey),
+              let all = try? JSONDecoder().decode([String: Int].self, from: data) else { return 0 }
+        return all[source] ?? 0
+    }
+    func rememberLiveLine(source: String, line: Int) {
+        var all: [String: Int] = [:]
+        if let data = playbackDefaults.data(forKey: Self.liveLineKey) {
+            all = (try? JSONDecoder().decode([String: Int].self, from: data)) ?? [:]
+        }
+        guard all[source] != line else { return }
+        all[source] = line
+        if let data = try? JSONEncoder().encode(all) { playbackDefaults.set(data, forKey: Self.liveLineKey) }
+    }
     private static let liveLastKey = "xiLiveLast"
     private static let liveLastSource = "__source__"
     private func allLiveLast() -> [String: String] {
@@ -240,6 +259,7 @@ import TVCore
             liveGroupCache = [openGroup: visible]
             liveAll = visible
             liveGroup = openGroup
+            prefetchAdjacentLiveGroups(iptv, around: openGroup)
             let last = allLiveLast()[id]
             playing = visible.first { $0.id == last } ?? first
         } catch is CancellationError {
@@ -267,6 +287,7 @@ import TVCore
         if let name, let cached = liveGroupCache[name] {
             liveAll = cached
             liveGroup = name
+            prefetchAdjacentLiveGroups(iptv, around: name)
             return
         }
         showToast(L10n.text("Opening live source…"))
@@ -280,8 +301,30 @@ import TVCore
                 if let name { liveGroupCache[name] = visible }
                 liveAll = visible
                 liveGroup = name
+                if let name { prefetchAdjacentLiveGroups(iptv, around: name) }
             } catch {
                 showToast(error.localizedDescription)
+            }
+        }
+    }
+
+    /// R66: the groups beside the playing one are read in the background
+    /// (two neighbours, low priority), so stepping group in the player's
+    /// lists shows channels at once instead of waiting on the panel.
+    private func prefetchAdjacentLiveGroups(_ iptv: IPTVSource, around name: String) {
+        guard let groups = liveGroupsOverride,
+              let at = groups.firstIndex(of: name) else { return }
+        let neighbours = [at - 1, at + 1].filter { groups.indices.contains($0) }
+            .map { groups[$0] }.filter { liveGroupCache[$0] == nil }
+        guard !neighbours.isEmpty else { return }
+        Task(priority: .utility) { @MainActor in
+            for neighbour in neighbours where liveGroupCache[neighbour] == nil {
+                let read = try? await Task.detached(priority: .utility) {
+                    try await HTTPClient().iptvChannels(iptv, group: neighbour)
+                }.value
+                if let read, liveGroupCache[neighbour] == nil {
+                    liveGroupCache[neighbour] = read.filter { !liveHidden.hides($0) }
+                }
             }
         }
     }
@@ -1571,7 +1614,13 @@ import TVCore
         defer { importing = false }
         let url: URL, value: Subscription
         do {
-            url = try WebAddress.resolve(typed: text)
+            // R68: an Xtream/Stalker account address (Edit Source) reads as
+            // the account, exactly as importing one does.
+            if let iptv = URL(string: text).flatMap(IPTVSource.parse) {
+                url = iptv.address
+            } else {
+                url = try WebAddress.resolve(typed: text)
+            }
             guard url.absoluteString != entry.address else { return nil }
             guard !subscriptions.contains(where: { $0.address == url.absoluteString }) else {
                 return L10n.text("Another subscription already uses this address.")
