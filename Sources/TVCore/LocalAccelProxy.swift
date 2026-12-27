@@ -156,6 +156,24 @@ public enum LivePlayback {
     }
 }
 
+/// R78: a start that is still receiving bytes is not cut for taking
+/// long (user: 有速度，加载慢，就直接给断了？). The start wait extends
+/// in rounds while the received count keeps growing between checks;
+/// a line that sent nothing, or stopped sending, gives way as before.
+/// Bounded, so a negligible trickle cannot hold a channel forever.
+public struct StartProgress {
+    public private(set) var lastReceived: Int64
+    public private(set) var extensions = 0
+    public static let maxExtensions = 8
+    public init(received: Int64) { lastReceived = received }
+    public mutating func shouldExtend(received: Int64) -> Bool {
+        guard received > lastReceived, extensions < Self.maxExtensions else { return false }
+        lastReceived = received
+        extensions += 1
+        return true
+    }
+}
+
 /// R74: an Xtream/Stalker movie or episode (点播) opens like a live channel
 /// does since R70 — once, on the account's one connection. It used to open
 /// several times over: an .m3u8 movie was fetched by the ad-skip route,
@@ -236,6 +254,16 @@ public enum IPTVVODPlayback {
     /// chunk, never six at once.
     public static func remuxParallel(panelVOD: Bool, requested: Int, url: URL) -> Int {
         panelVOD ? 1 : LocalAccelProxy.cappedParallel(requested, for: url)
+    }
+
+    /// R78: a panel title starts like a live channel (起播速度): no
+    /// stall-minimising wait and a short forward buffer until the
+    /// picture shows, then the on-demand buffer is restored for
+    /// stall protection (`revealPicture`). Waiting to hold 20 s
+    /// ahead held the first picture back on a slow panel.
+    public static func waitsToMinimizeStalling(panelVOD: Bool) -> Bool { !panelVOD }
+    public static func startForwardBuffer(panelVOD: Bool) -> TimeInterval? {
+        panelVOD ? LivePlayback.forwardBufferDuration(live: true, localProxy: false) : nil
     }
 
     /// The next episode is not queued behind a panel title: queueing

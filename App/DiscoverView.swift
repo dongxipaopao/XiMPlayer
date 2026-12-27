@@ -2395,7 +2395,7 @@ struct DiscoverView: View {
         switch content {
         case .library: return "TMDB"
         case .site(let key):
-            if let name = sites.first(where: { content.matches($0, fallbackOrigin: store.subscription?.origin) })?.name { return name }
+            if let name = sites.first(where: { content.matches($0, fallbackOrigin: store.subscription?.origin) })?.name { return IPTVSource.shortenedTitle(name) }
             // R56: unresolved (still loading / renamed) — show the saved name,
             // not a false TMDB, so the capsule says what is being waited on.
             let parts = key.split(separator: "\u{1}", omittingEmptySubsequences: false).map(String.init)

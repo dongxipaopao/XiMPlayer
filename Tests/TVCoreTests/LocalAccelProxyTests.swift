@@ -219,6 +219,23 @@ struct LocalAccelProxyTests {
     /// R75: a panel line refused with the panel's intermittent 403
     /// sharing page before it ever played is asked again as it stands,
     /// twice; anything else keeps its existing route.
+    @Test func startWithBytesArrivingIsNotCut() {
+        var progress = StartProgress(received: 0)
+        #expect(progress.shouldExtend(received: 1_000_000))
+        #expect(progress.shouldExtend(received: 2_000_000))
+        #expect(!progress.shouldExtend(received: 2_000_000))
+        var trickle = StartProgress(received: 0)
+        for i in 1...StartProgress.maxExtensions { #expect(trickle.shouldExtend(received: Int64(i))) }
+        #expect(!trickle.shouldExtend(received: 999_999))
+    }
+
+    @Test func panelTitleStartsLikeLive() {
+        #expect(!IPTVVODPlayback.waitsToMinimizeStalling(panelVOD: true))
+        #expect(IPTVVODPlayback.waitsToMinimizeStalling(panelVOD: false))
+        #expect(IPTVVODPlayback.startForwardBuffer(panelVOD: true) == 3)
+        #expect(IPTVVODPlayback.startForwardBuffer(panelVOD: false) == nil)
+    }
+
     @Test func aRefusedPanelLineIsAskedAgain() {
         #expect(IPTVVODPlayback.isPanelLive(url: url("http://panel.example.com:8080/live/u/p/123.m3u8")))
         #expect(!IPTVVODPlayback.isPanelLive(url: url("https://cdn.example.com/live/123.m3u8")))

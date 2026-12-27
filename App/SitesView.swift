@@ -1777,7 +1777,7 @@ struct SiteBrowseView: View {
                 if inDiscover, let discoverSwitch {
                     Button(action: discoverSwitch) {
                         HStack(spacing: 6) {
-                            Text(site.name).lineLimit(1)
+                            Text(IPTVSource.shortenedTitle(site.name)).lineLimit(1)
                             Image(systemName: "chevron.down").font(.system(size: 13, weight: .semibold))
                         }.font(.system(size: 30, weight: .semibold))
                     }
@@ -1796,7 +1796,7 @@ struct SiteBrowseView: View {
                     if switcher != nil {
                         Button { switching = true } label: {
                             HStack(spacing: 10) {
-                                Text(site.name).lineLimit(1)
+                                Text(IPTVSource.shortenedTitle(site.name)).lineLimit(1)
                                 Image(systemName: "chevron.down").font(.system(size: 22, weight: .semibold))
                             }.font(.system(size: 30, weight: .semibold))
                         }
@@ -1809,7 +1809,7 @@ struct SiteBrowseView: View {
                         .accessibilityValue(site.name)
                         .accessibilityIdentifier("site.switcher")
                     } else {
-                        Text(site.name).font(.system(size: 30, weight: .semibold)).foregroundStyle(.secondary).lineLimit(1)
+                        Text(IPTVSource.shortenedTitle(site.name)).font(.system(size: 30, weight: .semibold)).foregroundStyle(.secondary).lineLimit(1)
                     }
                     // Apple TV hides this page's navigation bar, so the toolbar's buttons never render there: the
                     // covers' layout toggle (#T264) lives in the header row instead.
@@ -1849,6 +1849,17 @@ struct SiteBrowseView: View {
     /// hands to the system sidebar).
     private var tvTopFocusTarget: String {
         if !browser.categories.isEmpty && !site.isTelegram {
+            // R78: a live source's movie list has no home chip — its
+            // selected category chip is the top target. Naming the
+            // nonexistent home chip left focus on the poster below
+            // while the page scrolled to the top, and the next Back,
+            // with focus nowhere the system could see, left the app
+            // instead of bringing up the sidebar.
+            if site.isIPTV {
+                if browser.query.isEmpty { return "site.chip.selected" }
+                if let first = shownCategories.first { return "site.chip.\(first.id)" }
+                return "site.switcher"
+            }
             return browser.query.isEmpty && browser.category.isEmpty ? "site.chip.selected" : "site.chip.home"
         }
         return "site.switcher"
@@ -1861,11 +1872,17 @@ struct SiteBrowseView: View {
         withAnimation { proxy.scrollTo("site.top", anchor: .top) }
         let target = tvTopFocusTarget
         Task { @MainActor in
-            // The top row reappears as the scroll lands; focus after it is back.
+            // The top row reappears as the scroll lands; focus after it
+            // is back. Cleared first, so the assignment is a real focus
+            // move even when the state already held the target while
+            // actual focus sat on a poster below (R78); the retry does
+            // the same, and only while the viewer has not moved focus
+            // on in the meantime.
             try? await Task.sleep(for: .milliseconds(250))
+            tvFocus = nil
             tvFocus = target
             try? await Task.sleep(for: .milliseconds(350))
-            if tvFocus != target { tvFocus = target }
+            if tvFocus == target { tvFocus = nil; tvFocus = target }
         }
     }
     /// The resident switch capsule above a browse branch that draws no top row of its own
@@ -2191,7 +2208,7 @@ struct SiteBrowseView: View {
                 ToolbarItem(placement: .principal) {
                     Button { switching = true } label: {
                         HStack(spacing: 4) {
-                            Text(site.name).font(.headline).lineLimit(1)
+                            Text(IPTVSource.shortenedTitle(site.name)).font(.headline).lineLimit(1)
                             Image(systemName: "chevron.down").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                         }
                         .contentShape(Rectangle())
@@ -6605,7 +6622,7 @@ struct SourceSwitchSheet: View {
                         ForEach(Array((groups.first { $0.id == id }?.sites ?? []).enumerated()), id: \.offset) { _, site in
                             Button { picked = identity(site); choose(site); dismiss() } label: {
                                 HStack {
-                                    Text(site.name).lineLimit(1).allowsHitTesting(false)
+                                    Text(IPTVSource.shortenedTitle(site.name)).lineLimit(1).allowsHitTesting(false)
                                     Spacer(minLength: 8)
                                     if isCurrent(site) { Image(systemName: "checkmark").foregroundStyle(.tint) }
                                 }

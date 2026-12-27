@@ -46,6 +46,20 @@ import Testing
         #expect(budget.tick(playing: true, waiting: false, frameDrawn: true, trustedWithoutFrames: false) == .reveal)
     }
 
+    @Test func bufferingWithBytesArrivingIsNotCutAtTheStallLimit() {
+        var budget = PictureWaitBudget()
+        // Well past the 20 s stall limit, bytes still arriving: no cut.
+        for _ in 0..<(PictureWaitBudget.stallTicks * 3) {
+            #expect(budget.tick(playing: false, waiting: true, frameDrawn: false, trustedWithoutFrames: false, receivingBytes: true) == .waiting)
+        }
+        // The long receiving cap still ends a stream that never shows.
+        var outcome = PictureWaitBudget.Outcome.waiting
+        for _ in 0..<PictureWaitBudget.receivingTicks {
+            outcome = budget.tick(playing: false, waiting: true, frameDrawn: false, trustedWithoutFrames: false, receivingBytes: true)
+        }
+        #expect(outcome == .failStalled)
+    }
+
     @Test func mixedStallAndPlayStayUnderBudget() {
         var budget = PictureWaitBudget()
         // 10s of buffering then 4s of play: neither budget trips, and no frame means no reveal.

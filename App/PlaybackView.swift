@@ -1408,9 +1408,21 @@ import IOKit.pwr_mgt
                     : LivePlayback.startSilentCheck(live: liveSource, hasMultipleLines: multipleLines, localProxy: localProxy))
                 try? await Task.sleep(for: first)
                 guard let self, !Task.isCancelled, self.generation == activeGeneration, self.lineReadyAt == nil, self.error == nil else { return }
-                if first < wait, self.transfer.received > 0 {
-                    try? await Task.sleep(for: wait - first)
-                    guard !Task.isCancelled, self.generation == activeGeneration, self.lineReadyAt == nil, self.error == nil else { return }
+                if self.transfer.received > 0 {
+                    // R78: bytes are arriving, however slowly — the start
+                    // is not cut at the fixed wait while they keep coming
+                    // (有速度，加载慢，就直接给断了？). Each round that
+                    // received more earns another; a line that stopped
+                    // sending, or trickles past the cap, gives way as
+                    // before. A silent line never enters here.
+                    var progress = StartProgress(received: 0)
+                    var remaining = wait - first
+                    while progress.shouldExtend(received: self.transfer.received) {
+                        if remaining > .zero { try? await Task.sleep(for: remaining) }
+                        guard !Task.isCancelled, self.generation == activeGeneration, self.lineReadyAt == nil, self.error == nil else { return }
+                        remaining = .seconds(15)
+                        Diagnostics.shared.record(.info, "player", "start still receiving host=\(self.transfer.host ?? channel.url.host() ?? "-") received=\(self.transfer.received) round=\(progress.extensions)")
+                    }
                 }
                 if !self.tryNextLine(after: nil), self.generation == activeGeneration, self.lineReadyAt == nil, self.error == nil {
                     Diagnostics.shared.record(.warning, "player", "start timed out host=\(self.transfer.host ?? channel.url.host() ?? "-") received=\(self.transfer.received)")
@@ -1585,6 +1597,7 @@ import IOKit.pwr_mgt
         // channel change. On-demand keeps the system's wait.
         player.automaticallyWaitsToMinimizeStalling =
             LivePlayback.waitsToMinimizeStalling(live: liveSourceKey != nil)
+            && IPTVVODPlayback.waitsToMinimizeStalling(panelVOD: isPanelVOD(channel))
         player.replaceCurrentItem(with: item)
         #if DEBUG
         // `-qaSpeed <rate>` plays at that speed, as picking it in the speed menu does.
@@ -1628,8 +1641,9 @@ import IOKit.pwr_mgt
         // ahead makes it fetch against the accelerator's threads before the first frame, which
         // is the prefetch that starved the start. The episode's address names the proxy after
         // repackaging or the cloud stream hid it.
-        else if let forward = LivePlayback.forwardBufferDuration(live: liveSourceKey != nil || isLive,
-                                                                  localProxy: LocalAccelProxy.isProxy(anyOf: channel.url, url)) {
+        else if let forward = IPTVVODPlayback.startForwardBuffer(panelVOD: isPanelVOD(channel))
+                    ?? LivePlayback.forwardBufferDuration(live: liveSourceKey != nil || isLive,
+                                                          localProxy: LocalAccelProxy.isProxy(anyOf: channel.url, url)) {
             item.preferredForwardBufferDuration = forward
         }
         item.textStyleRules = Self.subtitleRules()
@@ -1733,6 +1747,7 @@ import IOKit.pwr_mgt
         checkingSegments = ObjectIdentifier(item)
         Task { [weak self] in
             var watch = SegmentedPictureWatch()
+            var knownHEVC: Bool?
             for _ in 0..<120 {
                 try? await Task.sleep(for: .milliseconds(500))
                 guard let self, self.generation == active, self.item === item, item.status == .readyToPlay else { return }
@@ -1741,9 +1756,15 @@ import IOKit.pwr_mgt
                 // The rate counts frames drawn, so it reads 0 too for a picture nothing draws (a hidden or minimized
                 // window). Only HEVC is listed without being shown; any other listed picture plays, as before #585.
                 var playsAsListed = false
-                var listedHEVC: Bool?
-                if !drawn, !video.isEmpty {
+                var listedHEVC = knownHEVC
+                if !drawn, !video.isEmpty, listedHEVC == nil {
+                    // The codec does not change while the watch runs;
+                    // asking AVFoundation for the format descriptions
+                    // twice a second for a minute was pure heat (R78).
                     listedHEVC = await Self.listedHEVC(video)
+                    knownHEVC = listedHEVC
+                    playsAsListed = listedHEVC == false
+                } else if !drawn {
                     playsAsListed = listedHEVC == false
                 }
                 guard self.generation == active, self.item === item else { return }
@@ -1822,6 +1843,7 @@ import IOKit.pwr_mgt
     private func watchPicture(_ item: AVPlayerItem, channel: Channel, url: URL, generation active: UUID) {
         Task { [weak self] in
             var budget = PictureWaitBudget()
+            var lastReceived: Int64 = 0
             var soundOnlyTicks = 0
             var startPosition: Double?
             var codecTrusted: Bool?
@@ -1868,7 +1890,11 @@ import IOKit.pwr_mgt
                 let stallTicks = LivePlayback.pictureStallTicks(live: self.liveSourceKey != nil,
                                                                 hasFallback: self.lines.count > 1 || self.onSourceExhausted != nil,
                                                                 localProxy: LocalAccelProxy.isProxy(anyOf: channel.url, url))
-                switch budget.tick(playing: state == .playing, waiting: state == .waitingToPlayAtSpecifiedRate, frameDrawn: drawn, trustedWithoutFrames: trusted, stallTicks: stallTicks) {
+                // R78: bytes arriving while buffering is a slow stream,
+                // not a stalled one — it is not cut at the stall limit.
+                let receivingBytes = self.transfer.received > lastReceived
+                lastReceived = max(lastReceived, self.transfer.received)
+                switch budget.tick(playing: state == .playing, waiting: state == .waitingToPlayAtSpecifiedRate, frameDrawn: drawn, trustedWithoutFrames: trusted, stallTicks: stallTicks, receivingBytes: receivingBytes) {
                 case .waiting: continue
                 case .reveal: self.revealPicture(); return
                 case .failNoDrawnFrame where repackaged && budget.played < 40: continue
@@ -1959,6 +1985,12 @@ import IOKit.pwr_mgt
     private func revealPicture() {
         guard !showsPicture else { return }
         showsPicture = true
+        // R78: the picture is up; a panel title gets its on-demand
+        // forward buffer back for stall protection (the short start
+        // buffer only held the first picture's wait down).
+        if let playing, isPanelVOD(playing), let item {
+            item.preferredForwardBufferDuration = 20
+        }
         if player.timeControlStatus == .playing { buffering = false }
         showDriveCopyNoticeIfNeeded()
         // How long the viewer waited, and from where it plays: a slow resume shows up in a report (#1455).
@@ -2222,7 +2254,13 @@ import IOKit.pwr_mgt
             while !Task.isCancelled {
                 guard self?.sample(&history, tick: tick, channel: channel, url: url, generation: activeGeneration) == true else { return }
                 tick += 1
-                try? await Task.sleep(for: .seconds(1))
+                // R78 (tvOS heat): steady playback — picture up, not
+                // loading or buffering — samples every two seconds;
+                // stall/history/skip checks lose nothing at that rate.
+                // Loading and buffering keep the one-second sample the
+                // speed readout and the start watches read.
+                let steady = self.map { $0.showsPicture && !$0.loading && !$0.buffering } ?? false
+                try? await Task.sleep(for: .seconds(steady ? 2 : 1))
             }
         }
     }
@@ -2285,7 +2323,15 @@ import IOKit.pwr_mgt
         if reopenIfFrozen(item, channel: channel, url: url, generation: activeGeneration) { return false }
         if transfer.received == 0, next.received > 0 { note(L10n.text("Receiving video from %@", Self.server(next.host))) }
         if let failure = next.failure, failure != transfer.failure { note(L10n.text("Trouble with %@ (%@), trying again", Self.server(next.host), failure)) }
-        transfer = next
+        // R78: assigning every sample invalidated the player UI once a
+        // second even with the controls hidden and nothing to show.
+        // Steady playback keeps the last transfer until something the
+        // viewer can see changes; loading/buffering assign as before,
+        // so the speed readout and start watches stay live.
+        if loading || buffering || !showsPicture || next.failure != transfer.failure
+            || next.httpStatus != transfer.httpStatus || next.host != transfer.host {
+            transfer = next
+        }
         #if DEBUG
         if QALaunch.page?.hasPrefix("play-source:") == true || QALaunch.page == "resume-last" || UserDefaults.standard.string(forKey: "qaPlay") != nil
             || UserDefaults.standard.string(forKey: "qaPlayURL") != nil || UserDefaults.standard.string(forKey: "qaPlayCaching") != nil
