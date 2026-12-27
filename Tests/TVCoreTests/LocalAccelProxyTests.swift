@@ -274,4 +274,46 @@ struct LocalAccelProxyTests {
         #expect(LivePlayback.preprobesHEVC(live: true, verdict: true, nameHintsHEVC: false))
         #expect(!LivePlayback.preprobesHEVC(live: true, verdict: nil, nameHintsHEVC: false))
     }
+
+    /// R89: a live channel refused at once (401/403, the account's one
+    /// connection still counted) is asked again after growing waits,
+    /// bounded by the source's loading timeout, before it is judged —
+    /// never skipped in seconds, never loading for good. A pictured
+    /// channel that drops reconnects whatever its age.
+    @Test func aRefusedLiveChannelReconnectsSpacedWithinItsTimeout() {
+        #expect(LiveReconnect.isRefusedStatus(401))
+        #expect(LiveReconnect.isRefusedStatus(403))
+        #expect(LiveReconnect.isRefusedStatus(429))
+        #expect(!LiveReconnect.isRefusedStatus(404))
+        #expect(!LiveReconnect.isRefusedStatus(nil))
+        // Instant refusals of both asks at ~1 s: busy waits, growing.
+        #expect(LiveReconnect.delay(attempt: 0, refused: true, elapsed: 1, timeout: 20, played: false) == 3)
+        #expect(LiveReconnect.delay(attempt: 1, refused: true, elapsed: 5, timeout: 20, played: false) == 6)
+        #expect(LiveReconnect.delay(attempt: 2, refused: true, elapsed: 12, timeout: 20, played: false) == 10)
+        // The timeout has run out: judged, no new reconnect scheduled.
+        #expect(LiveReconnect.delay(attempt: 3, refused: true, elapsed: 23, timeout: 20, played: false) == nil)
+        // A longer viewer timeout earns the longer busy waits.
+        #expect(LiveReconnect.delay(attempt: 3, refused: true, elapsed: 23, timeout: 60, played: false) == 15)
+        #expect(LiveReconnect.delay(attempt: 4, refused: true, elapsed: 40, timeout: 60, played: false) == 20)
+        #expect(LiveReconnect.delay(attempt: 5, refused: true, elapsed: 40, timeout: 60, played: false) == nil)
+        // Ordinary failures wait less; a short viewer timeout judges sooner.
+        #expect(LiveReconnect.delay(attempt: 0, refused: false, elapsed: 1, timeout: 20, played: false) == 2)
+        #expect(LiveReconnect.delay(attempt: 0, refused: false, elapsed: 6, timeout: 5, played: false) == nil)
+        // Pictured, then dropped/frozen (first frame, speed 0): the same
+        // line reconnects regardless of the start timeout, five times.
+        #expect(LiveReconnect.delay(attempt: 0, refused: false, elapsed: 3600, timeout: 20, played: true) == 2)
+        #expect(LiveReconnect.delay(attempt: 4, refused: true, elapsed: 3600, timeout: 20, played: true) == 20)
+        #expect(LiveReconnect.delay(attempt: 5, refused: false, elapsed: 3600, timeout: 20, played: true) == nil)
+        #expect(LiveReconnect.stallSeconds == 10)
+    }
+
+    /// R89: a run of channels that cannot play slows the list's step
+    /// instead of burning through it; the first keeps the old pause.
+    @Test func aRunOfDeadChannelsSlowsTheStep() {
+        #expect(LiveReconnect.skipDelay(failures: 1) == 0.7)
+        #expect(LiveReconnect.skipDelay(failures: 2) == 2)
+        #expect(LiveReconnect.skipDelay(failures: 3) == 4)
+        #expect(LiveReconnect.skipDelay(failures: 4) == 6)
+        #expect(LiveReconnect.skipDelay(failures: 9) == 8)
+    }
 }

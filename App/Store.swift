@@ -446,8 +446,12 @@ import TVCore
             return
         }
         showToast(L10n.text("%@ can't play, trying the next channel", channel.name))
+        // R89: a run of dead channels slows down instead of burning
+        // through the list in seconds — the burst itself keeps a
+        // one-connection account refused for every next channel.
+        let pause = LiveReconnect.skipDelay(failures: liveFailures)
         Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .milliseconds(700))
+            try? await Task.sleep(for: .seconds(pause))
             guard let self, self.playing?.id == channel.id else { return }
             self.stepLive(1)
         }

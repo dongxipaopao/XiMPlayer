@@ -288,3 +288,80 @@ public enum IPTVVODPlayback {
     /// It opens when this one ends, as a channel change does.
     public static func queuesUpcoming(panelVOD: Bool) -> Bool { !panelVOD }
 }
+
+/// R89: a live channel that fails is opened again, spaced, before it is
+/// given up on — never skipped in seconds, and never left loading for
+/// good. R88 on the phone (alb4k panel, 2026-12-28) either skipped a
+/// channel every ~3 s or sat on the loading card: an instant failure
+/// (the panel refusing the ask, HTTP 401/403 — a one-connection account
+/// still counting the stream just closed) bypassed every wait the start
+/// had. The 20 s loading timeout only watched silence, the picture
+/// budget only ran after `readyToPlay`, the spaced 403 re-ask needed a
+/// status the one-second sampler had not filled in yet (and never
+/// covered 401), and the repackager was sent to fetch the same refused
+/// address while the failed item still held the connection. Both asks
+/// (VLC name, native name) burned in about a second, the error showed,
+/// and the list stepped to the next channel 0.7 s later — whose ask the
+/// panel then refused the same way, because the burst itself kept the
+/// account's one connection counted. A channel that instead trickled
+/// bytes without a picture could hold the loading card for minutes
+/// (the receiving budget counted sampler updates, not time).
+///
+/// The shape is alp-tv's (player.js `reconnect`/`watchdog`/`watchStall`,
+/// principle only): the same address opened again after growing waits,
+/// longer waits when the provider refused the connection, a start
+/// watchdog, and a stall watch while it plays. Here the waits are
+/// bounded by the viewer's own loading timeout for the source (20 s by
+/// default): a channel that has not pictured by then, reconnects
+/// included, is judged — the named error, then the list's next channel
+/// as before. A channel that pictured and then dropped or froze
+/// reconnects the same line up to five times whatever its age; a minute
+/// of good playback earns the count back.
+public enum LiveReconnect {
+    /// Waits before reopening after an ordinary failure, growing.
+    public static let delays: [TimeInterval] = [2, 4, 6, 8, 10]
+    /// Waits after the provider refused the connection (the account's
+    /// one connection still counted, a sharing page): longer, so the
+    /// panel has let go before the same address is asked again.
+    public static let busyDelays: [TimeInterval] = [3, 6, 10, 15, 20]
+    /// HTTP statuses that read as the provider refusing this ask for
+    /// now, not as the channel being gone: 401/403 (name or sharing),
+    /// 429/458/503/509 (too many connections, in panels' dialects).
+    public static func isRefusedStatus(_ status: Int?) -> Bool {
+        [401, 403, 429, 458, 503, 509].contains(status ?? 0)
+    }
+    /// The wait before reconnect number `attempt + 1` of this channel,
+    /// or nil when it is judged instead. `elapsed` is since the channel
+    /// first opened, `timeout` the source's loading timeout, `played`
+    /// whether a picture had shown (a drop mid-watch is not bounded by
+    /// the start timeout). One wait may carry the reopen past the
+    /// timeout — cutting it short asks again while the panel still
+    /// counts the connection — but no new reconnect is scheduled once
+    /// the timeout has run out.
+    public static func delay(attempt: Int, refused: Bool, elapsed: TimeInterval,
+                             timeout: TimeInterval, played: Bool) -> TimeInterval? {
+        let list = refused ? busyDelays : delays
+        guard attempt >= 0, attempt < list.count else { return nil }
+        guard played || elapsed < max(timeout, 1) else { return nil }
+        return list[attempt]
+    }
+    /// The pause before the live list steps to the next channel after
+    /// `failures` channels in a row could not play: the first keeps the
+    /// old short pause, a run of them slows down instead of burning
+    /// through the list (each burst keeps a one-connection account
+    /// refused). The run still stops at the list's existing cap.
+    public static func skipDelay(failures: Int) -> TimeInterval {
+        switch failures {
+        case ..<2: 0.7
+        case 2: 2
+        case 3: 4
+        case 4: 6
+        default: 8
+        }
+    }
+    /// How long a pictured live channel may sit at one position (no
+    /// frame drawn, clock frozen) before the same line is reopened:
+    /// alp-tv's ten seconds for live. Nothing watched a pictured live
+    /// channel before — a stall after the start buffered for good.
+    public static let stallSeconds: TimeInterval = 10
+}
