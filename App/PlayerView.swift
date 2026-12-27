@@ -2669,6 +2669,16 @@ extension Store {
     // R47: before `start`, so the first open already resolves a live
     // spider's proxy line through its `playerContent`.
     session.resolveLiveLine = { [weak store] channel in await store?.resolvedLiveChannel(channel) }
+    // R67: a live-list channel carries its source and that source's
+    // remembered route into the session, before the first open.
+    if channel.historyContext == nil, store.liveIDs.contains(channel.id), !store.liveSourceID.isEmpty {
+        session.liveSourceKey = store.liveSourceID
+        session.rememberedLine = store.rememberedLiveLine(source: store.liveSourceID)
+    } else {
+        session.liveSourceKey = nil
+        session.rememberedLine = 0
+    }
+    session.onLinePlayed = { [weak store] source, line in store?.rememberLiveLine(source: source, line: line) }
     if !resuming { session.start(channel) }
     session.onPlaybackEnded = { [weak store] in
         guard let store, store.autoPlayNext else { return }

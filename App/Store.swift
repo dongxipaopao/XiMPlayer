@@ -174,6 +174,25 @@ import TVCore
     }
     /// The channel each live playlist played last (this device, per profile), and the playlist watched last of all:
     /// a playlist's tile and the Live section resume there (T425).
+    /// R67: the route (line index) that last played per live source, so
+    /// the next channel of the same source starts on that route instead
+    /// of always route one; a failure walks to the next route and the
+    /// one that plays replaces the memory.
+    private static let liveLineKey = "xiLiveLine"
+    func rememberedLiveLine(source: String) -> Int {
+        guard let data = playbackDefaults.data(forKey: Self.liveLineKey),
+              let all = try? JSONDecoder().decode([String: Int].self, from: data) else { return 0 }
+        return all[source] ?? 0
+    }
+    func rememberLiveLine(source: String, line: Int) {
+        var all: [String: Int] = [:]
+        if let data = playbackDefaults.data(forKey: Self.liveLineKey) {
+            all = (try? JSONDecoder().decode([String: Int].self, from: data)) ?? [:]
+        }
+        guard all[source] != line else { return }
+        all[source] = line
+        if let data = try? JSONEncoder().encode(all) { playbackDefaults.set(data, forKey: Self.liveLineKey) }
+    }
     private static let liveLastKey = "xiLiveLast"
     private static let liveLastSource = "__source__"
     private func allLiveLast() -> [String: String] {

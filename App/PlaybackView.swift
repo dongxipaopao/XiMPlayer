@@ -318,6 +318,16 @@ import IOKit.pwr_mgt
     private(set) var lines: [Channel] = []
     private(set) var line = 0
     private var triedLines: Set<Int> = []
+    /// R67: the live source this channel was picked from and the route
+    /// (line) that last played for that source, set before `start`. The
+    /// next channel of the same source starts on that route; when a route
+    /// fails and the next one plays, that becomes the remembered route.
+    /// Nil/0 for anything that is not a live-list channel. This app opens
+    /// every stream as non-live (`isLive` stays false, the live-list VOD
+    /// rules depend on it), so live-only playback fixes key off this.
+    var liveSourceKey: String?
+    var rememberedLine = 0
+    var onLinePlayed: ((String, Int) -> Void)?
     /// When the line playing became ready. One that isn't ready in time gives way to the next, as one that
     /// fails does: a dead IPTV address can keep AVPlayer waiting a minute before it says so. How long that
     /// is — and how long a line may stay silent inside it — is `LocalAccelProxy.startWait` and
@@ -758,7 +768,7 @@ import IOKit.pwr_mgt
         // fetches the playlist and segments itself and serves them from
         // loopback, past whatever stopped AVPlayer reaching them directly
         // (ilook's http channels with bare-IP segments and MP2 sound).
-        let liveHLS = isLive && url.pathExtension.lowercased() == "m3u8"
+        let liveHLS = liveSourceKey != nil && url.pathExtension.lowercased() == "m3u8"
             && (failure == nil || Self.cannotOpen(failure) || Self.refusedContent(failure)
                 || Self.networkFailure(failure))
         guard !liveRemuxRetried, Self.unsupportedFormat(failure) || liveHLS,
@@ -1198,10 +1208,14 @@ import IOKit.pwr_mgt
         // The queue has already moved on to this episode by itself.
         if let advanced, advanced == channel { self.advanced = nil; return }
         lines = channel.alternates.isEmpty ? [] : channel.lines
-        line = 0; triedLines = [0]
+        // R67: start on the route that last played for this live source,
+        // not always route one; failure still walks to the next route
+        // (wrapping), and the route that plays is remembered in turn.
+        line = lines.isEmpty ? 0 : min(max(rememberedLine, 0), lines.count - 1)
+        triedLines = [line]
         // A new channel is another source's try: it earns its own lines and, when they fail, its own source switch.
         sourceSwitched = false
-        open(channel)
+        open(lines.isEmpty ? channel : lines[line])
     }
 
     /// Plays line `index` of the live channel, as the viewer chose: the others are there to fall back on again.
@@ -1371,7 +1385,10 @@ import IOKit.pwr_mgt
                 // the lines were read from the unresolved channel, which had
                 // none, so take them from the resolved one.
                 if !resolved.alternates.isEmpty {
-                    self.lines = resolved.lines; self.line = 0; self.triedLines = [0]
+                    self.lines = resolved.lines
+                    self.line = min(max(self.rememberedLine, 0), self.lines.count - 1)
+                    self.triedLines = [self.line]
+                    channel = self.lines[self.line]
                 }
             }
             // R60: a Stalker channel whose create_link failed is still its
@@ -1889,6 +1906,12 @@ import IOKit.pwr_mgt
                     #endif
                     if self.isLive { self.liveReadyAt = .now }
                     self.lineReadyAt = .now; self.lineWatch?.cancel(); self.lineWatch = nil
+                    // R67: this route plays, so it is the source's route
+                    // now — the next channel starts here directly.
+                    if let key = self.liveSourceKey, self.lines.count > 1 {
+                        self.rememberedLine = self.line
+                        self.onLinePlayed?(key, self.line)
+                    }
                     self.watchPicture(item, channel: channel, url: url, generation: activeGeneration)
                     if UngroupedAudio.playOne(item) { Diagnostics.shared.record(.info, "player", "ungrouped audio tracks; playing the first") }
                     Task { [weak self] in
@@ -2535,7 +2558,7 @@ extension PlaybackSession {
         // never reaches on device, while the same channel over https
         // lists https segments). Probed once per host; a server without
         // TLS keeps its http line exactly as before.
-        if isLive, prepared.url == address, let upgraded = Playlist.httpsUpgrade(address),
+        if liveSourceKey != nil, prepared.url == address, let upgraded = Playlist.httpsUpgrade(address),
            await Self.httpsPlaylistAnswers(upgraded, headers: channel.headers) {
             try Task.checkCancellation()
             Diagnostics.shared.record(.info, "player", "live http hls upgraded to https host=\(address.host() ?? "-")")
