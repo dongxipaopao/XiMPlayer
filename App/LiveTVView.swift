@@ -9,7 +9,7 @@ struct LiveTVView: View {
     @State private var address = ""
     @State private var listName = ""
     @State private var removing: SubscriptionEntry?
-    @State private var editingList: IPTVSource?
+    @State private var editingList: LiveListEditTarget?
 
     private var playlists: [LiveSource] { store.subscription?.lives ?? [] }
 
@@ -45,7 +45,8 @@ struct LiveTVView: View {
         setHidden(next)
     }
 
-    /// What a long press on a playlist offers, on every playlist: hide or show it, and for one added as a
+    /// What a long press on a playlist offers, on every playlist: hide or show it, edit its list
+    /// (R64: every live source, not only an Xtream/Stalker panel/portal), and for one added as a
     /// subscription of its own also refresh and remove. A TVBox configuration's playlists used to get no menu at all.
     @ViewBuilder private func playlistMenu(_ source: LiveSource) -> some View {
         let hidden = hiddenIDs.contains(source.id)
@@ -53,11 +54,10 @@ struct LiveTVView: View {
             Label(L10n.text(hidden ? "Show" : "Hide"), systemImage: hidden ? "eye" : "eye.slash")
         }
         .accessibilityIdentifier("live.playlist.hide")
-        if let iptv = IPTVSource.parse(source.url) {
-            Button { editingList = iptv } label: {
-                Label(L10n.text("Edit List"), systemImage: "checklist")
-            }
+        Button { editingList = LiveListEditTarget(source: source) } label: {
+            Label(L10n.text("Edit List"), systemImage: "checklist")
         }
+        .accessibilityIdentifier("live.playlist.editList")
         if let entry = ownSubscription(source) {
             // T443: fetch this list again; a failure keeps its last good copy.
             Button { Task { await store.refreshSubscription(entry) } } label: {
@@ -103,6 +103,11 @@ struct LiveTVView: View {
             if hidden { next.remove(spiderID(site)) } else { next.insert(spiderID(site)) }
             setHidden(next)
         } label: { Label(L10n.text(hidden ? "Show" : "Hide"), systemImage: hidden ? "eye" : "eye.slash") }
+        // R64: a live spider (py/cat/TG) edits its groups like every other live source.
+        Button { editingList = .spider(site) } label: {
+            Label(L10n.text("Edit List"), systemImage: "checklist")
+        }
+        .accessibilityIdentifier("live.spider.editList")
         Button { store.liveSiteClassification.toggle(site, origin: store.subscription?.origin) } label: {
             Label(L10n.text("Move to On-Demand"), systemImage: "play.rectangle")
         }
@@ -237,12 +242,12 @@ struct LiveTVView: View {
         .sheet(isPresented: $adding) {
             AddLivePlaylistSheet { iptv in
                 // Loaded, and the list editor was left on: pop it now, as XiTV does.
-                if let iptv, iptv.options.editList { editingList = iptv }
+                if let iptv, iptv.options.editList { editingList = .iptv(iptv) }
             }
             .environment(store)
         }
-        .sheet(item: $editingList) { iptv in
-            EditIPTVListSheet(source: iptv).environment(store)
+        .sheet(item: $editingList) { target in
+            EditLiveListSheet(target: target).environment(store)
         }
         .confirmationDialog(removing.map { L10n.text("Remove the playlist %@?", $0.title) } ?? "",
                             isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }), titleVisibility: .visible) {
@@ -436,7 +441,7 @@ struct LiveChannelsView: View {
                         })
                     }
                 }
-                if loaded && !loading && channels.isEmpty && error == nil {
+                if loaded && !loading && visible.isEmpty && error == nil {
                     // Every group hidden in Edit List: say so instead of a blank page.
                     EmptyResults(symbol: "eye.slash", title: L10n.text("Edit List"),
                                  message: L10n.text("Hidden lists are not shown, and refresh only reads the shown ones."))
@@ -1233,15 +1238,43 @@ struct AddLivePlaylistSheet: View {
     }
 }
 
-/// The list editor that pops after an Xtream/Stalker source loads (and from
-/// its long-press menu later): every live group and movie/series category
-/// with a switch, hide/show all; hidden lists are not shown or refreshed.
-struct EditIPTVListSheet: View {
+/// R64: what the list editor is editing — any live source, not only an
+/// Xtream/Stalker panel/portal. An ordinary playlist (M3U/TXT, a TVBox
+/// configuration's `lives`, an inline list) and a live-classified spider
+/// (py/cat/TG) edit their channel groups exactly as a Stalker source edits
+/// its genres.
+enum LiveListEditTarget: Identifiable {
+    case iptv(IPTVSource)
+    case playlist(LiveSource)
+    case spider(Site)
+    init(source: LiveSource) {
+        if let iptv = IPTVSource.parse(source.url) { self = .iptv(iptv) } else { self = .playlist(source) }
+    }
+    var id: String {
+        switch self {
+        case .iptv(let source): return "iptv:" + source.address.absoluteString
+        case .playlist(let source): return "playlist:" + source.id
+        case .spider(let site): return "spider:" + site.key
+        }
+    }
+}
+
+/// The list editor that pops after an Xtream/Stalker source loads and from
+/// every live source's long-press menu (R64): every live group (and, for a
+/// panel/portal, movie/series category) with a switch, hide/show all.
+/// A switched-off group is never shown in the opened source — not on
+/// refresh, re-entry or restart — until it is switched back on here.
+struct EditLiveListSheet: View {
+    @Environment(Store.self) private var store
     @Environment(\.dismiss) private var dismiss
-    let source: IPTVSource
+    let target: LiveListEditTarget
     @State private var rows: [IPTVSource.ListRow] = []
     @State private var hidden: Set<String> = []
-    /// The eye switch: whether lists already hidden are shown in this editor.
+    /// The eye switch: whether lists already hidden are shown in this editor,
+    /// so a hidden group can be found and switched back on. It only changes
+    /// what this editor lists: it is never saved and never reaches the opened
+    /// source, whose list shows the switched-on groups only, however this
+    /// switch stands when the editor is left.
     @State private var showsHidden = true
     @State private var loading = true
     @State private var error: String?
@@ -1254,7 +1287,36 @@ struct EditIPTVListSheet: View {
     /// keeps it — and the next channel load already honours it.
     private func setHidden(_ next: Set<String>) {
         hidden = next
-        IPTVEditStore.setHidden(next, for: source.address.absoluteString)
+        switch target {
+        case .iptv(let source):
+            IPTVEditStore.setHidden(next, for: source.address.absoluteString)
+        case .playlist(let source):
+            LiveGroupEditStore.setHiddenGroups(Self.groups(from: next), for: source.id,
+                                               defaults: store.playbackDefaults)
+        case .spider(let site):
+            LiveGroupEditStore.setHiddenGroups(Self.groups(from: next), for: spiderID(site),
+                                               defaults: store.playbackDefaults)
+        }
+    }
+
+    private func spiderID(_ site: Site) -> String {
+        LiveSiteClassification.identity(site, origin: store.subscription?.origin)
+    }
+
+    /// The group names behind the editor's `live:` row ids.
+    private static func groups(from ids: Set<String>) -> Set<String> {
+        Set(ids.compactMap { $0.hasPrefix("live:") ? String($0.dropFirst(5)) : nil })
+    }
+
+    /// One editor row per channel group, in the source's own order. A source
+    /// with no groups at all gets the single Ungrouped row, so the editor is
+    /// never blank and Hide All still means an empty list when opened.
+    nonisolated private static func groupRows(_ channels: [Channel]) -> [IPTVSource.ListRow] {
+        var seen = Set<String>()
+        return channels.map(\.group).filter { seen.insert($0).inserted }.map { group in
+            IPTVSource.ListRow(id: "live:" + group,
+                               title: L10n.text("Live") + " · " + (group.isEmpty ? L10n.text("Ungrouped") : group))
+        }
     }
 
     var body: some View {
@@ -1283,6 +1345,9 @@ struct EditIPTVListSheet: View {
                         }
                     }
                     Section {
+                        if rows.isEmpty {
+                            Text(L10n.text("No Matching Channels")).foregroundStyle(.secondary)
+                        }
                         ForEach(shownRows) { row in
                             Toggle(row.title, isOn: Binding(
                                 get: { !hidden.contains(row.id) },
@@ -1308,10 +1373,66 @@ struct EditIPTVListSheet: View {
             }
         }
         .task {
-            hidden = IPTVEditStore.hidden(for: source.address.absoluteString)
-            do { rows = try await source.listRows(http: HTTPClient()) }
-            catch { self.error = error.localizedDescription }
+            do {
+                switch target {
+                case .iptv(let source):
+                    hidden = IPTVEditStore.hidden(for: source.address.absoluteString)
+                    rows = try await source.listRows(http: HTTPClient())
+                case .playlist(let source):
+                    hidden = Set(LiveGroupEditStore.hiddenGroups(for: source.id, defaults: store.playbackDefaults)
+                        .map { "live:" + $0 })
+                    // R54's lesson: downloading and parsing tens of thousands of
+                    // channels on the main actor froze the page. Only the group
+                    // names come back; the channels are never rendered here.
+                    rows = try await Task.detached(priority: .userInitiated) {
+                        Self.groupRows(try await HTTPClient().liveChannels(source))
+                    }.value
+                case .spider(let site):
+                    hidden = Set(LiveGroupEditStore.hiddenGroups(for: spiderID(site), defaults: store.playbackDefaults)
+                        .map { "live:" + $0 })
+                    guard let config = store.subscription else { throw TVError.invalidConfiguration }
+                    let client = CatalogClient(site: site, origin: config.origin, jarURL: config.spiderURL)
+                    rows = Self.groupRows(try await client.liveChannels())
+                }
+            } catch { self.error = error.localizedDescription }
             loading = false
         }
+    }
+}
+
+/// R64: the hidden channel groups of an ordinary live source (a playlist or
+/// a live spider), kept where the opened source already honours them:
+/// `Store.LiveHidden` (`xiLiveHidden` in the profile's playback defaults),
+/// whose groups every live load, direct play and player list filters out —
+/// so a switched-off group cannot come back on refresh, re-entry or
+/// restart. The editor writes only the groups, leaving individually deleted
+/// channels as they were; a group deleted from the channel page shows
+/// switched off here, and switching it on brings it back.
+enum LiveGroupEditStore {
+    private struct Entry: Codable {
+        var channels: Set<String> = []
+        var groups: Set<String> = []
+        init() {}
+        init(from decoder: Decoder) throws {
+            let box = try decoder.container(keyedBy: CodingKeys.self)
+            channels = try box.decodeIfPresent(Set<String>.self, forKey: .channels) ?? []
+            groups = try box.decodeIfPresent(Set<String>.self, forKey: .groups) ?? []
+        }
+        private enum CodingKeys: String, CodingKey { case channels, groups }
+    }
+    private static let key = "xiLiveHidden"
+    private static func all(_ defaults: UserDefaults) -> [String: Entry] {
+        guard let data = defaults.data(forKey: key) else { return [:] }
+        return (try? JSONDecoder().decode([String: Entry].self, from: data)) ?? [:]
+    }
+    static func hiddenGroups(for id: String, defaults: UserDefaults) -> Set<String> {
+        all(defaults)[id]?.groups ?? []
+    }
+    static func setHiddenGroups(_ groups: Set<String>, for id: String, defaults: UserDefaults) {
+        var entries = all(defaults)
+        var entry = entries[id] ?? Entry()
+        entry.groups = groups
+        entries[id] = (entry.channels.isEmpty && entry.groups.isEmpty) ? nil : entry
+        if let data = try? JSONEncoder().encode(entries) { defaults.set(data, forKey: key) }
     }
 }
