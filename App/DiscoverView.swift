@@ -2643,14 +2643,20 @@ private struct ContentSourceMenu: View {
     /// Playlists added as a subscription of their own (an M3U or TXT address): no sources, one playlist.
     private var ownLives: [LiveSource] {
         store.subscriptions.compactMap { entry in
-            guard let document = store.documents[entry.address], document.sites.isEmpty, document.lives.count == 1 else { return nil }
+            guard let document = store.documents[entry.address], document.sites.isEmpty, document.lives.count == 1,
+                  // R74: an Xtream/Stalker account's live side never lists
+                  // in Discover — TV点播 is its movies and series only,
+                  // its channels are in the Live section.
+                  IPTVSource.parse(document.lives[0].url) == nil else { return nil }
             return document.lives[0]
         }
     }
     private func lives(of group: SourceGroup) -> [LiveSource] {
         guard case .subscription(let address) = group.kind, let document = store.documents[address] else { return [] }
         let own = Set(ownLives.map(\.url))
-        return document.lives.filter { !own.contains($0.url) }
+        // R74: as ownLives — no Xtream/Stalker live entry under TV点播
+        // (it duplicated the account: one movie entry, one live entry).
+        return document.lives.filter { !own.contains($0.url) && IPTVSource.parse($0.url) == nil }
     }
     /// The chip that aggregates every live playlist across the subscriptions (iOS): it sits at the end of the
     /// chip row like a group and unfolds the live playlists in the same two-column grid.
@@ -2715,10 +2721,15 @@ private struct ContentSourceMenu: View {
     /// R29: live spiders (live_all.py) and sources moved to live list with the
     /// playlists, not among on-demand sources. Long-press moves one either way.
     private func isLiveSite(_ site: Site) -> Bool {
-        store.liveSiteClassification.isLive(site, origin: store.subscription?.origin)
+        // R74: an Xtream/Stalker title source is TV点播 (movies/series),
+        // never a live source in Discover, however it was moved before.
+        !site.isIPTV && store.liveSiteClassification.isLive(site, origin: store.subscription?.origin)
     }
     @ViewBuilder private func siteMenu(_ site: Site) -> some View {
-        if isLiveSite(site) {
+        if site.isIPTV {
+            // TV点播 only (R74): no move to live to offer.
+            EmptyView()
+        } else if isLiveSite(site) {
             Button { store.liveSiteClassification.toggle(site, origin: store.subscription?.origin) } label: {
                 Label(L10n.text("Move to On-Demand"), systemImage: "play.rectangle")
             }
@@ -2977,7 +2988,7 @@ private struct ContentSourceMenu: View {
                         }.padding(.vertical, 4)
                     }
                     if !sites.isEmpty {
-                        heading(L10n.text("Sources"))
+                        heading(sites.allSatisfy(\.isIPTV) ? "TV点播" : L10n.text("Sources"))
                         #if os(iOS)
                         LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
                             // Unique row identity even when keys repeat (Site.id is the key alone):

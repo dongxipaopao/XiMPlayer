@@ -37,8 +37,11 @@ public enum SourceGroups {
     /// The chip that gathers the imported JavaScript spiders, as Python's does.
     public static let javaScriptGroupTitle = "JS Sources"
     /// The chip that gathers every Xtream/Stalker on-demand source (R63):
-    /// in the source switch they are 点播源 together, not one chip per panel.
-    public static let iptvGroupTitle = "Sources"
+    /// in the source switch they are TV点播 together, not one chip per
+    /// panel (R74: renamed from 点播源; under it only each account's
+    /// movies and series list — its live channels are in the Live
+    /// section, never in Discover).
+    public static let iptvGroupTitle = "TV点播"
     public static let telegramGroupTitle = "Telegram"
     public static func make(entries: [SubscriptionEntry], documents: [String: Subscription], builtIns: [Site], builtInOrigin: URL, mergedSites: [Site], pinOrder: [Site], userHidden: (Site) -> Bool, includeHidden: Bool, jarURL: URL?) -> [SourceGroup] {
         let pinKeys = Set(pinOrder.map { $0.origin(or: builtInOrigin).absoluteString + "|" + $0.sourceKey })
@@ -71,7 +74,7 @@ public enum SourceGroups {
         // Lone Python spiders the viewer imported share one chip, "Python Sources", in the place of the first of them, each
         // spider an item inside it. (Its id is that first spider's address, which the chip's move actions use.)
         // R63: lone JavaScript files the viewer added share "JS Sources" the same way, and every
-        // Xtream/Stalker on-demand source shares the 点播源 chip instead of one chip per panel.
+        // Xtream/Stalker on-demand source shares the TV点播 chip instead of one chip per panel.
         var pythonIndex: Int?
         var javaScriptIndex: Int?
         var iptvIndex: Int?
