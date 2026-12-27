@@ -502,11 +502,6 @@ struct LiveChannelsView: View {
                 // page had no categories to move to at all. They sit above the channel grid
                 // on every platform now; Up from the grid reaches them, Left/Right walks them.
                 groupChips.tvFocusSection()
-                // R66: the wait is named at once when a group is opened,
-                // not only on an empty page — the opened group's channels
-                // replace the old group's only when they land, and a blank
-                // grid with no sign read as "not loading in time".
-                if loading { ProgressView(L10n.text("Loading channels…")) }
                 if let error {
                     EmptyResults(symbol: "exclamationmark.triangle", title: L10n.text("Unable to Load Channels"), message: error) {
                         AnyView(HStack(spacing: 12) {
@@ -527,9 +522,16 @@ struct LiveChannelsView: View {
                     EmptyResults(symbol: "eye.slash", title: L10n.text("Edit List"),
                                  message: L10n.text("Hidden lists are not shown, and refresh only reads the shown ones."))
                 }
-                if !channels.isEmpty {
-                    Text(L10n.text("Channels: %lld", filtered.count)).font(.callout).foregroundStyle(.secondary)
-                        .accessibilityIdentifier("live.count")
+                if loading || !channels.isEmpty {
+                    // R69: while the playlist/group is still loading, a
+                    // spinning indicator sits right before the channel
+                    // count, so the wait is visible where the eye already
+                    // is; it goes away the moment loading ends.
+                    HStack(spacing: 10) {
+                        if loading { ProgressView().controlSize(.small) }
+                        Text(L10n.text("Channels: %lld", filtered.count)).font(.callout).foregroundStyle(.secondary)
+                            .accessibilityIdentifier("live.count")
+                    }
                     if !store.liveHidden.isEmpty {
                         Button { store.restoreLiveHidden() } label: { Label(L10n.text("Restore Deleted Channels"), systemImage: "arrow.uturn.backward") }
                             .accessibilityIdentifier("live.restore")
