@@ -1390,13 +1390,13 @@ struct AddLivePlaylistSheet: View {
                         .font(.callout).foregroundStyle(.secondary).padding(.horizontal, 28)
                 }
                 if kind != 3 {
-                    tvRow { Toggle(isOn: $live) { Text(L10n.text("Live")).font(.title3) } }
-                    tvRow { Toggle(isOn: $movies) { Text(L10n.text("Movies")).font(.title3) } }
-                    tvRow { Toggle(isOn: $series) { Text(L10n.text("Series")).font(.title3) } }
-                    tvRow { Toggle(isOn: $editList) { Text(L10n.text("Edit List After Loading")).font(.title3) } }
+                    tvRow { Toggle(isOn: $live) { Text(L10n.text("Live TV")) } }
+                    tvRow { Toggle(isOn: $movies) { Text(L10n.text("Movies")) } }
+                    tvRow { Toggle(isOn: $series) { Text(L10n.text("Series")) } }
+                    tvRow { Toggle(isOn: $editList) { Text(L10n.text("Edit List After Loading")) } }
                     tvRow {
                         HStack {
-                            Text(L10n.text("List Password")).font(.title3)
+                            Text(L10n.text("List Password"))
                             Spacer()
                             TextField("0000", text: $listPassword)
                                 .multilineTextAlignment(.trailing)
@@ -1414,10 +1414,13 @@ struct AddLivePlaylistSheet: View {
 
     private func tvRow<Content: View>(@ViewBuilder content: () -> Content) -> some View {
         content()
-            .font(.title3)
+            .font(.body)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.vertical, 18).padding(.horizontal, 28)
-            .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 18))
+            .padding(.vertical, 13).padding(.horizontal, 24)
+            .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 14))
+            // One focus layer only: the system's own focus frame over
+            // the row's background read as a double frame (R79).
+            .focusEffectDisabled()
     }
     #endif
 
@@ -1480,7 +1483,7 @@ struct AddLivePlaylistSheet: View {
                     }
                 }
                 if kind != 3 { Section {
-                    Toggle(L10n.text("Live"), isOn: $live)
+                    Toggle(L10n.text("Live TV"), isOn: $live)
                     Toggle(L10n.text("Movies"), isOn: $movies)
                     Toggle(L10n.text("Series"), isOn: $series)
                     Toggle(L10n.text("Edit List After Loading"), isOn: $editList)
@@ -1655,12 +1658,17 @@ struct EditLiveListSheet: View {
     /// groups, movie categories and series categories used to run on in one
     /// long list; the filter row above the list picks one kind at a time.
     @State private var kind: Kind = .live
+    #if os(tvOS)
+    /// Where focus sits in the editor, so Back from a list row returns
+    /// to the current kind chip （直播/电影/剧集） instead of leaving.
+    @FocusState private var editFocus: String?
+    #endif
 
     enum Kind: String, CaseIterable {
         case live, movie, series
         var title: String {
             switch self {
-            case .live: L10n.text("Live")
+            case .live: L10n.text("Live TV")
             case .movie: L10n.text("Movies")
             case .series: L10n.text("Series")
             }
@@ -1717,7 +1725,7 @@ struct EditLiveListSheet: View {
         var seen = Set<String>()
         return channels.map(\.group).filter { seen.insert($0).inserted }.map { group in
             IPTVSource.ListRow(id: "live:" + group,
-                               title: L10n.text("Live") + " · " + (group.isEmpty ? L10n.text("Ungrouped") : group))
+                               title: group.isEmpty ? L10n.text("Ungrouped") : group)
         }
     }
 
@@ -1727,7 +1735,12 @@ struct EditLiveListSheet: View {
         if kinds.count > 1 {
             HStack(spacing: 16) {
                 ForEach(kinds, id: \.self) { option in
+                    #if os(tvOS)
+                    EditListChip(title: option.title, selected: kind == option,
+                                 focus: $editFocus, focusID: "kind." + option.rawValue) { kind = option }
+                    #else
                     EditListChip(title: option.title, selected: kind == option) { kind = option }
+                    #endif
                 }
                 Spacer()
             }
@@ -1777,6 +1790,14 @@ struct EditLiveListSheet: View {
         .frame(minWidth: 760, minHeight: 680)
         #else
         .presentationDetents([.large])
+        #endif
+        #if os(tvOS)
+        .onExitCommand {
+            // Back from a list row lands on the current filter chip
+            // （直播/电影/剧集）; Back there leaves the editor.
+            let chip = "kind." + kind.rawValue
+            if kinds.count > 1, editFocus != chip { editFocus = chip } else { dismiss() }
+        }
         #endif
         .task {
             do {
@@ -1837,13 +1858,15 @@ struct EditLiveListSheet: View {
                             setHidden(next)
                         } label: {
                             HStack(spacing: 16) {
-                                Text(row.title).font(.title3.weight(.semibold)).lineLimit(1)
+                                Text(row.title).font(.body).lineLimit(1)
                                 Spacer()
                                 Image(systemName: hidden.contains(row.id) ? "circle" : "checkmark.circle.fill")
-                                    .font(.title3)
+                                    .font(.body)
                             }
                         }
                         .buttonStyle(EditListRowStyle())
+                        .focused($editFocus, equals: row.id)
+                        .focusEffectDisabled()
                     }
                 }
                 .padding(.horizontal, 40).padding(.vertical, 8)
@@ -1905,23 +1928,44 @@ private struct EditListChip: View {
     let title: String
     var symbol: String? = nil
     let selected: Bool
+    #if os(tvOS)
+    var focus: FocusState<String?>.Binding? = nil
+    var focusID: String? = nil
+    #endif
     let action: () -> Void
     @Environment(\.isFocused) private var focused
     var body: some View {
         Button(action: action) {
             HStack(spacing: 8) {
                 if let symbol { Image(systemName: symbol) }
-                Text(title).font(.headline.weight(.semibold)).lineLimit(1)
+                Text(title).font(.body.weight(.medium)).lineLimit(1)
             }
-            .padding(.horizontal, 26).padding(.vertical, 14)
+            .padding(.horizontal, 22).padding(.vertical, 11)
             .foregroundStyle(focused ? Color.black : selected ? Brand.onAccent : Color.primary)
             .background(focused ? Color.white.opacity(0.95)
                         : selected ? Brand.accent : Color.primary.opacity(0.10),
                         in: Capsule())
         }
         .buttonStyle(.plain)
+        .focusEffectDisabled()
+        #if os(tvOS)
+        .modifier(EditListChipFocus(focus: focus, focusID: focusID))
+        #endif
     }
 }
+
+#if os(tvOS)
+/// Binds a filter chip to the editor's focus state when it has an id,
+/// so Back from a row can land on the current kind chip.
+private struct EditListChipFocus: ViewModifier {
+    var focus: FocusState<String?>.Binding?
+    var focusID: String?
+    func body(content: Content) -> some View {
+        if let focus, let focusID { content.focused(focus, equals: focusID) }
+        else { content }
+    }
+}
+#endif
 
 /// A row of the TV list editor (R74): focus is a light rounded block with
 /// dark semibold text, inset by the list's own padding so its rounded
@@ -1934,10 +1978,10 @@ private struct EditListRowStyle: ButtonStyle {
         var body: some View {
             configuration.label
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.vertical, 18).padding(.horizontal, 28)
+                .padding(.vertical, 12).padding(.horizontal, 24)
                 .foregroundStyle(focused ? Color.black : Color.white.opacity(0.92))
                 .background(focused ? Color.white.opacity(0.95) : Color.white.opacity(0.08),
-                            in: RoundedRectangle(cornerRadius: 18))
+                            in: RoundedRectangle(cornerRadius: 14))
         }
     }
 }

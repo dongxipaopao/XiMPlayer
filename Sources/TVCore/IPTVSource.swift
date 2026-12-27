@@ -1024,12 +1024,18 @@ extension IPTVSource {
         var rows: [ListRow] = []
         if options.live {
             for name in try await http.iptvLiveGroups(self) {
-                rows.append(ListRow(id: "live:" + name, title: L10n.text("Live") + " · " + name))
+                rows.append(ListRow(id: "live:" + name, title: name))
             }
         }
         if options.movies || options.series {
             for category in try await http.iptvVODCategories(self, includeHidden: true) {
-                rows.append(ListRow(id: category.id, title: category.name))
+                // No 电影/剧集 prefix either: the editor's filter row
+                // already names the kind being set (R79).
+                var title = category.name
+                for prefix in ["电影 · ", "剧集 · "] where title.hasPrefix(prefix) {
+                    title = String(title.dropFirst(prefix.count))
+                }
+                rows.append(ListRow(id: category.id, title: title))
             }
         }
         return rows
