@@ -2397,6 +2397,7 @@
 "Refreshed “%@”." = "Refreshed “%@”.";
 "“%@” is already the latest." = "“%@” is already the latest.";
 "Refresh “%@”" = "Refresh “%@”";
+"JS Sources" = "JS Sources";
 "Python Sources" = "Python Sources";
 "Immersive Display" = "Immersive Display";
 "Immersive Display Detail" = "Lists every music extension's playlists as one wall of covers, with no shelf titles and no repeats.";
@@ -2770,6 +2771,7 @@
 "The portal refused this MAC address." = "The portal refused this MAC address.";
 
 "The portal gave no playable address for this channel." = "The portal gave no playable address for this channel.";
+"The portal gave no playable address for this video." = "The portal gave no playable address for this video.";
 
 "Server (host:port)" = "Server (host:port)";
 

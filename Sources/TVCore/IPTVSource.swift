@@ -551,17 +551,27 @@ actor StalkerSession {
     }
 
     /// A channel not yet resolved: its portal, MAC and cmd, turned into a real
-    /// address by `resolve` when it is about to play.
-    static func playAddress(portal: URL, mac: String, cmd: String, type: String = "itv") -> URL {
+    /// address by `resolve` when it is about to play. A video also carries its
+    /// movie id (apl-tv's `::m<id>`), so a portal that gives no link for the
+    /// cmd itself can be asked for the movie's files; an episode asked season
+    /// by season carries its season/episode ids for the same reason.
+    static func playAddress(portal: URL, mac: String, cmd: String, type: String = "itv",
+                            movieID: String? = nil, series: String? = nil,
+                            seasonID: String? = nil, episodeID: String? = nil) -> URL {
         var parts = URLComponents()
         parts.scheme = "stalker-play"
         parts.host = portal.host()
         parts.port = portal.port
         parts.path = portal.path
-        parts.queryItems = [URLQueryItem(name: "scheme", value: portal.scheme ?? "http"),
-                            URLQueryItem(name: "mac", value: mac),
-                            URLQueryItem(name: "type", value: type),
-                            URLQueryItem(name: "cmd", value: cmd)]
+        var items = [URLQueryItem(name: "scheme", value: portal.scheme ?? "http"),
+                     URLQueryItem(name: "mac", value: mac),
+                     URLQueryItem(name: "type", value: type),
+                     URLQueryItem(name: "cmd", value: cmd)]
+        if let movieID, !movieID.isEmpty { items.append(URLQueryItem(name: "mid", value: movieID)) }
+        if let series, !series.isEmpty { items.append(URLQueryItem(name: "series", value: series)) }
+        if let seasonID, !seasonID.isEmpty { items.append(URLQueryItem(name: "sid", value: seasonID)) }
+        if let episodeID, !episodeID.isEmpty { items.append(URLQueryItem(name: "eid", value: episodeID)) }
+        parts.queryItems = items
         return parts.url!
     }
 
@@ -653,8 +663,15 @@ actor StalkerSession {
         return value.object?["js"] ?? value
     }
 
-    /// `create_link` for a channel about to play; the answer's cmd, read the
-    /// way apl-tv reads it (`linkOf` in stalker.js), is the playable address.
+    /// `create_link` for a channel or video about to play; the answer's cmd,
+    /// read the way apl-tv reads it (`linkOf` in stalker.js), is the playable
+    /// address. R63: a video is asked the ways apl-tv asks it — its own cmd
+    /// first, then its own list of files (the file's id as
+    /// `/media/file_<id>.mpg`, the file's cmd, the file's own address) —
+    /// because portals that keep a movie as files answer the cmd alone with
+    /// "nothing_to_play" and no link, which is how every Stalker movie
+    /// failed while live played. An episode asked season by season asks its
+    /// files first, then its own cmd, as apl-tv's episodeLink does.
     func resolve(_ channel: Channel, http: HTTPClient) async throws -> Channel {
         let parts = URLComponents(url: channel.url, resolvingAgainstBaseURL: false)
         let query = Dictionary((parts?.queryItems ?? []).compactMap { item in
@@ -665,28 +682,72 @@ actor StalkerSession {
         portalParts.scheme = query["scheme"] ?? "http"
         portalParts.query = nil
         guard let portal = portalParts.url else { throw TVError.invalidURL }
-        let type = ["itv", "vod"].contains(query["type"] ?? "") ? query["type"]! : "itv"
+        let type = ["itv", "vod", "series"].contains(query["type"] ?? "") ? query["type"]! : "itv"
+        let linkType = type == "itv" ? "itv" : "vod"
         let session = try await session(portal: portal, mac: mac, http: http)
-        let encoded = cmd.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? cmd
-        let answer = try await http.stalkerCall(
-            session: session, portal: portal, mac: mac,
-            params: "type=\(type)&action=create_link&cmd=\(encoded)&series=&forced_storage=0&disable_ad=0&download=0&force_ch_link_check=0")
-        guard let url = Self.playableLink(answerCmd: answer.object?["cmd"]?.string,
-                                          askedCmd: cmd, portal: portal) else {
-            let said = answer.object?["error"]?.string ?? answer.object?["msg"]?.string ?? ""
+        var said = ""
+        func ask(_ asked: String, series: String = "", ownFallback: Bool = true) async -> URL? {
+            guard !asked.isEmpty else { return nil }
+            let encoded = asked.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? asked
+            guard let answer = try? await http.stalkerCall(
+                session: session, portal: portal, mac: mac,
+                params: "type=\(linkType)&action=create_link&cmd=\(encoded)&series=\(series)&forced_storage=0&disable_ad=0&download=0&force_ch_link_check=0")
+            else { return nil }
+            if let text = answer.object?["error"]?.string ?? answer.object?["msg"]?.string, !text.isEmpty {
+                said = text
+            }
+            return Self.playableLink(answerCmd: answer.object?["cmd"]?.string,
+                                     askedCmd: ownFallback ? asked : "", portal: portal)
+        }
+        func files(movieID: String, seasonID: String, episodeID: String) async -> [[String: JSONValue]] {
+            let answer = try? await http.stalkerCall(
+                session: session, portal: portal, mac: mac,
+                params: "type=\(type)&action=get_ordered_list&movie_id=\(movieID)&season_id=\(seasonID)&episode_id=\(episodeID)&p=1")
+            return (answer?.object?["data"]?.array ?? []).compactMap(\.object)
+        }
+        func fileLink(_ file: [String: JSONValue]) async -> URL? {
+            // apl-tv's fileWays: the file's id first, then its cmd, then its
+            // own address as it is.
+            if let id = file["id"]?.string, !id.isEmpty,
+               let url = await ask("/media/file_\(id).mpg", ownFallback: false) { return url }
+            if let fileCmd = file["cmd"]?.string, !fileCmd.isEmpty {
+                if let url = await ask(fileCmd, ownFallback: false) { return url }
+                if let url = Self.playableLink(answerCmd: nil, askedCmd: fileCmd, portal: portal) { return url }
+            }
+            return nil
+        }
+        var url: URL?
+        if let episodeID = query["eid"], let movieID = query["mid"] {
+            for file in await files(movieID: movieID, seasonID: query["sid"] ?? "0", episodeID: episodeID) {
+                if let found = await fileLink(file) { url = found; break }
+            }
+            if url == nil { url = await ask(cmd) }
+        } else {
+            url = await ask(cmd, series: query["series"] ?? "")
+            if url == nil, type != "itv", (query["series"] ?? "").isEmpty, let movieID = query["mid"] {
+                for file in await files(movieID: movieID, seasonID: "0", episodeID: "0")
+                where (file["cmd"]?.string ?? "") != cmd {
+                    if let found = await fileLink(file) { url = found; break }
+                }
+            }
+        }
+        guard let url else {
             Diagnostics.shared.record(.warning, "stalker",
                 "create_link gave no link host=\(portal.host() ?? "-") type=\(type)\(said.isEmpty ? "" : " portal said: " + String(said.prefix(80)))")
-            throw TVError.unsupported(L10n.text("The portal gave no playable address for this channel.")
+            throw TVError.unsupported(L10n.text(type == "itv"
+                ? "The portal gave no playable address for this channel."
+                : "The portal gave no playable address for this video.")
                 + (said.isEmpty ? "" : " (" + String(said.prefix(80)) + ")"))
         }
         let headers = Self.headers(portal: portal, mac: mac)
-        // A raw MPEG-TS line (extension=ts / .ts) is one AVPlayer cannot open
-        // at all — it waits on a black screen ("the server hasn't answered").
-        // The same portal serves the channel as HLS when the extension says
-        // m3u8, so that form plays first and the TS line stays as the other
-        // line to fall back on.
+        // A raw MPEG-TS live line (extension=ts / .ts) is one AVPlayer cannot
+        // open at all — it waits on a black screen ("the server hasn't
+        // answered"). The same portal serves the channel as HLS when the
+        // extension says m3u8, so that form plays first and the TS line stays
+        // as the other line to fall back on. A video file keeps its own form:
+        // rewriting a movie's extension only breaks its link.
         var resolved: Channel
-        if let hls = Self.hlsForm(url) {
+        if type == "itv", let hls = Self.hlsForm(url) {
             resolved = Channel(name: channel.name, group: channel.group, url: hls,
                                logo: channel.logo, headers: headers)
             // apl-tv plays a portal's live link directly, under the player's
@@ -701,7 +762,7 @@ actor StalkerSession {
         }
         resolved.guideID = channel.guideID
         Diagnostics.shared.record(.info, "stalker",
-            "link resolved host=\(url.host() ?? "-") form=\(resolved.url.pathExtension.isEmpty ? "none" : resolved.url.pathExtension)")
+            "link resolved host=\(url.host() ?? "-") type=\(type) form=\(resolved.url.pathExtension.isEmpty ? "none" : resolved.url.pathExtension)")
         return resolved
     }
 
@@ -914,6 +975,14 @@ extension HTTPClient {
                 return ["parse": .number(0), "url": .string(resolved.url.absoluteString),
                         "header": .object(resolved.headers.mapValues { .string($0) })]
             }
+            // R63: an Xtream movie/episode file plays under VLC's name, the
+            // first of apl-tv's player names — panels that refuse AVPlayer's
+            // own name served the list and the live HLS, then refused the
+            // file itself, so 点播 failed while 直播 played.
+            if case .xtream = source {
+                return ["parse": .number(0), "url": .string(play),
+                        "header": .object(["User-Agent": .string("VLC/3.0.21 LibVLC/3.0.21")])]
+            }
             return ["parse": .number(0), "url": .string(play), "header": .object([:])]
         }
         if let ids = params["ids"], let first = ids.split(separator: ",").first {
@@ -1004,6 +1073,7 @@ extension HTTPClient {
             func ordered(type: String, categoryID: String, prefix: String) async throws {
                 // The portal pages its ordered list; read up to 20 pages of the
                 // one category asked for.
+                var added = 0
                 for page in 1...20 {
                     let answer = try await stalkerCall(
                         session: session, portal: portal, mac: mac,
@@ -1011,19 +1081,28 @@ extension HTTPClient {
                     let data = answer.object?["data"]?.array ?? []
                     for row in data {
                         guard let fields = row.object, let id = fields["id"]?.string,
-                              let name = fields["name"]?.string else { continue }
+                              let name = fields["name"]?.string ?? fields["o_name"]?.string else { continue }
                         let cmd = fields["cmd"]?.string ?? ""
-                        let play = cmd.isEmpty ? "" :
-                            StalkerSession.playAddress(portal: portal, mac: mac, cmd: cmd, type: "vod").absoluteString
+                        // A series filed among the movies (is_series) is a
+                        // series: its detail asks its seasons (apl-tv). A
+                        // movie with no cmd still lists — its files answer.
+                        let kind = prefix == "m" && fields["is_series"]?.string == "1" ? "v" : prefix
+                        let play = StalkerSession.playAddress(
+                            portal: portal, mac: mac, cmd: cmd,
+                            type: kind == "s" ? "series" : "vod", movieID: id).absoluteString
+                        let rating = fields["rating_imdb"]?.string ?? fields["rating_kinopoisk"]?.string
                         rows.append(.object([
-                            "vod_id": .string("\(prefix):\(id):\(play)"),
+                            "vod_id": .string("\(kind):\(id):\(play)"),
                             "vod_name": .string(name),
-                            "vod_pic": .string(fields["screenshot_uri"]?.string ?? fields["logo"]?.string ?? ""),
-                            "vod_remarks": .string(""),
+                            "vod_pic": .string(fields["screenshot_uri"]?.string
+                                               ?? fields["cover_big"]?.string
+                                               ?? fields["logo"]?.string ?? ""),
+                            "vod_remarks": .string(rating.flatMap { Double($0).map { _ in "★ " + $0 } } ?? ""),
                         ]))
+                        added += 1
                     }
                     let total = answer.object?["total_items"]?.int ?? data.count
-                    if data.isEmpty || rows.count >= total { break }
+                    if data.isEmpty || added >= total { break }
                 }
             }
             if let category {
@@ -1059,7 +1138,15 @@ extension HTTPClient {
                     (server.path.hasSuffix("/") ? String(server.path.dropLast()) : server.path)
                     + "/movie/\(segment(user))/\(segment(pass))/\(segment(parts[1])).\(ext)"
                 let url = components.url?.absoluteString ?? ""
-                return ["vod_id": .string(id), "vod_name": .string(""),
+                // The detail carries the title's own name/poster/plot: an
+                // empty name left the page titled by the raw vod_id (R63).
+                let info = (try? await xtreamAPI(server: server, username: user, password: pass,
+                                                 action: "get_vod_info",
+                                                 extra: [("vod_id", parts[1])]))?.object?["info"]?.object ?? [:]
+                return ["vod_id": .string(id),
+                        "vod_name": .string(info["name"]?.string ?? info["o_name"]?.string ?? ""),
+                        "vod_pic": .string(info["movie_image"]?.string ?? info["cover_big"]?.string ?? ""),
+                        "vod_content": .string(info["plot"]?.string ?? info["description"]?.string ?? ""),
                         "vod_play_from": .string("Xtream"),
                         "vod_play_url": .string(L10n.text("Play") + "$" + url)]
             }
@@ -1093,12 +1180,99 @@ extension HTTPClient {
                     "vod_content": .string(info["plot"]?.string ?? ""),
                     "vod_play_from": .string(flags.joined(separator: "$$$")),
                     "vod_play_url": .string(groups.joined(separator: "$$$"))]
-        case .stalker:
+        case .stalker(let portal, let mac, _):
             // The play address rode in the id (create_link resolves it at play).
             let play = parts.count > 2 ? parts[2] : ""
+            if parts[0] == "m" {
+                return ["vod_id": .string(id), "vod_name": .string(""),
+                        "vod_play_from": .string("Stalker"),
+                        "vod_play_url": .string(L10n.text("Play") + "$" + play)]
+            }
+            // A series: its seasons and episodes, asked the way apl-tv asks
+            // (seriesInfo) — from the series module, or from the video club
+            // for a series filed among the movies ("v"). A season given
+            // without episodes is asked one season at a time, each episode
+            // playing through its own file.
+            let type = parts[0] == "v" ? "vod" : "series"
+            let session = try await StalkerSession.shared.session(portal: portal, mac: mac, http: self)
+            func list(seasonID: String, episodeID: String, page: Int) async throws -> [String: JSONValue] {
+                let answer = try await stalkerCall(
+                    session: session, portal: portal, mac: mac,
+                    params: "type=\(type)&action=get_ordered_list&movie_id=\(parts[1])&season_id=\(seasonID)&episode_id=\(episodeID)&p=\(page)")
+                return answer.object ?? [:]
+            }
+            func number(_ fields: [String: JSONValue], _ keys: [String], _ fallback: Int) -> Int {
+                for key in keys { if let value = fields[key]?.int, value > 0 { return value } }
+                return fallback
+            }
+            var seasons: [Int: [String]] = [:]
+            var bare: [(season: Int, id: String)] = []
+            var page = 1, seen = 0
+            while page <= 10 {
+                let answer = try await list(seasonID: "0", episodeID: "0", page: page)
+                let data = answer["data"]?.array ?? []
+                for (index, row) in data.enumerated() {
+                    guard let fields = row.object else { continue }
+                    let season = number(fields, ["season_number"], seen + index + 1)
+                    let episodes = fields["series"]?.array ?? []
+                    if episodes.isEmpty {
+                        if fields["is_season"] != nil || fields["season_number"] != nil,
+                           let seasonID = fields["id"]?.string {
+                            bare.append((season, seasonID))
+                        }
+                        continue
+                    }
+                    let cmd = fields["cmd"]?.string ?? ""
+                    seasons[season] = episodes.compactMap { $0.string }.map { episode in
+                        let address = StalkerSession.playAddress(
+                            portal: portal, mac: mac, cmd: cmd, type: "vod",
+                            movieID: parts[1], series: episode).absoluteString
+                        return L10n.text("Episode %@", episode) + "$" + address
+                    }
+                }
+                seen += data.count
+                let total = answer["total_items"]?.int ?? data.count
+                if data.isEmpty || seen >= total { break }
+                page += 1
+            }
+            for item in bare {
+                var lines: [String] = []
+                var episodePage = 1, episodeSeen = 0
+                while episodePage <= 10 {
+                    guard let answer = try? await list(seasonID: item.id, episodeID: "0", page: episodePage)
+                    else { break }
+                    let data = answer["data"]?.array ?? []
+                    for (index, row) in data.enumerated() {
+                        guard let fields = row.object, fields["is_season"] == nil,
+                              let episodeID = fields["id"]?.string else { continue }
+                        let episode = number(fields, ["series_number", "episode_number", "number"],
+                                             episodeSeen + index + 1)
+                        let address = StalkerSession.playAddress(
+                            portal: portal, mac: mac, cmd: fields["cmd"]?.string ?? "",
+                            type: type, movieID: parts[1],
+                            seasonID: item.id, episodeID: episodeID).absoluteString
+                        lines.append(L10n.text("Episode %@", String(episode)) + "$" + address)
+                    }
+                    episodeSeen += data.count
+                    let total = answer["total_items"]?.int ?? data.count
+                    if data.isEmpty || episodeSeen >= total { break }
+                    episodePage += 1
+                }
+                if !lines.isEmpty { seasons[item.season] = lines }
+            }
+            if seasons.isEmpty {
+                // No seasons answered: the title's own cmd as one line, so
+                // play still asks create_link instead of showing nothing.
+                return ["vod_id": .string(id), "vod_name": .string(""),
+                        "vod_play_from": .string("Stalker"),
+                        "vod_play_url": .string(L10n.text("Play") + "$" + play)]
+            }
+            let ordered = seasons.keys.sorted()
             return ["vod_id": .string(id), "vod_name": .string(""),
-                    "vod_play_from": .string("Stalker"),
-                    "vod_play_url": .string(L10n.text("Play") + "$" + play)]
+                    "vod_play_from": .string(ordered.map { L10n.text("Season %@", String($0)) }
+                        .joined(separator: "$$$")),
+                    "vod_play_url": .string(ordered.map { seasons[$0]!.joined(separator: "#") }
+                        .joined(separator: "$$$"))]
         }
     }
 }

@@ -3680,7 +3680,7 @@ struct VideoDetailView: View {
         guard TMDBLookup.applies(to: client.site) else { return }
         let key = TMDBMatchStore.key(source: client.site.key, video: video.id)
         guard let detail else { _ = await tmdb.prepare(key: key); return }
-        let request = TMDBMatch.Request(video: detail.keepingPoster(video.poster), listVideo: video,
+        let request = TMDBMatch.Request(video: detail.keepingPoster(video.poster, name: video.name), listVideo: video,
                                         source: TMDBMatch.SourceRef(key: client.site.key, name: client.site.name))
         // AI-generated videos and short dramas aren't on TMDB: the page keeps the source's own data.
         guard !TMDBMatch.labeledNotOnTMDB(request) else { tmdb.skip(); return }
@@ -3853,7 +3853,7 @@ struct VideoDetailView: View {
     }
     private var isWide: Bool { containerWidth >= wideMinWidth }
     /// The details, with the list's poster when the details came without one.
-    private func currentVideo() -> Video { (detail ?? video).keepingPoster(video.poster, headers: video.posterHeaders) }
+    private func currentVideo() -> Video { (detail ?? video).keepingPoster(video.poster, headers: video.posterHeaders, name: video.name) }
     /// R28: the cover the detail page shows. It used only the list item's poster, so a title
     /// whose list entry had no cover (or a dead one) showed a blank detail even though the
     /// detail answer carried a poster. The detail's poster wins, the list's is the fallback,

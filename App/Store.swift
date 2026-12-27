@@ -649,7 +649,7 @@ import TVCore
                     guard !item.video.episodes.isEmpty else { throw error }
                     detail = item.video
                 }
-                let video = detail.keepingPoster(item.video.poster, headers: item.video.posterHeaders)
+                let video = detail.keepingPoster(item.video.poster, headers: item.video.posterHeaders, name: item.video.name)
                 markImageSite(client.site, origin: client.origin)
                 guard let flag = SwipeQueue.startingFlag(of: video.episodes) else { return }
                 let line = SwipeQueue.episodes(video.episodes, flag: flag)
@@ -688,7 +688,7 @@ import TVCore
             guard !item.video.episodes.isEmpty else { throw error }
             detail = item.video
         }
-        let video = detail.keepingPoster(item.video.poster, headers: item.video.posterHeaders)
+        let video = detail.keepingPoster(item.video.poster, headers: item.video.posterHeaders, name: item.video.name)
         guard let episode = SwipeQueue.firstEpisode(of: video.episodes) else {
             throw TVError.unsupported(L10n.text("This video can't play. Press Up or Down for another."))
         }

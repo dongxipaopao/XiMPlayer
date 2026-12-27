@@ -116,3 +116,28 @@ import Testing
     #expect(StalkerSession.hlsForm(URL(string: "http://cdn.example.com/live/42.m3u8")!) == nil)
     #expect(StalkerSession.hlsForm(URL(string: "http://cdn.example.com/ch/42_")!) == nil)
 }
+
+@Test func stalkerVideoPlayAddressCarriesMovieAndEpisode() {
+    // R63: the movie id rides along so a portal that gives no link for the
+    // cmd can be asked for the movie's files; an episode carries its ids.
+    let movie = StalkerSession.playAddress(
+        portal: URL(string: "http://portal.example.com:8080/c")!,
+        mac: "00:1A:79:12:34:56", cmd: "eyJjbWQiOiIxIn0=", type: "vod", movieID: "622674")
+    let query = Dictionary((URLComponents(url: movie, resolvingAgainstBaseURL: false)?.queryItems ?? [])
+        .compactMap { item in item.value.map { (item.name, $0) } },
+        uniquingKeysWith: { first, _ in first })
+    #expect(query["type"] == "vod")
+    #expect(query["mid"] == "622674")
+    #expect(query["cmd"] == "eyJjbWQiOiIxIn0=")
+    let episode = StalkerSession.playAddress(
+        portal: URL(string: "http://portal.example.com:8080/c")!,
+        mac: "00:1A:79:12:34:56", cmd: "", type: "series",
+        movieID: "10", seasonID: "20", episodeID: "30")
+    let episodeQuery = Dictionary((URLComponents(url: episode, resolvingAgainstBaseURL: false)?.queryItems ?? [])
+        .compactMap { item in item.value.map { (item.name, $0) } },
+        uniquingKeysWith: { first, _ in first })
+    #expect(episodeQuery["sid"] == "20")
+    #expect(episodeQuery["eid"] == "30")
+    // A movie file AVPlayer cannot open is repackaged by name, live TS aside.
+    #expect(Remux.handles(name: "movie.ts") && Remux.handles(name: "movie.m2ts"))
+}

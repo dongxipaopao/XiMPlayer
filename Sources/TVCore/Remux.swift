@@ -22,7 +22,7 @@ public enum Remux {
 
     /// Whether a link names such a file, for addresses whose bytes aren't read before playing.
     public static func handles(name: String) -> Bool {
-        ["mkv", "webm", "avi", "flv", "f4v", "wmv", "asf", "rm", "rmvb", "mpg", "mpeg", "vob", "divx", "xvid"]
+        ["mkv", "webm", "avi", "flv", "f4v", "wmv", "asf", "rm", "rmvb", "mpg", "mpeg", "vob", "divx", "xvid", "ts", "m2ts", "mts"]
             .contains((name as NSString).pathExtension.lowercased())
     }
 

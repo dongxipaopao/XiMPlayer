@@ -34,6 +34,11 @@ public struct SourceGroup: Equatable, Sendable, Identifiable {
 public enum SourceGroups {
     /// The chip that gathers the imported Python spiders; shown through `L10n`.
     public static let pythonGroupTitle = "Python Sources"
+    /// The chip that gathers the imported JavaScript spiders, as Python's does.
+    public static let javaScriptGroupTitle = "JS Sources"
+    /// The chip that gathers every Xtream/Stalker on-demand source (R63):
+    /// in the source switch they are 点播源 together, not one chip per panel.
+    public static let iptvGroupTitle = "Sources"
     public static let telegramGroupTitle = "Telegram"
     public static func make(entries: [SubscriptionEntry], documents: [String: Subscription], builtIns: [Site], builtInOrigin: URL, mergedSites: [Site], pinOrder: [Site], userHidden: (Site) -> Bool, includeHidden: Bool, jarURL: URL?) -> [SourceGroup] {
         let pinKeys = Set(pinOrder.map { $0.origin(or: builtInOrigin).absoluteString + "|" + $0.sourceKey })
@@ -65,7 +70,11 @@ public enum SourceGroups {
         if !builtInSites.isEmpty { groups.append(SourceGroup(kind: .builtIn, title: "Recommended", sites: builtInSites)) }
         // Lone Python spiders the viewer imported share one chip, "Python Sources", in the place of the first of them, each
         // spider an item inside it. (Its id is that first spider's address, which the chip's move actions use.)
+        // R63: lone JavaScript files the viewer added share "JS Sources" the same way, and every
+        // Xtream/Stalker on-demand source shares the 点播源 chip instead of one chip per panel.
         var pythonIndex: Int?
+        var javaScriptIndex: Int?
+        var iptvIndex: Int?
         let telegramIndex = groups.count
         for entry in entries where entry.enabled {
             guard let document = documents[entry.address] else { continue }
@@ -78,6 +87,13 @@ public enum SourceGroups {
                 guard !arranged.isEmpty else { continue }
                 if let index = pythonIndex { groups[index].sites += arranged }
                 else { pythonIndex = groups.count; groups.append(SourceGroup(kind: .subscription(entry.address), title: pythonGroupTitle, sites: arranged)) }
+            } else if document.isSingleSpider, document.sites.first?.runtime == .javascript {
+                guard !arranged.isEmpty else { continue }
+                if let index = javaScriptIndex { groups[index].sites += arranged }
+                else { javaScriptIndex = groups.count; groups.append(SourceGroup(kind: .subscription(entry.address), title: javaScriptGroupTitle, sites: arranged)) }
+            } else if !arranged.isEmpty, arranged.allSatisfy(\.isIPTV) {
+                if let index = iptvIndex { groups[index].sites += arranged }
+                else { iptvIndex = groups.count; groups.append(SourceGroup(kind: .subscription(entry.address), title: iptvGroupTitle, sites: arranged)) }
             } else if !arranged.isEmpty {
                 groups.append(SourceGroup(kind: .subscription(entry.address), title: entry.title, sites: arranged))
             }

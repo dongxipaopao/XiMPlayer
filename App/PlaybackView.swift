@@ -374,6 +374,8 @@ import IOKit.pwr_mgt
     private var rangeRetried = false
     /// An Apple TV playlist AVPlayer refused to open at all gets one retry through the local HLS adapter.
     private var proxyRetried = false
+    /// A video file AVPlayer could not open gets one retry repackaged (R63).
+    private var fileRemuxRetried = false
     /// When the episode last asked its source for a fresh link after the server refused the one playing (`renewRefusedLink`).
     private var refusalRenewedAt: ContinuousClock.Instant?
     /// When the loopback server behind the episode last listened again (`recoverLoopback`).
@@ -757,6 +759,47 @@ import IOKit.pwr_mgt
             var remuxed: URL?
             do { remuxed = try await HLSRemux.open(url, headers: channel.headers) }
             catch { if !Task.isCancelled { Diagnostics.shared.record(.info, "player", "hls not repackaged \(Self.describe(error))") } }
+            guard let self, self.generation == active, !Task.isCancelled else {
+                if let remuxed { Remux.stop(remuxed) }
+                return
+            }
+            guard let remuxed else {
+                if self.tryNextLine(after: failure) { return }
+                self.loading = false
+                self.errorSymbol = "play.slash.fill"
+                self.error = failure?.localizedDescription ?? L10n.text("This media cannot be played. Try another channel or source.")
+                return
+            }
+            self.configure(channel, url: remuxed, generation: active)
+            self.externalSubtitles.playing(remuxed)
+            self.automatic = remuxed
+        }
+        return true
+    }
+
+    /// A video file AVPlayer could not open at all ("Cannot Open", a refused
+    /// container or codec — an Xtream/Stalker movie file is often one) opens
+    /// again repackaged, as an MKV link does from the start. Once; when
+    /// repackaging fails too, the next line or the error, as before.
+    private func retryRepackagingFile(after failure: Error?, channel: Channel, url: URL, generation active: UUID) -> Bool {
+        guard !fileRemuxRetried, !isLive, !Remux.isRemuxed(url),
+              ["http", "https"].contains(url.scheme ?? ""),
+              url.pathExtension.lowercased() != "m3u8",
+              Self.unsupportedFormat(failure) || Self.refusedContent(failure)
+                || Self.cannotOpen(failure) else { return false }
+        fileRemuxRetried = true
+        detachItem(); observation = nil
+        Diagnostics.shared.record(.warning, "player", "file refused; repackaging host=\(url.host() ?? "-") \(failure.map(Self.describe) ?? "-")")
+        note(L10n.text("Repackaging the video for this device"))
+        loading = true
+        preparation = Task { [weak self] in
+            var remuxed: URL?
+            do {
+                let source = try await Remux.httpSource(url, headers: channel.headers)
+                remuxed = try await Self.remux(source, channel: channel)
+            } catch {
+                if !Task.isCancelled { Diagnostics.shared.record(.info, "player", "file not repackaged \(Self.describe(error))") }
+            }
             guard let self, self.generation == active, !Task.isCancelled else {
                 if let remuxed { Remux.stop(remuxed) }
                 return
@@ -1268,7 +1311,7 @@ import IOKit.pwr_mgt
         begin(channel, live: live)
         isLive = live
         rangeRetried = false
-        proxyRetried = false; refusalRenewedAt = nil
+        proxyRetried = false; fileRemuxRetried = false; refusalRenewedAt = nil
         loopbackRecovered = nil; dropRecovery = PlaybackDropRecovery(); reopenedAfterDrop = false; silentStall.reset(); progressStall.reset()
         ErrorReports.shared.playing(live: isLive, format: channel.url.pathExtension, source: channel.historyContext?.sourceKey)
         let activeGeneration = generation
@@ -1886,6 +1929,7 @@ import IOKit.pwr_mgt
                     if self.retryRange(after: failure, channel: channel, url: url, generation: activeGeneration) { return }
                     if self.retryHDR(after: failure, channel: channel, url: url, generation: activeGeneration) { return }
                     if self.retryConvertingAudio(after: failure, channel: channel, url: url, generation: activeGeneration) { return }
+                    if self.retryRepackagingFile(after: failure, channel: channel, url: url, generation: activeGeneration) { return }
                     if self.recoverLoopback(Self.urlErrorCode(failure), channel: channel, url: url, generation: activeGeneration) { return }
                     #if os(tvOS)
                     if self.retryViaProxy(after: failure, channel: channel, url: url, generation: activeGeneration) { return }
@@ -2421,8 +2465,16 @@ extension PlaybackSession {
             prepared.url = address
         }
         // A plugin's own loopback server names no file (`/chunk?…`), so its first bytes say whether it is an MKV
-        // or the like to repackage (#776); anything else goes to AVPlayer as before.
-        if !prepared.pluginProxy, channel.url.scheme == "http", Remux.hidesName(address),
+        // or the like to repackage (#776); anything else goes to AVPlayer as before. R63: a portal's
+        // movie link names no file either (`/play/<token>`, `play.php?…`) and AVPlayer answered
+        // "Cannot Open" for the MKV/MPG behind it while the same portal's live HLS played — so an
+        // on-demand address whose name is no known media file is sniffed the same way. Live lines
+        // keep their route untouched.
+        let unnamedFile = !isLive && ["http", "https"].contains(address.scheme ?? "")
+            && !["m3u8", "mp4", "mov", "m4v", "mp3", "m4a", "aac", "wav", "flac"]
+                .contains(address.pathExtension.lowercased())
+            && !Remux.handles(name: address.lastPathComponent)
+        if !prepared.pluginProxy, (channel.url.scheme == "http" && Remux.hidesName(address)) || unnamedFile,
            let source = await Remux.sniffedSource(address, headers: channel.headers) {
             if Task.isCancelled { await source.close(); throw CancellationError() }
             note(L10n.text("Repackaging the video for this device"))
@@ -2435,7 +2487,7 @@ extension PlaybackSession {
         }
         // A link or saved file whose name says MKV, a disc image and the like is repackaged too; when that fails
         // AVPlayer tries it as it is.
-        if Remux.handles(name: address.lastPathComponent) || DiscImage.handles(name: address.lastPathComponent),
+        if !isLive, Remux.handles(name: address.lastPathComponent) || DiscImage.handles(name: address.lastPathComponent),
            ["http", "https", "file"].contains(address.scheme) {
             note(L10n.text("Repackaging the video for this device"))
             let source: RemuxSource?
@@ -2756,6 +2808,16 @@ extension PlaybackSession {
         var current = error as NSError?
         while let error = current {
             if error.domain == "CoreMediaErrorDomain", error.code == 1718449215 { return true }
+            current = error.userInfo[NSUnderlyingErrorKey] as? NSError
+        }
+        return false
+    }
+
+    /// AVPlayer could not open the file at all (AVFoundation -11828, "Cannot Open").
+    nonisolated static func cannotOpen(_ error: Error?) -> Bool {
+        var current = error as NSError?
+        while let error = current {
+            if error.domain == AVFoundationErrorDomain, error.code == -11828 { return true }
             current = error.userInfo[NSUnderlyingErrorKey] as? NSError
         }
         return false

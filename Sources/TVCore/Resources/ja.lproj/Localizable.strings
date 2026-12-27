@@ -2509,6 +2509,7 @@
 "Refreshed “%@”." = "「%@」を更新しました。";
 "“%@” is already the latest." = "「%@」は最新です。";
 "Refresh “%@”" = "「%@」を更新";
+"JS Sources" = "JS ソース";
 "Python Sources" = "Python ソース";
 "Immersive Display" = "没入表示";
 "Immersive Display Detail" = "すべての音楽拡張機能のプレイリストを、見出しなし・重複なしで1つのカバーの壁にまとめて表示します。";
@@ -2855,6 +2856,7 @@
 "The portal refused this MAC address." = "ポータルがこの MAC アドレスを拒否しました。";
 
 "The portal gave no playable address for this channel." = "ポータルがこのチャンネルの再生可能なアドレスを返しませんでした。";
+"The portal gave no playable address for this video." = "ポータルがこの動画の再生可能なアドレスを返しませんでした。";
 
 "Server (host:port)" = "サーバー（ホスト:ポート）";
 

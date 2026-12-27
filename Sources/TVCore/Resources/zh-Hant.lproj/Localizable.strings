@@ -2397,6 +2397,7 @@
 "Refreshed “%@”." = "已重新整理「%@」。";
 "“%@” is already the latest." = "「%@」已是最新。";
 "Refresh “%@”" = "重新整理「%@」";
+"JS Sources" = "JS源";
 "Python Sources" = "py源";
 "Immersive Display" = "沉浸式顯示";
 "Immersive Display Detail" = "把所有音樂擴充的歌單合併成一整面封面牆，不顯示欄目標題，自動去重。";
@@ -2763,6 +2764,7 @@
 "The portal refused this MAC address." = "門戶拒絕了這個 MAC 地址。";
 
 "The portal gave no playable address for this channel." = "門戶沒有給出這個頻道可播放的地址。";
+"The portal gave no playable address for this video." = "門戶沒有給出這個影片可播放的地址。";
 
 "Server (host:port)" = "伺服器（主機:端口）";
 

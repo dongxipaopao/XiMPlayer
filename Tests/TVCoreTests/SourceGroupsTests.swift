@@ -239,3 +239,30 @@ private func document(_ origin: String, sites: [(key: String, api: String)]) thr
     // A live playlist has no such move.
     #expect(!reloaded.canMoveSubscription(address: "https://example.com/live.m3u", document: nil))
 }
+
+@Test func importedJavaScriptAndIPTVShareTheirChips() throws {
+    // R63: added JS files gather under JS源 like py files under py源, and
+    // every Xtream/Stalker on-demand source gathers under 点播源 in the
+    // source switch instead of one chip per panel.
+    let script = Data("var spider = { detail: function () {} }; __JS_SPIDER__ = spider;".utf8)
+    let jsOne = try #require(Subscription.singleSpider(script, origin: URL(string: "https://files.yingxia.invalid/a.js")!))
+    let jsTwo = try #require(Subscription.singleSpider(script, origin: URL(string: "https://files.yingxia.invalid/b.js")!))
+    let xtream = try #require(IPTVSource.xtream(server: "panel.example.com:8080", username: "u", password: "p"))
+    let stalker = try #require(IPTVSource.stalker(portal: "portal.example.com:8080", mac: "00:1A:79:12:34:56"))
+    let documents = [jsOne, jsTwo, xtream.subscription(), stalker.subscription()]
+    let merged = try #require(Subscription.merge(documents))
+    let entries = documents.map { entry($0.origin.absoluteString, name: "", enabled: true) }
+    let groups = SourceGroups.make(entries: entries,
+                                   documents: Dictionary(uniqueKeysWithValues: documents.map { ($0.origin.absoluteString, $0) }),
+                                   builtIns: [], builtInOrigin: jsOne.origin, mergedSites: merged.sites,
+                                   pinOrder: [], userHidden: { _ in false }, includeHidden: false, jarURL: nil)
+    // A JavaScript spider is browsable only where the platform can run it.
+    if jsOne.sites[0].canBrowse(jarURL: nil) {
+        #expect(groups.map(\.title) == ["JS Sources", "Sources"])
+        #expect(groups[0].sites.count == 2)
+    } else {
+        #expect(groups.map(\.title) == ["Sources"])
+    }
+    #expect(groups.last?.sites.count == 2)
+    #expect(groups.last?.sites.allSatisfy(\.isIPTV) == true)
+}

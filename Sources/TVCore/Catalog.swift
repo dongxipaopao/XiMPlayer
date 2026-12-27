@@ -146,9 +146,17 @@ public struct Video: Identifiable, Hashable, Sendable, Codable {
     public var isFolder: Bool { category?.split(separator: ",").contains("folder") ?? false }
     /// This video with `poster` when it has none of its own. Many sources leave `vod_pic` out of the detail
     /// answer although their list or search answer had it, and history, favorites and Now Playing keep what plays.
-    public func keepingPoster(_ poster: URL?, headers: [String: String]? = nil) -> Video {
-        guard self.poster == nil, let poster else { return self }
-        return Video(id: id, name: name, poster: poster, posterHeaders: headers ?? [:], year: year,
+    public func keepingPoster(_ poster: URL?, headers: [String: String]? = nil, name listName: String? = nil) -> Video {
+        // A detail answer with no name of its own is titled by its raw id;
+        // the list's name stands instead (R63: a Stalker movie's page was
+        // titled "m:622674:stalker-play://…").
+        let titled = name == id ? (listName.flatMap { $0.isEmpty || $0 == id ? nil : $0 } ?? name) : name
+        guard self.poster == nil, let poster else {
+            guard titled != name else { return self }
+            return Video(id: id, name: titled, poster: self.poster, posterHeaders: posterHeaders, year: year,
+                         remarks: remarks, synopsis: synopsis, episodes: episodes, category: category, action: action, credits: credits)
+        }
+        return Video(id: id, name: titled, poster: poster, posterHeaders: headers ?? [:], year: year,
                      remarks: remarks, synopsis: synopsis, episodes: episodes, category: category, action: action, credits: credits)
     }
     public init?(json: [String: JSONValue], origin: URL) {
