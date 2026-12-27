@@ -378,11 +378,33 @@ extension HTTPClient {
         items += extra.map { URLQueryItem(name: $0.0, value: $0.1) }
         parts.queryItems = items
         guard let url = parts.url else { throw TVError.invalidURL }
-        let (data, _) = try await get(url, fresh: true, limit: Self.subscriptionLimit)
-        guard let value = try? JSONDecoder().decode(JSONValue.self, from: data) else {
-            throw TVError.unsupported(L10n.text("The Xtream server did not answer as an Xtream panel. Check the server address."))
+        // R75: some panels (spacextv.live, tested 2026-12-27) answer a
+        // share of player_api.php asks with an HTTP 403 "Account sharing
+        // detected" page, and sometimes cut a long JSON answer short; the
+        // same ask a few seconds later answers whole. One shot made the
+        // channel/VOD list fail at random while other players, which ask
+        // again, loaded it. Ask up to four times, spaced, before giving
+        // up; a parsed answer (including an auth refusal) returns at once.
+        var lastError: Error?
+        for attempt in 0..<4 {
+            if attempt > 0 {
+                try await Task.sleep(for: .seconds(Double(attempt) * 1.2))
+                Diagnostics.shared.record(.warning, "xtream",
+                    "panel ask retry \(attempt) action=\(action ?? "auth") host=\(server.host() ?? "-")")
+            }
+            do {
+                let (data, _) = try await get(url, fresh: true, limit: Self.subscriptionLimit)
+                if let value = try? JSONDecoder().decode(JSONValue.self, from: data) {
+                    return value
+                }
+                lastError = TVError.unsupported(L10n.text("The Xtream server did not answer as an Xtream panel. Check the server address."))
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                lastError = error
+            }
         }
-        return value
+        throw lastError ?? TVError.unsupported(L10n.text("The Xtream server did not answer as an Xtream panel. Check the server address."))
     }
 
     /// The account check apl-tv makes first: auth must be 1 and the account

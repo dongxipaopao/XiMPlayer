@@ -1316,6 +1316,112 @@ struct AddLivePlaylistSheet: View {
 
     var body: some View {
         NavigationStack {
+            Group {
+                #if os(tvOS)
+                tvContent
+                #else
+                formContent
+                #endif
+            }
+            .navigationTitle(L10n.text(editing == nil ? "Add Live Playlist" : "Edit Source"))
+            #if !os(tvOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(L10n.text("Cancel")) { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    if busy || store.importing { ProgressView() }
+                    else if editing == nil { Button(L10n.text("Add"), action: add).fontWeight(.semibold).disabled(!canAdd) }
+                    else { Button(L10n.text("Save"), action: save).fontWeight(.semibold).disabled(!canAdd) }
+                }
+            }
+        }
+        // R75: a bigger popup with margin around it, as the list editor
+        // got in R74. The old tvOS sheet was a small Form whose section
+        // border and row pills ran into each other at both ends (two
+        // rounded frames, edge to edge) and squeezed the title between
+        // Cancel and Add until it truncated.
+        #if os(tvOS)
+        .frame(width: 1320, height: 880)
+        #elseif os(macOS)
+        .frame(minWidth: 760, minHeight: 680)
+        #else
+        .presentationDetents([.large])
+        #endif
+    }
+
+    #if os(tvOS)
+    /// The TV form (R75): its own rows instead of a Form's, whose section
+    /// border plus row pill made two rounded frames interfering at the
+    /// edges. Every row is inset from the popup's edges by the list's
+    /// own padding, so a focused control's pill never meets a border.
+    private var tvContent: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                if kind != 3 {
+                    tvRow {
+                        Picker(L10n.text("Type"), selection: $kind) {
+                            Text(L10n.text("Playlist Address")).tag(0)
+                            Text("Xtream").tag(1)
+                            Text("Stalker").tag(2)
+                        }.pickerStyle(.segmented).labelsHidden()
+                    }
+                }
+                if kind == 3 {
+                    tvRow { TextField("https://…", text: $address).autocorrectionDisabled() }
+                    tvRow { TextField("ext", text: $ext).autocorrectionDisabled() }
+                } else if kind == 0 {
+                    tvRow { TextField("https://…", text: $address).autocorrectionDisabled() }
+                } else if kind == 1 {
+                    tvRow { TextField(L10n.text("Server (host:port)"), text: $server).autocorrectionDisabled() }
+                    tvRow { TextField(L10n.text("Username"), text: $username).autocorrectionDisabled() }
+                    tvRow { SecureField(L10n.text("Password"), text: $password) }
+                } else {
+                    tvRow { TextField(L10n.text("Portal (host:port/c)"), text: $server).autocorrectionDisabled() }
+                    tvRow { TextField("MAC (00:1A:79:…)", text: $mac).autocorrectionDisabled() }
+                }
+                tvRow { TextField(L10n.text("Name (optional)"), text: $name) }
+                if let error = saveError ?? store.importError {
+                    Text(error).foregroundStyle(Brand.amber).padding(.horizontal, 28)
+                } else {
+                    Text(L10n.text("An M3U or TXT playlist, a TVBox subscription with live playlists, or an Xtream get.php link."))
+                        .font(.callout).foregroundStyle(.secondary).padding(.horizontal, 28)
+                }
+                if kind != 3 {
+                    tvRow { Toggle(isOn: $live) { Text(L10n.text("Live")).font(.title3) } }
+                    tvRow { Toggle(isOn: $movies) { Text(L10n.text("Movies")).font(.title3) } }
+                    tvRow { Toggle(isOn: $series) { Text(L10n.text("Series")).font(.title3) } }
+                    tvRow { Toggle(isOn: $editList) { Text(L10n.text("Edit List After Loading")).font(.title3) } }
+                    tvRow {
+                        HStack {
+                            Text(L10n.text("List Password")).font(.title3)
+                            Spacer()
+                            TextField("0000", text: $listPassword)
+                                .multilineTextAlignment(.trailing)
+                                .autocorrectionDisabled()
+                                .frame(width: 220)
+                        }
+                    }
+                    Text(L10n.text("Unchecked kinds are not loaded. A password-protected list is pulled with the list password."))
+                        .font(.callout).foregroundStyle(.secondary).padding(.horizontal, 28)
+                }
+            }
+            .padding(.horizontal, 40).padding(.vertical, 24)
+        }
+    }
+
+    private func tvRow<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+        content()
+            .font(.title3)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.vertical, 18).padding(.horizontal, 28)
+            .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 18))
+    }
+    #endif
+
+    private var formContent: some View {
             Form {
                 Section {
                     if kind != 3 {
@@ -1392,21 +1498,6 @@ struct AddLivePlaylistSheet: View {
                     Text(L10n.text("Unchecked kinds are not loaded. A password-protected list is pulled with the list password."))
                 } }
             }
-            .navigationTitle(L10n.text(editing == nil ? "Add Live Playlist" : "Edit Source"))
-            #if !os(tvOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button(L10n.text("Cancel")) { dismiss() }
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    if busy || store.importing { ProgressView() }
-                    else if editing == nil { Button(L10n.text("Add"), action: add).fontWeight(.semibold).disabled(!canAdd) }
-                    else { Button(L10n.text("Save"), action: save).fontWeight(.semibold).disabled(!canAdd) }
-                }
-            }
-        }
     }
 
     private func add() {

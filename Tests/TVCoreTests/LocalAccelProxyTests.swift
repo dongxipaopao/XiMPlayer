@@ -211,4 +211,20 @@ struct LocalAccelProxyTests {
         // An ordinary TVBox subscription is untouched.
         #expect(SubscriptionCategory.of(address: "https://example.com/tang.json", document: nil) == .tvbox)
     }
+
+    /// R75: a panel line refused with the panel's intermittent 403
+    /// sharing page before it ever played is asked again as it stands,
+    /// twice; anything else keeps its existing route.
+    @Test func aRefusedPanelLineIsAskedAgain() {
+        #expect(IPTVVODPlayback.isPanelLive(url: url("http://panel.example.com:8080/live/u/p/123.m3u8")))
+        #expect(!IPTVVODPlayback.isPanelLive(url: url("https://cdn.example.com/live/123.m3u8")))
+        #expect(!IPTVVODPlayback.isPanelLive(url: url("http://panel.example.com:8080/movie/u/p/123.mkv")))
+        #expect(IPTVVODPlayback.refusedRetry(panel: true, httpStatus: 403, ready: false, retries: 0))
+        #expect(IPTVVODPlayback.refusedRetry(panel: true, httpStatus: 403, ready: false, retries: 1))
+        #expect(!IPTVVODPlayback.refusedRetry(panel: true, httpStatus: 403, ready: false, retries: 2))
+        #expect(!IPTVVODPlayback.refusedRetry(panel: true, httpStatus: 403, ready: true, retries: 0))
+        #expect(!IPTVVODPlayback.refusedRetry(panel: true, httpStatus: 404, ready: false, retries: 0))
+        #expect(!IPTVVODPlayback.refusedRetry(panel: true, httpStatus: nil, ready: false, retries: 0))
+        #expect(!IPTVVODPlayback.refusedRetry(panel: false, httpStatus: 403, ready: false, retries: 0))
+    }
 }

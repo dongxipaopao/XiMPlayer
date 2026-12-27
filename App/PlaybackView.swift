@@ -335,6 +335,12 @@ import IOKit.pwr_mgt
         IPTVVODPlayback.isPanelVOD(sourceKey: channel.historyContext?.sourceKey, url: channel.url)
     }
     var onLinePlayed: ((String, Int) -> Void)?
+    /// R75: how often the panel line now opening was refused with the
+    /// panel's intermittent 403 sharing page and asked again as it
+    /// stands (`IPTVVODPlayback.refusedRetry`); reset for a new channel
+    /// or a line the viewer chose, never by a line switch or a retry.
+    private var panelRefusedRetries = 0
+    private var panelRetryPending = false
     /// When the line playing became ready. One that isn't ready in time gives way to the next, as one that
     /// fails does: a dead IPTV address can keep AVPlayer waiting a minute before it says so. How long that
     /// is — and how long a line may stay silent inside it — is `LocalAccelProxy.startWait` and
@@ -1221,6 +1227,7 @@ import IOKit.pwr_mgt
         // (wrapping), and the route that plays is remembered in turn.
         line = lines.isEmpty ? 0 : min(max(rememberedLine, 0), lines.count - 1)
         triedLines = [line]
+        panelRefusedRetries = 0; panelRetryPending = false
         // A new channel is another source's try: it earns its own lines and, when they fail, its own source switch.
         sourceSwitched = false
         open(lines.isEmpty ? channel : lines[line])
@@ -1231,12 +1238,42 @@ import IOKit.pwr_mgt
         guard lines.indices.contains(index), index != line else { return }
         Diagnostics.shared.record(.info, "player", "line \(index + 1)/\(lines.count) chosen")
         line = index; triedLines = [index]
+        panelRefusedRetries = 0; panelRetryPending = false
         open(lines[index], keepingHooks: true)
     }
 
     /// The channel's next line not tried since it was chosen, when this one failed or hasn't started (#679); false when
     /// there is none left. A line that played a while before it dropped leaves every line to try again.
     private func tryNextLine(after failure: Error?) -> Bool {
+        // R75: a panel live/VOD line refused before it ever played, with
+        // the panel's intermittent 403 sharing page, is asked again as it
+        // stands after a short pause — the same ask seconds later is
+        // answered with the stream (spacextv.live, tested 2026-12-27).
+        // Walking straight to the next line burned every line of the
+        // same account in one burst and the channel/title failed.
+        if panelRetryPending { return true }
+        let current = lines.indices.contains(line) ? lines[line] : playing
+        if let current,
+           IPTVVODPlayback.refusedRetry(
+               panel: isPanelVOD(current) || IPTVVODPlayback.isPanelLive(url: current.url),
+               httpStatus: transfer.httpStatus, ready: lineReadyAt != nil,
+               retries: panelRefusedRetries) {
+            panelRefusedRetries += 1
+            panelRetryPending = true
+            loading = true; error = nil
+            let activeGeneration = generation
+            Diagnostics.shared.record(.warning, "player",
+                "panel line refused HTTP 403 host=\(current.url.host() ?? "-"); asking again (\(panelRefusedRetries))")
+            note(L10n.text("Trouble with %@ (%@), trying again",
+                           Self.server(current.url.host()), "HTTP 403"))
+            Task { [weak self] in
+                try? await Task.sleep(for: .seconds(2.5))
+                guard let self, self.generation == activeGeneration else { return }
+                self.panelRetryPending = false
+                self.open(current, keepingHooks: true)
+            }
+            return true
+        }
         if let readyAt = lineReadyAt, readyAt.duration(to: .now) > .seconds(60) { triedLines = [line] }
         guard lines.count > 1,
               let next = (1..<lines.count).map({ (line + $0) % lines.count }).first(where: { !triedLines.contains($0) }) else {
@@ -2586,7 +2623,14 @@ extension PlaybackSession {
         // never reaches on device, while the same channel over https
         // lists https segments). Probed once per host; a server without
         // TLS keeps its http line exactly as before.
-        if liveSourceKey != nil, prepared.url == address, let upgraded = Playlist.httpsUpgrade(address),
+        // R75: never probe a panel live line's https spelling. The probe
+        // is another credentialed open of the account's one connection —
+        // on a panel with intermittent 403 sharing refusals it spends
+        // the connection the playback itself needs, and its https
+        // spelling keeps the panel's plain-HTTP port anyway.
+        if liveSourceKey != nil, prepared.url == address,
+           !IPTVVODPlayback.isPanelLive(url: address),
+           let upgraded = Playlist.httpsUpgrade(address),
            await Self.httpsPlaylistAnswers(upgraded, headers: channel.headers) {
             try Task.checkCancellation()
             Diagnostics.shared.record(.info, "player", "live http hls upgraded to https host=\(address.host() ?? "-")")

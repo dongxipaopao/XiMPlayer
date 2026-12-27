@@ -216,7 +216,27 @@ public enum Remux {
     static func httpSource(_ url: URL, headers: [String: String], chunks: URLSession,
                            configuration: URLSessionConfiguration, singleConnection: Bool = false) async throws -> RemuxSource {
         let counter = CloudCounter()
-        let probe = try await RangeConnection.open(url, headers: headers, from: 0, through: 1, configuration: configuration, counter: counter)
+        // R75: a panel movie's first range ask can draw the panel's
+        // intermittent HTTP 403 "Account sharing detected" page
+        // (spacextv.live, tested 2026-12-27); the same ask seconds later
+        // redirects to the file and answers ranges. One shot left the
+        // title to AVPlayer as a bare MKV, which cannot open. A panel
+        // title (singleConnection) asks again, spaced; drives keep the
+        // one ask they always had.
+        var probe: RangeConnection?
+        var probeError: Error?
+        for attempt in 0..<(singleConnection ? 4 : 1) {
+            if attempt > 0 { try await Task.sleep(for: .seconds(Double(attempt) * 1.2)) }
+            do {
+                probe = try await RangeConnection.open(url, headers: headers, from: 0, through: 1, configuration: configuration, counter: counter)
+                break
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                probeError = error
+            }
+        }
+        guard let probe else { throw probeError ?? TVError.unsupported("no response") }
         if probe.last > 1 {
             Diagnostics.shared.record(.info, "remux", "link sends the rest of the file host=\(url.host() ?? "-") length=\(probe.length)")
             return StreamingRemuxSource(url: url, headers: headers, configuration: configuration, counter: counter, first: probe)
@@ -252,7 +272,17 @@ public enum Remux {
     static func sniffedSource(_ url: URL, headers: [String: String], chunks: URLSession,
                               configuration: URLSessionConfiguration, singleConnection: Bool = false) async -> RemuxSource? {
         let counter = CloudCounter()
-        guard let probe = try? await RangeConnection.open(url, headers: headers, from: 0, through: 15, configuration: configuration, counter: counter) else { return nil }
+        // R75: as in httpSource, a panel title's sniff ask retries the
+        // panel's intermittent 403 sharing page instead of giving the
+        // unnamed file to AVPlayer unopened.
+        var probe: RangeConnection?
+        for attempt in 0..<(singleConnection ? 4 : 1) {
+            if attempt > 0 { try? await Task.sleep(for: .seconds(Double(attempt) * 1.2)) }
+            if Task.isCancelled { return nil }
+            probe = try? await RangeConnection.open(url, headers: headers, from: 0, through: 15, configuration: configuration, counter: counter)
+            if probe != nil { break }
+        }
+        guard let probe else { return nil }
         var head = Data()
         while head.count < 16, let data = try? await probe.read(at: Int64(head.count), count: 16 - head.count, readThrough: 0), !data.isEmpty { head.append(data) }
         guard handles(head) else { probe.close(); return nil }

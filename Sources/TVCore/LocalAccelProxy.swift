@@ -162,6 +162,30 @@ public enum IPTVVODPlayback {
         return false
     }
 
+    /// Whether this address is a panel's live line
+    /// (`/live/<user>/<pass>/<id>.m3u8`, the same shape `isPanelVOD`
+    /// reads for `/movie/` and `/series/`).
+    public static func isPanelLive(url: URL) -> Bool {
+        let parts = url.pathComponents.filter { $0 != "/" }
+        for (index, part) in parts.enumerated() where part == "live" {
+            if parts.count - index >= 4 { return true }
+        }
+        return false
+    }
+
+    /// R75: whether a panel line refused before it ever played is asked
+    /// again as it stands, instead of giving way at once. Panels like
+    /// spacextv.live (tested 2026-12-27) answer a share of stream asks
+    /// with an HTTP 403 "Account sharing detected" page and the same ask
+    /// seconds later with the stream; walking straight to the next line
+    /// (the same account, the same panel) burned every line in one burst
+    /// and the channel/title failed while other players, which ask
+    /// again, played it. Twice, spaced, and only before the line ever
+    /// became ready — a refusal mid-play keeps its existing routes.
+    public static func refusedRetry(panel: Bool, httpStatus: Int?, ready: Bool, retries: Int) -> Bool {
+        panel && httpStatus == 403 && !ready && retries < 2
+    }
+
     /// No HEVC look-ahead for a panel title not already known to carry
     /// HEVC (as live); a known one still opens repackaged at once, and
     /// the no-picture repackager still catches the rest after the open.
