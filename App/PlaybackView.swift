@@ -826,7 +826,7 @@ import IOKit.pwr_mgt
             var remuxed: URL?
             do {
                 let source = try await Remux.httpSource(url, headers: channel.headers,
-                                                        singleConnection: isPanelVOD(channel))
+                                                        singleConnection: self?.isPanelVOD(channel) ?? false)
                 remuxed = try await Self.remux(source, channel: channel)
             } catch {
                 if !Task.isCancelled { Diagnostics.shared.record(.info, "player", "file not repackaged \(Self.describe(error))") }
@@ -1625,7 +1625,7 @@ import IOKit.pwr_mgt
             else if url.isFileURL { source = try? Remux.fileSource(url) }
             else {
                 do { source = try await Remux.httpSource(url, headers: channel.headers,
-                                                         singleConnection: isPanelVOD(channel)) }
+                                                         singleConnection: self?.isPanelVOD(channel) ?? false) }
                 catch {
                     if !Task.isCancelled { Diagnostics.shared.failure("player", "remux link host=\(url.host() ?? "-")", error) }
                     source = nil
