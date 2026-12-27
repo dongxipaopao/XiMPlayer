@@ -2044,7 +2044,7 @@ import IOKit.pwr_mgt
                     self.player.replaceCurrentItem(with: item)
                     if item.duration.isNumeric, releasedPosition.isFinite, releasedPosition > 1 {
                         self.player.seek(to: CMTime(seconds: releasedPosition, preferredTimescale: 600),
-                                         toleranceBefore: .zero, toleranceAfter: .zero, completionHandler: nil)
+                                         toleranceBefore: .zero, toleranceAfter: .zero) { _ in }
                     }
                     self.loading = false
                     self.player.play()
@@ -2927,7 +2927,7 @@ extension PlaybackSession {
                         Task { [weak self] in await self?.restoreSubtitleChoice(queued, channel: next) }
                         if let intro, intro.enabled, intro.introEnd > 0,
                            intro.validationError(duration: queued.duration.seconds) == nil, queued.currentTime().seconds < intro.introEnd {
-                            queued.seek(to: CMTime(seconds: intro.introEnd, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero, completionHandler: nil)
+                            queued.seek(to: CMTime(seconds: intro.introEnd, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero) { _ in }
                             self.upcomingSkippedIntro = true
                         }
                     }
