@@ -1402,7 +1402,7 @@ import IOKit.pwr_mgt
         // A pictured title reopens where it froze, not at its start.
         let resumeAt = played && hasTimeline
             ? (pendingResume ?? player.currentTime().seconds) : nil
-        let reopening: Channel
+        var reopening: Channel
         if let resumeAt, resumeAt.isFinite, resumeAt > 1 {
             reopening = Channel(name: channel.name, group: channel.group, url: channel.url,
                                 logo: channel.logo, headers: channel.headers,
