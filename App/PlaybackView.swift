@@ -1261,7 +1261,9 @@ import IOKit.pwr_mgt
            IPTVVODPlayback.refusedRetry(
                panel: isPanelVOD(current) || IPTVVODPlayback.isPanelLive(url: current.url),
                httpStatus: transfer.httpStatus, ready: lineReadyAt != nil,
-               retries: panelRefusedRetries) {
+               retries: panelRefusedRetries,
+               untriedAlternate: lines.count > 1 && (1..<lines.count).contains {
+                   !triedLines.contains((line + $0) % lines.count) }) {
             panelRefusedRetries += 1
             panelRetryPending = true
             loading = true; error = nil
@@ -1424,7 +1426,15 @@ import IOKit.pwr_mgt
                     // before. A silent line never enters here.
                     var progress = StartProgress(received: 0)
                     var remaining = wait - first
-                    while progress.shouldExtend(received: self.transfer.received) {
+                    // R88: with a fallback ask waiting, a trickling start
+                    // earns one extension round, not eight — R78's eight
+                    // rounds held the loading screen for minutes on a
+                    // line that answered but never pictured, and the
+                    // channel was skipped before the fallback was tried.
+                    // A single ask keeps the full patience.
+                    let maxRounds = multipleLines ? 1 : StartProgress.maxExtensions
+                    while progress.extensions < maxRounds,
+                          progress.shouldExtend(received: self.transfer.received) {
                         if remaining > .zero { try? await Task.sleep(for: remaining) }
                         guard !Task.isCancelled, self.generation == activeGeneration, self.lineReadyAt == nil, self.error == nil else { return }
                         remaining = .seconds(15)
@@ -1759,7 +1769,7 @@ import IOKit.pwr_mgt
                 try? await Task.sleep(for: .milliseconds(500))
                 guard let self, self.generation == active, self.item === item, item.status == .readyToPlay else { return }
                 let video = item.tracks.filter { $0.assetTrack?.mediaType == .video }
-                let drawn = video.contains(where: { $0.isEnabled && $0.currentVideoFrameRate > 0 })
+                let drawn = video.contains(where: { $0.isEnabled && $0.currentVideoFrameRate > 0 }) || self.pictureLayerReady
                 // The rate counts frames drawn, so it reads 0 too for a picture nothing draws (a hidden or minimized
                 // window). Only HEVC is listed without being shown; any other listed picture plays, as before #585.
                 var playsAsListed = false
@@ -1770,10 +1780,15 @@ import IOKit.pwr_mgt
                     // twice a second for a minute was pure heat (R78).
                     listedHEVC = await Self.listedHEVC(video)
                     knownHEVC = listedHEVC
-                    playsAsListed = listedHEVC == false
-                } else if !drawn {
-                    playsAsListed = listedHEVC == false
                 }
+                // R88: only a picture KNOWN to be HEVC is repackaged.
+                // An unknown codec (formats not loaded yet, a frame rate
+                // the covered layer does not report on the phone) was
+                // read as "not playing as listed" and a normal start was
+                // torn down into the repackager after six seconds —
+                // black, then skipped. Unknown keeps watching; the codec
+                // answer lands and only then decides.
+                if !drawn { playsAsListed = listedHEVC != true }
                 guard self.generation == active, self.item === item else { return }
                 // The first frames of a 4K stream land seconds after its sound starts; only a long wait with sound
                 // and no frame is no picture (`SegmentedPictureWatch`). A picture known to be HEVC gets the
@@ -1901,7 +1916,7 @@ import IOKit.pwr_mgt
                 // not a stalled one — it is not cut at the stall limit.
                 let receivingBytes = self.transfer.received > lastReceived
                 lastReceived = max(lastReceived, self.transfer.received)
-                switch budget.tick(playing: state == .playing, waiting: state == .waitingToPlayAtSpecifiedRate, frameDrawn: drawn, trustedWithoutFrames: trusted, stallTicks: stallTicks, receivingBytes: receivingBytes) {
+                switch budget.tick(playing: state == .playing, waiting: state == .waitingToPlayAtSpecifiedRate, frameDrawn: drawn, trustedWithoutFrames: trusted, stallTicks: stallTicks, receivingBytes: receivingBytes, receivingLimit: self.lines.count > 1 ? 160 : PictureWaitBudget.receivingTicks) {
                 case .waiting: continue
                 case .reveal: self.revealPicture(); return
                 case .failNoDrawnFrame where repackaged && budget.played < 40: continue

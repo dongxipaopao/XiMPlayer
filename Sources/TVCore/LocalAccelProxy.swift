@@ -157,7 +157,7 @@ public enum LivePlayback {
     /// picture back; three seconds still rides out a segment hiccup),
     /// 20 s for an on-demand stream not through a loopback accelerator.
     public static func forwardBufferDuration(live: Bool, localProxy: Bool) -> TimeInterval? {
-        localProxy ? nil : live ? 3 : 20
+        localProxy ? nil : live ? 6 : 20
     }
 }
 
@@ -227,8 +227,15 @@ public enum IPTVVODPlayback {
     /// and the channel/title failed while other players, which ask
     /// again, played it. Twice, spaced, and only before the line ever
     /// became ready — a refusal mid-play keeps its existing routes.
-    public static func refusedRetry(panel: Bool, httpStatus: Int?, ready: Bool, retries: Int) -> Bool {
-        panel && httpStatus == 403 && !ready && retries < 2
+    public static func refusedRetry(panel: Bool, httpStatus: Int?, ready: Bool, retries: Int,
+                                    untriedAlternate: Bool = false) -> Bool {
+        // R88: a refusal with an untried fallback ask waiting (the same
+        // address under another name) goes there at once, as apl-tv's
+        // tryNames does — retrying the refused ask twice first held a
+        // black screen while the ask that would play waited. The
+        // spaced same-ask retry remains for the last ask, where an
+        // intermittent 403 sharing page is answered seconds later.
+        panel && httpStatus == 403 && !ready && retries < 2 && !untriedAlternate
     }
 
     /// No HEVC look-ahead for a panel title not already known to carry
@@ -266,9 +273,14 @@ public enum IPTVVODPlayback {
     /// picture shows, then the on-demand buffer is restored for
     /// stall protection (`revealPicture`). Waiting to hold 20 s
     /// ahead held the first picture back on a slow panel.
-    public static func waitsToMinimizeStalling(panelVOD: Bool) -> Bool { !panelVOD }
+    public static func waitsToMinimizeStalling(panelVOD: Bool) -> Bool { true }
     public static func startForwardBuffer(panelVOD: Bool) -> TimeInterval? {
-        panelVOD ? LivePlayback.forwardBufferDuration(live: true, localProxy: false) : nil
+        // R88: a panel movie keeps the system's start wait and buffer.
+        // R78's no-wait + 3 s buffer started titles into a black stall
+        // on the phone (the first picture never landed, the channel
+        // was skipped); apl-tv gives a movie the long start watchdog
+        // (40 s) and lets the player build its buffer.
+        nil
     }
 
     /// The next episode is not queued behind a panel title: queueing

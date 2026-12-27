@@ -178,7 +178,9 @@ import TVCore
     /// the next channel of the same source starts on that route instead
     /// of always route one; a failure walks to the next route and the
     /// one that plays replaces the memory.
-    private static let liveLineKey = "xiLiveLine"
+    // R88: line meanings changed (one m3u8 address, name fallback);
+    // an old remembered index must not start a channel on the wrong ask.
+    private static let liveLineKey = "xiLiveLine2"
     func rememberedLiveLine(source: String) -> Int {
         guard let data = playbackDefaults.data(forKey: Self.liveLineKey),
               let all = try? JSONDecoder().decode([String: Int].self, from: data) else { return 0 }

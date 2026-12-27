@@ -515,19 +515,23 @@ extension HTTPClient {
             }
             rows = gathered
         }
-        // R61: HLS first, always. apl-tv defaults an Xtream account to
-        // MPEG-TS on a TV (its player opens TS) but to m3u8 on iOS
-        // (core.js: liveFormat defaults to m3u8 on iOS/Fire TV/web), because
-        // AVPlayer cannot open a raw TS stream at all — it waits on a black
-        // screen. The old ts-first order, filtered by allowed_output_formats
-        // (often just ["ts"]), left many accounts with no playable line.
-        // The m3u8 line is tried even when the account doesn't list it: most
-        // panels serve it anyway, and it is the only form AVPlayer opens.
-        // Behind it, the same HLS line under VLC's name (apl-tv's first
-        // player name for a panel that refuses the native one), then TS.
+        // R88: one channel, one address. The panel gives only a
+        // stream_id; the play address is ours to spell, and the spelling
+        // is .m3u8, full stop (apl-tv on iOS defaults liveFormat to m3u8;
+        // AVPlayer cannot open a raw .ts at all). R61-R87 spelled three
+        // "routes" (.m3u8, the same under VLC's name, .ts) and rotated
+        // through them on the account's one connection — every rotation
+        // was another open of the same channel, panels refused or held
+        // the connection, and channels went black and were skipped while
+        // other players, opening the one m3u8 address once, played.
+        // Now: the single .m3u8 address, asked under VLC's name first
+        // (apl-tv's first player name; panels that refuse AVPlayer's own
+        // name let it in). The only fallback is the SAME address under
+        // the native name, opened once, only after the first ask has
+        // clearly failed and its connection is let go — no suffix
+        // rotation, no .ts line.
         Diagnostics.shared.record(.info, "xtream",
-            "live lines host=\(server.host() ?? "-") formats=\(formats.joined(separator: ","))")
-        let ordered = ["m3u8", "m3u8-vlc", "ts"]
+            "live m3u8 host=\(server.host() ?? "-") formats=\(formats.joined(separator: ","))")
         var channels: [Channel] = [], seen = Set<String>()
         for row in rows {
             guard let fields = row.object,
@@ -549,16 +553,14 @@ extension HTTPClient {
             }
             var channel = Channel(name: name,
                                   group: groupNames[fields["category_id"]?.string ?? ""] ?? "",
-                                  url: first, logo: logo)
+                                  url: first, logo: logo,
+                                  headers: ["User-Agent": "VLC/3.0.21 LibVLC/3.0.21"])
             channel.guideID = fields["epg_channel_id"]?.string.flatMap { $0.isEmpty ? nil : $0 }
-            for ext in ordered.dropFirst() {
-                if ext == "m3u8-vlc" {
-                    channel.alternates.append(ChannelLine(
-                        url: first, headers: ["User-Agent": "VLC/3.0.21 LibVLC/3.0.21"]))
-                } else if let alternate = line(ext) {
-                    channel.alternates.append(ChannelLine(url: alternate))
-                }
-            }
+            // The one fallback: the same .m3u8 address under the native
+            // name, for a panel that refuses VLC's. Opened only after
+            // the first ask clearly fails (tryNextLine), never rotated
+            // through up front.
+            channel.alternates.append(ChannelLine(url: first))
             channels.append(channel)
         }
         guard !channels.isEmpty || !hidden.isEmpty else { throw TVError.emptyPlaylist }
@@ -884,26 +886,14 @@ actor StalkerSession {
                 + (said.isEmpty ? "" : " (" + String(said.prefix(80)) + ")"))
         }
         let headers = Self.headers(portal: portal, mac: mac)
-        // A raw MPEG-TS live line (extension=ts / .ts) is one AVPlayer cannot
-        // open at all — it waits on a black screen ("the server hasn't
-        // answered"). The same portal serves the channel as HLS when the
-        // extension says m3u8, so that form plays first and the TS line stays
-        // as the other line to fall back on. A video file keeps its own form:
-        // rewriting a movie's extension only breaks its link.
-        var resolved: Channel
-        if type == "itv", let hls = Self.hlsForm(url) {
-            resolved = Channel(name: channel.name, group: channel.group, url: hls,
+        // R88: the address create_link gave, as it stands — no suffix
+        // rewritten, no format rotation (apl-tv plays a portal's link
+        // directly). The only fallback is the same address without the
+        // MAG headers, opened once after a clear failure, for a stream
+        // server that refuses them.
+        var resolved = Channel(name: channel.name, group: channel.group, url: url,
                                logo: channel.logo, headers: headers)
-            // apl-tv plays a portal's live link directly, under the player's
-            // own name; a stream server that refuses the MAG headers gets
-            // that form next, then the portal's TS line as given.
-            resolved.alternates = [ChannelLine(url: hls),
-                                   ChannelLine(url: url, headers: headers)]
-        } else {
-            resolved = Channel(name: channel.name, group: channel.group, url: url,
-                               logo: channel.logo, headers: headers)
-            resolved.alternates = [ChannelLine(url: url)]
-        }
+        resolved.alternates = [ChannelLine(url: url)]
         resolved.guideID = channel.guideID
         Diagnostics.shared.record(.info, "stalker",
             "link resolved host=\(url.host() ?? "-") type=\(type) form=\(resolved.url.pathExtension.isEmpty ? "none" : resolved.url.pathExtension)")

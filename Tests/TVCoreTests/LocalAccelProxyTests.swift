@@ -109,7 +109,7 @@ struct LocalAccelProxyTests {
         #expect(LivePlayback.pictureStallTicks(live: false, hasFallback: false, localProxy: false) == 80)
         // A short three-second forward buffer at a live edge (R76), and
         // no stall-minimising wait holding the first picture back.
-        #expect(LivePlayback.forwardBufferDuration(live: true, localProxy: false) == 3)
+        #expect(LivePlayback.forwardBufferDuration(live: true, localProxy: false) == 6)
         #expect(LivePlayback.forwardBufferDuration(live: true, localProxy: true) == nil)
         #expect(!LivePlayback.waitsToMinimizeStalling(live: true))
         #expect(LivePlayback.waitsToMinimizeStalling(live: false))
@@ -237,9 +237,9 @@ struct LocalAccelProxyTests {
     }
 
     @Test func panelTitleStartsLikeLive() {
-        #expect(!IPTVVODPlayback.waitsToMinimizeStalling(panelVOD: true))
+        #expect(IPTVVODPlayback.waitsToMinimizeStalling(panelVOD: true))
         #expect(IPTVVODPlayback.waitsToMinimizeStalling(panelVOD: false))
-        #expect(IPTVVODPlayback.startForwardBuffer(panelVOD: true) == 3)
+        #expect(IPTVVODPlayback.startForwardBuffer(panelVOD: true) == nil)
         #expect(IPTVVODPlayback.startForwardBuffer(panelVOD: false) == nil)
     }
 
@@ -254,6 +254,7 @@ struct LocalAccelProxyTests {
         #expect(!IPTVVODPlayback.refusedRetry(panel: true, httpStatus: 404, ready: false, retries: 0))
         #expect(!IPTVVODPlayback.refusedRetry(panel: true, httpStatus: nil, ready: false, retries: 0))
         #expect(!IPTVVODPlayback.refusedRetry(panel: false, httpStatus: 403, ready: false, retries: 0))
+        #expect(!IPTVVODPlayback.refusedRetry(panel: true, httpStatus: 403, ready: false, retries: 0, untriedAlternate: true))
     }
 
     /// R76: a live channel whose name says 4K/HEVC opens repackaged

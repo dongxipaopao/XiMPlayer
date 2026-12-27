@@ -34,7 +34,7 @@ public struct PictureWaitBudget {
     /// One tick of the watch. `playing`/`waiting` follow the player's time control; anything else (a pause)
     /// spends nothing. `frameDrawn` is the play-time frame-rate signal. `trustedWithoutFrames` is the HEVC
     /// exception: the caller answers it only when the play budget can trip, so its async check never runs early.
-    public mutating func tick(playing: Bool, waiting: Bool, frameDrawn: Bool, trustedWithoutFrames: Bool, stallTicks: Int = Self.stallTicks, receivingBytes: Bool = false) -> Outcome {
+    public mutating func tick(playing: Bool, waiting: Bool, frameDrawn: Bool, trustedWithoutFrames: Bool, stallTicks: Int = Self.stallTicks, receivingBytes: Bool = false, receivingLimit: Int = Self.receivingTicks) -> Outcome {
         if frameDrawn { return .reveal }
         if playing { played += 1 }
         else if waiting {
@@ -43,7 +43,7 @@ public struct PictureWaitBudget {
             if receivingBytes { receiving += 1; stalled = 0 } else { stalled += 1 }
         } else { return .waiting }
         if played >= Self.playTicks { return trustedWithoutFrames ? .reveal : .failNoDrawnFrame }
-        if stalled >= stallTicks || receiving >= Self.receivingTicks { return .failStalled }
+        if stalled >= stallTicks || receiving >= receivingLimit { return .failStalled }
         return .waiting
     }
 }
