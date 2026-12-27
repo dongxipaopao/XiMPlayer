@@ -10,8 +10,47 @@ struct LiveTVView: View {
     @State private var listName = ""
     @State private var removing: SubscriptionEntry?
     @State private var editingList: LiveListEditTarget?
+    @State private var editingSource: LiveSourceEditTarget?
+    @State private var removingOverride: LiveSourceRemoval?
+    /// R68: this device's edits to sources a configuration lists (a TVBox
+    /// `lives` playlist, a live spider): renamed/repointed/removed here,
+    /// since the configuration itself is not ours to rewrite. A source added
+    /// as its own subscription edits its subscription instead.
+    @State private var overrides: [String: LiveSourceOverride] = [:]
 
-    private var playlists: [LiveSource] { store.subscription?.lives ?? [] }
+    private var playlists: [LiveSource] {
+        (store.subscription?.lives ?? []).filter { overrides[$0.id]?.removed != true }
+    }
+    /// The playlist as edited on this device (its own name/address when the
+    /// viewer changed them in Edit Source); the original keys every saved
+    /// state (hidden, order, the override itself).
+    private func shownPlaylist(_ original: LiveSource) -> LiveSource {
+        guard let edit = overrides[original.id] else { return original }
+        return LiveSource(name: edit.name.flatMap { $0.isEmpty ? nil : $0 } ?? original.name,
+                          url: edit.address.flatMap(URL.init(string:)) ?? original.url,
+                          headers: original.headers, guide: original.guide,
+                          inline: edit.address == nil ? original.inline : nil)
+    }
+    private func shownSite(_ original: Site) -> Site {
+        guard let edit = overrides[spiderID(original)] else { return original }
+        return original.with(name: edit.name, api: edit.api, ext: edit.ext)
+    }
+    private func reloadOverrides() {
+        overrides = LiveSourceOverrideStore.load(defaults: store.playbackDefaults)
+    }
+    /// The subscription a configuration playlist/spider came from, for Refresh.
+    private func containingEntry(playlist original: LiveSource) -> SubscriptionEntry? {
+        store.subscriptions.first { store.documents[$0.address]?.lives.contains { $0.id == original.id } == true }
+    }
+    private func containingEntry(site original: Site) -> SubscriptionEntry? {
+        store.subscriptions.first { store.documents[$0.address]?.sites.contains { $0.key == original.key } == true }
+    }
+    private func refresh(_ entry: SubscriptionEntry?) {
+        Task {
+            if let entry { await store.refreshSubscription(entry) }
+            else { await store.refreshSubscriptions() }
+        }
+    }
 
     /// R32: live-classified spiders (live_all.py and anything moved to live)
     /// belong in the Live section itself, not a category of the on-demand
@@ -20,7 +59,10 @@ struct LiveTVView: View {
     private var spiderSites: [Site] {
         _ = store.liveSiteClassification.revision
         guard let config = store.subscription else { return [] }
-        return config.sites.filter { store.liveSiteClassification.isLive($0, origin: config.origin) }
+        return config.sites.filter {
+            store.liveSiteClassification.isLive($0, origin: config.origin)
+                && overrides[spiderID($0)]?.removed != true
+        }
     }
     private func spiderID(_ site: Site) -> String {
         LiveSiteClassification.identity(site, origin: store.subscription?.origin)
@@ -45,34 +87,48 @@ struct LiveTVView: View {
         setHidden(next)
     }
 
-    /// What a long press on a playlist offers, on every playlist: hide or show it, edit its list
-    /// (R64: every live source, not only an Xtream/Stalker panel/portal), and for one added as a
-    /// subscription of its own also refresh and remove. A TVBox configuration's playlists used to get no menu at all.
-    @ViewBuilder private func playlistMenu(_ source: LiveSource) -> some View {
-        let hidden = hiddenIDs.contains(source.id)
-        Button { toggleHidden(source) } label: {
+    /// R68: every live source long-presses to the same five items, in this
+    /// order — Edit Source first, then the four an own playlist always had
+    /// (Hide/Show, Edit List, Refresh, Remove Playlist). A configuration
+    /// playlist or a live spider refreshes/removes through its override
+    /// instead of a subscription of its own; the menu does not change.
+    @ViewBuilder private func liveSourceMenu(hidden: Bool, edit: @escaping () -> Void,
+                                             toggle: @escaping () -> Void, editList: @escaping () -> Void,
+                                             refresh: @escaping () -> Void, remove: @escaping () -> Void) -> some View {
+        Button(action: edit) { Label(L10n.text("Edit Source"), systemImage: "pencil") }
+            .accessibilityIdentifier("live.source.edit")
+        Button(action: toggle) {
             Label(L10n.text(hidden ? "Show" : "Hide"), systemImage: hidden ? "eye" : "eye.slash")
         }
         .accessibilityIdentifier("live.playlist.hide")
-        Button { editingList = LiveListEditTarget(source: source) } label: {
-            Label(L10n.text("Edit List"), systemImage: "checklist")
-        }
-        .accessibilityIdentifier("live.playlist.editList")
-        if let entry = ownSubscription(source) {
-            // T443: fetch this list again; a failure keeps its last good copy.
-            Button { Task { await store.refreshSubscription(entry) } } label: {
-                Label(L10n.text("Refresh"), systemImage: "arrow.clockwise")
-            }
-            Button(role: .destructive) { removing = entry } label: {
-                Label(L10n.text("Remove Playlist"), systemImage: "trash")
-            }
+        Button(action: editList) { Label(L10n.text("Edit List"), systemImage: "checklist") }
+            .accessibilityIdentifier("live.source.editList")
+        Button(action: refresh) { Label(L10n.text("Refresh"), systemImage: "arrow.clockwise") }
+        Button(role: .destructive, action: remove) {
+            Label(L10n.text("Remove Playlist"), systemImage: "trash")
         }
     }
 
-    @ViewBuilder private func playlistTile(_ source: LiveSource) -> some View {
-        let hidden = hiddenIDs.contains(source.id)
+    @ViewBuilder private func playlistMenu(_ original: LiveSource) -> some View {
+        let shown = shownPlaylist(original)
+        let own = ownSubscription(shown) ?? ownSubscription(original)
+        liveSourceMenu(hidden: hiddenIDs.contains(original.id),
+                       edit: { editingSource = own.map { .own(entry: $0, source: shown) }
+                                   ?? .playlist(original: original, shown: shown) },
+                       toggle: { toggleHidden(original) },
+                       editList: { editingList = LiveListEditTarget(source: shown) },
+                       refresh: { refresh(own ?? containingEntry(playlist: original)) },
+                       remove: {
+                           if let own { removing = own }
+                           else { removingOverride = LiveSourceRemoval(id: original.id, title: title(shown)) }
+                       })
+    }
+
+    @ViewBuilder private func playlistTile(_ original: LiveSource) -> some View {
+        let source = shownPlaylist(original)
+        let hidden = hiddenIDs.contains(original.id)
         if editing {
-            Button { toggleHidden(source) } label: {
+            Button { toggleHidden(original) } label: {
                 LivePlaylistTile(source: source, title: title(source), switchState: !hidden)
             }
             .tileButton()
@@ -85,41 +141,40 @@ struct LiveTVView: View {
                 .disabled(store.liveOpening)
                 .accessibilityIdentifier("live.playlist")
                 .accessibilityValue(L10n.text(hidden ? "Hidden" : "Shown"))
-                .contextMenu { playlistMenu(source) }
+                .contextMenu { playlistMenu(original) }
             #else
             RouteLink { LiveChannelsView(source: source) } label: { LivePlaylistTile(source: source, title: title(source), hidden: hidden) }
                 .tileButton()
                 .accessibilityIdentifier("live.playlist")
                 .accessibilityValue(L10n.text(hidden ? "Hidden" : "Shown"))
-                .contextMenu { playlistMenu(source) }
+                .contextMenu { playlistMenu(original) }
             #endif
         }
     }
 
-    @ViewBuilder private func spiderMenu(_ site: Site) -> some View {
-        let hidden = hiddenIDs.contains(spiderID(site))
-        Button {
-            var next = hiddenIDs
-            if hidden { next.remove(spiderID(site)) } else { next.insert(spiderID(site)) }
-            setHidden(next)
-        } label: { Label(L10n.text(hidden ? "Show" : "Hide"), systemImage: hidden ? "eye" : "eye.slash") }
-        // R64: a live spider (py/cat/TG) edits its groups like every other live source.
-        Button { editingList = .spider(site) } label: {
-            Label(L10n.text("Edit List"), systemImage: "checklist")
-        }
-        .accessibilityIdentifier("live.spider.editList")
-        Button { store.liveSiteClassification.toggle(site, origin: store.subscription?.origin) } label: {
-            Label(L10n.text("Move to On-Demand"), systemImage: "play.rectangle")
-        }
+    @ViewBuilder private func spiderMenu(_ original: Site) -> some View {
+        let shown = shownSite(original)
+        liveSourceMenu(hidden: hiddenIDs.contains(spiderID(original)),
+                       edit: { editingSource = .spider(original: original, shown: shown) },
+                       toggle: {
+                           var next = hiddenIDs
+                           if next.contains(spiderID(original)) { next.remove(spiderID(original)) }
+                           else { next.insert(spiderID(original)) }
+                           setHidden(next)
+                       },
+                       editList: { editingList = .spider(shown) },
+                       refresh: { refresh(containingEntry(site: original)) },
+                       remove: { removingOverride = LiveSourceRemoval(id: spiderID(original), title: shown.name) })
     }
 
-    @ViewBuilder private func spiderTile(_ site: Site) -> some View {
-        let hidden = hiddenIDs.contains(spiderID(site))
+    @ViewBuilder private func spiderTile(_ original: Site) -> some View {
+        let site = shownSite(original)
+        let hidden = hiddenIDs.contains(spiderID(original))
         let source = LiveSource(name: site.name, url: store.subscription?.origin ?? URL(string: "about:blank")!)
         if editing {
             Button {
                 var next = hiddenIDs
-                if hidden { next.remove(spiderID(site)) } else { next.insert(spiderID(site)) }
+                if hidden { next.remove(spiderID(original)) } else { next.insert(spiderID(original)) }
                 setHidden(next)
             } label: { LivePlaylistTile(source: source, title: site.name, switchState: !hidden) }
             .tileButton()
@@ -133,7 +188,7 @@ struct LiveTVView: View {
             .disabled(store.liveOpening)
             .accessibilityIdentifier("live.spider")
             .accessibilityValue(L10n.text(hidden ? "Hidden" : "Shown"))
-            .contextMenu { spiderMenu(site) }
+            .contextMenu { spiderMenu(original) }
             #else
             RouteLink { LiveChannelsView(source: source, site: site) } label: {
                 LivePlaylistTile(source: source, title: site.name, hidden: hidden)
@@ -141,7 +196,7 @@ struct LiveTVView: View {
             .tileButton()
             .accessibilityIdentifier("live.spider")
             .accessibilityValue(L10n.text(hidden ? "Hidden" : "Shown"))
-            .contextMenu { spiderMenu(site) }
+            .contextMenu { spiderMenu(original) }
             #endif
         }
     }
@@ -170,7 +225,7 @@ struct LiveTVView: View {
 
     /// The playlists with the ones added since last time first; the rest keep the order they had.
     private var ordered: [LiveSource] {
-        let all = store.subscription?.lives ?? []
+        let all = playlists
         let known = UserDefaults.standard.stringArray(forKey: Self.orderKey) ?? []
         guard !known.isEmpty else { return all }
         let fresh = all.filter { !known.contains($0.id) }
@@ -240,21 +295,40 @@ struct LiveTVView: View {
         .task(id: (store.subscription?.lives ?? []).map(\.id)) { remember() }
         .tabTitle(L10n.text("Live TV"))
         .sheet(isPresented: $adding) {
-            AddLivePlaylistSheet { target in
+            AddLivePlaylistSheet(onAdded: { target in
                 // Loaded, and the list editor was left on: pop it now, as XiTV does —
                 // for every live source, an ordinary M3U/TXT playlist included (R65:
                 // only an Xtream/Stalker account used to pop it, so a plain playlist
                 // like ilook's never showed the editor after adding).
                 if let target { editingList = target }
-            }
+            })
             .environment(store)
         }
         .sheet(item: $editingList) { target in
             EditLiveListSheet(target: target).environment(store)
         }
+        .sheet(item: $editingSource) { target in
+            AddLivePlaylistSheet(editing: target, onSaved: { reloadOverrides() }).environment(store)
+        }
+        .onAppear { reloadOverrides() }
         .confirmationDialog(removing.map { L10n.text("Remove the playlist %@?", $0.title) } ?? "",
                             isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }), titleVisibility: .visible) {
             Button(L10n.text("Remove Playlist"), role: .destructive) { if let removing { store.removeSubscription(removing) } }
+            Button(L10n.text("Cancel"), role: .cancel) {}
+        } message: {
+            Text(L10n.text("It was added as a subscription of its own, so the subscription is removed too."))
+        }
+        .confirmationDialog(removingOverride.map { L10n.text("Remove the playlist %@?", $0.title) } ?? "",
+                            isPresented: Binding(get: { removingOverride != nil },
+                                                 set: { if !$0 { removingOverride = nil } }), titleVisibility: .visible) {
+            Button(L10n.text("Remove Playlist"), role: .destructive) {
+                if let removal = removingOverride {
+                    var edit = overrides[removal.id] ?? LiveSourceOverride()
+                    edit.removed = true
+                    LiveSourceOverrideStore.set(edit, for: removal.id, defaults: store.playbackDefaults)
+                    reloadOverrides()
+                }
+            }
             Button(L10n.text("Cancel"), role: .cancel) {}
         } message: {
             Text(L10n.text("It was added as a subscription of its own, so the subscription is removed too."))
@@ -1130,20 +1204,65 @@ extension IPTVSource: Identifiable {
 struct AddLivePlaylistSheet: View {
     @Environment(Store.self) private var store
     @Environment(\.dismiss) private var dismiss
+    /// R68: nil adds a source; a target edits that source in this same form,
+    /// prefilled with its current parameters. Cancel changes nothing; Save
+    /// persists and the source loads by the new parameters from then on.
+    var editing: LiveSourceEditTarget? = nil
     var onAdded: (LiveListEditTarget?) -> Void = { _ in }
-    @State private var kind = 0   // 0 address, 1 Xtream, 2 Stalker
-    @State private var address = ""
-    @State private var server = ""
-    @State private var username = ""
-    @State private var password = ""
-    @State private var mac = ""
-    @State private var name = ""
-    @State private var live = true
-    @State private var movies = true
-    @State private var series = true
-    @State private var editList = true
-    @State private var listPassword = "0000"
+    var onSaved: () -> Void = {}
+    @State private var kind: Int   // 0 address, 1 Xtream, 2 Stalker, 3 live spider (edit only)
+    @State private var address: String
+    @State private var server: String
+    @State private var username: String
+    @State private var password: String
+    @State private var mac: String
+    @State private var name: String
+    @State private var ext: String
+    @State private var live: Bool
+    @State private var movies: Bool
+    @State private var series: Bool
+    @State private var editList: Bool
+    @State private var listPassword: String
     @State private var busy = false
+    @State private var saveError: String?
+
+    init(editing: LiveSourceEditTarget? = nil,
+         onAdded: @escaping (LiveListEditTarget?) -> Void = { _ in },
+         onSaved: @escaping () -> Void = {}) {
+        self.editing = editing; self.onAdded = onAdded; self.onSaved = onSaved
+        var kind = 0, address = "", server = "", username = "", password = "", mac = "", name = "", ext = ""
+        var options = IPTVSource.Options()
+        let editedSource: LiveSource? = switch editing {
+        case .own(_, let source), .playlist(_, let source): source
+        case .spider, nil: nil
+        }
+        if case .own(let entry, _) = editing { name = entry.name }
+        if let source = editedSource {
+            if editing?.isOwn != true { name = source.name }
+            if let iptv = IPTVSource.parse(source.url) {
+                options = iptv.options
+                switch iptv {
+                case .xtream(let host, let user, let pass, _):
+                    kind = 1; server = host.absoluteString; username = user; password = pass
+                case .stalker(let portal, let addressMAC, _):
+                    kind = 2; server = portal.absoluteString; mac = addressMAC
+                }
+            } else {
+                address = source.url.absoluteString
+            }
+        }
+        if case .spider(_, let site) = editing {
+            kind = 3; name = site.name; address = site.api
+            ext = site.raw["ext"]?.string ?? ""
+        }
+        _kind = State(initialValue: kind); _address = State(initialValue: address)
+        _server = State(initialValue: server); _username = State(initialValue: username)
+        _password = State(initialValue: password); _mac = State(initialValue: mac)
+        _name = State(initialValue: name); _ext = State(initialValue: ext)
+        _live = State(initialValue: options.live); _movies = State(initialValue: options.movies)
+        _series = State(initialValue: options.series); _editList = State(initialValue: options.editList)
+        _listPassword = State(initialValue: options.listPassword)
+    }
 
     private var options: IPTVSource.Options {
         var options = IPTVSource.Options()
@@ -1170,7 +1289,7 @@ struct AddLivePlaylistSheet: View {
     }
     private var canAdd: Bool {
         guard !busy, !store.importing else { return false }
-        if kind == 0 { return !address.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        if kind == 0 || kind == 3 { return !address.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
         return iptv != nil
     }
 
@@ -1178,12 +1297,25 @@ struct AddLivePlaylistSheet: View {
         NavigationStack {
             Form {
                 Section {
-                    Picker(L10n.text("Type"), selection: $kind) {
-                        Text(L10n.text("Playlist Address")).tag(0)
-                        Text("Xtream").tag(1)
-                        Text("Stalker").tag(2)
-                    }.pickerStyle(.segmented).labelsHidden()
-                    if kind == 0 {
+                    if kind != 3 {
+                        Picker(L10n.text("Type"), selection: $kind) {
+                            Text(L10n.text("Playlist Address")).tag(0)
+                            Text("Xtream").tag(1)
+                            Text("Stalker").tag(2)
+                        }.pickerStyle(.segmented).labelsHidden()
+                    }
+                    if kind == 3 {
+                        TextField("https://…", text: $address)
+                            .autocorrectionDisabled()
+                            #if !os(tvOS)
+                            .textInputAutocapitalization(.never).keyboardType(.URL)
+                            #endif
+                        TextField("ext", text: $ext)
+                            .autocorrectionDisabled()
+                            #if !os(tvOS)
+                            .textInputAutocapitalization(.never)
+                            #endif
+                    } else if kind == 0 {
                         TextField("https://…", text: $address)
                             .autocorrectionDisabled()
                             #if !os(tvOS)
@@ -1215,12 +1347,12 @@ struct AddLivePlaylistSheet: View {
                     }
                     TextField(L10n.text("Name (optional)"), text: $name)
                 } footer: {
-                    if let error = store.importError { Text(error).foregroundStyle(Brand.amber) }
+                    if let error = saveError ?? store.importError { Text(error).foregroundStyle(Brand.amber) }
                     else {
                         Text(L10n.text("An M3U or TXT playlist, a TVBox subscription with live playlists, or an Xtream get.php link."))
                     }
                 }
-                Section {
+                if kind != 3 { Section {
                     Toggle(L10n.text("Live"), isOn: $live)
                     Toggle(L10n.text("Movies"), isOn: $movies)
                     Toggle(L10n.text("Series"), isOn: $series)
@@ -1237,9 +1369,9 @@ struct AddLivePlaylistSheet: View {
                     }
                 } footer: {
                     Text(L10n.text("Unchecked kinds are not loaded. A password-protected list is pulled with the list password."))
-                }
+                } }
             }
-            .navigationTitle(L10n.text("Add Live Playlist"))
+            .navigationTitle(L10n.text(editing == nil ? "Add Live Playlist" : "Edit Source"))
             #if !os(tvOS)
             .navigationBarTitleDisplayMode(.inline)
             #endif
@@ -1249,7 +1381,8 @@ struct AddLivePlaylistSheet: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     if busy || store.importing { ProgressView() }
-                    else { Button(L10n.text("Add"), action: add).fontWeight(.semibold).disabled(!canAdd) }
+                    else if editing == nil { Button(L10n.text("Add"), action: add).fontWeight(.semibold).disabled(!canAdd) }
+                    else { Button(L10n.text("Save"), action: save).fontWeight(.semibold).disabled(!canAdd) }
                 }
             }
         }
@@ -1280,6 +1413,87 @@ struct AddLivePlaylistSheet: View {
                 } else { target = nil }
                 dismiss()
                 onAdded(target)
+            }
+        }
+    }
+    /// R68: save the edited parameters. An own source rewrites its
+    /// subscription (the new address must load, as a changed subscription
+    /// address always had to; nothing changes when it does not). A
+    /// configuration playlist/spider saves this device's override. Either
+    /// way the edit-list hidden groups follow the source to its new
+    /// identity, so a group switched off stays off after the edit.
+    private func save() {
+        guard canAdd, let editing else { return }
+        busy = true; saveError = nil
+        let typedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        Task {
+            defer { busy = false }
+            switch editing {
+            case .own(let entry, let source):
+                let typed = iptv?.address.absoluteString
+                    ?? address.trimmingCharacters(in: .whitespacesAndNewlines)
+                if typed != entry.address {
+                    if let failure = await store.changeSubscriptionAddress(entry, to: typed) {
+                        saveError = failure; return
+                    }
+                    if let moved = store.documents[typed]?.lives.first {
+                        preserveEditState(from: source, to: moved)
+                    }
+                }
+                if let current = store.subscriptions.first(where: { $0.address == typed }) {
+                    store.renameSubscription(current, to: typedName)
+                }
+            case .playlist(let original, let shown):
+                let typed = iptv?.address.absoluteString
+                    ?? address.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard let url = URL(string: typed) ?? (try? WebAddress.resolve(typed: typed)) else {
+                    saveError = TVError.invalidURL.errorDescription; return
+                }
+                var edit = LiveSourceOverrideStore.load(defaults: store.playbackDefaults)[original.id]
+                    ?? LiveSourceOverride()
+                edit.name = typedName.isEmpty ? nil : typedName
+                edit.address = url.absoluteString
+                LiveSourceOverrideStore.set(edit, for: original.id, defaults: store.playbackDefaults)
+                preserveEditState(from: shown, to: LiveSource(name: edit.name ?? original.name, url: url,
+                                                              headers: original.headers, guide: original.guide))
+            case .spider(let original, let shown):
+                let origin = store.subscription?.origin
+                var edit = LiveSourceOverrideStore.load(defaults: store.playbackDefaults)[
+                    LiveSiteClassification.identity(original, origin: origin)] ?? LiveSourceOverride()
+                edit.name = typedName.isEmpty ? nil : typedName
+                edit.api = address.trimmingCharacters(in: .whitespacesAndNewlines)
+                edit.ext = ext
+                LiveSourceOverrideStore.set(edit, for: LiveSiteClassification.identity(original, origin: origin),
+                                            defaults: store.playbackDefaults)
+                let moved = shown.with(name: edit.name, api: edit.api, ext: edit.ext)
+                let oldGroups = LiveGroupEditStore.hiddenGroups(
+                    for: LiveSiteClassification.identity(shown, origin: origin), defaults: store.playbackDefaults)
+                if !oldGroups.isEmpty {
+                    LiveGroupEditStore.setHiddenGroups(
+                        oldGroups, for: LiveSiteClassification.identity(moved, origin: origin),
+                        defaults: store.playbackDefaults)
+                }
+            }
+            onSaved()
+            dismiss()
+        }
+    }
+
+    /// The edit-list state (hidden groups, panel/portal hidden lists) and the
+    /// tile's hidden/order place follow a source whose identity the edit
+    /// changed, so nothing the viewer switched off comes back.
+    private func preserveEditState(from old: LiveSource, to new: LiveSource) {
+        guard old.id != new.id else { return }
+        let groups = LiveGroupEditStore.hiddenGroups(for: old.id, defaults: store.playbackDefaults)
+        if !groups.isEmpty {
+            LiveGroupEditStore.setHiddenGroups(groups, for: new.id, defaults: store.playbackDefaults)
+        }
+        let lists = IPTVEditStore.hidden(for: old.url.absoluteString)
+        if !lists.isEmpty { IPTVEditStore.setHidden(lists, for: new.url.absoluteString) }
+        for key in ["liveHiddenPlaylists", "livePlaylistOrder"] {
+            if var ids = UserDefaults.standard.stringArray(forKey: key), let at = ids.firstIndex(of: old.id) {
+                ids[at] = new.id
+                UserDefaults.standard.set(ids, forKey: key)
             }
         }
     }
@@ -1481,5 +1695,54 @@ enum LiveGroupEditStore {
         entry.groups = groups
         entries[id] = (entry.channels.isEmpty && entry.groups.isEmpty) ? nil : entry
         if let data = try? JSONEncoder().encode(entries) { defaults.set(data, forKey: key) }
+    }
+}
+
+/// R68: what Edit Source is editing — a source added as its own
+/// subscription (its entry is rewritten), or one a configuration lists
+/// (this device's override is saved; `shown` is the source as edited so
+/// far, `original` the configuration's own, keying the override).
+enum LiveSourceEditTarget: Identifiable {
+    case own(entry: SubscriptionEntry, source: LiveSource)
+    case playlist(original: LiveSource, shown: LiveSource)
+    case spider(original: Site, shown: Site)
+    var isOwn: Bool { if case .own = self { return true }; return false }
+    var id: String {
+        switch self {
+        case .own(let entry, _): return "own:" + entry.address
+        case .playlist(let original, _): return "playlist:" + original.id
+        case .spider(let original, _): return "spider:" + original.key
+        }
+    }
+}
+
+/// A configuration source the viewer removed from the Live section on this
+/// device (the configuration itself is untouched).
+struct LiveSourceRemoval: Identifiable {
+    let id: String
+    let title: String
+}
+
+/// R68: this device's edit of a configuration live source. Only the fields
+/// the viewer changed are kept; the rest stays the configuration's, so a
+/// refreshed configuration still flows through underneath.
+struct LiveSourceOverride: Codable, Equatable {
+    var name: String? = nil
+    var address: String? = nil
+    var api: String? = nil
+    var ext: String? = nil
+    var removed = false
+}
+
+enum LiveSourceOverrideStore {
+    private static let key = "liveSourceOverrides"
+    static func load(defaults: UserDefaults) -> [String: LiveSourceOverride] {
+        guard let data = defaults.data(forKey: key) else { return [:] }
+        return (try? JSONDecoder().decode([String: LiveSourceOverride].self, from: data)) ?? [:]
+    }
+    static func set(_ edit: LiveSourceOverride, for id: String, defaults: UserDefaults) {
+        var all = load(defaults: defaults)
+        all[id] = edit
+        if let data = try? JSONEncoder().encode(all) { defaults.set(data, forKey: key) }
     }
 }

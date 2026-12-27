@@ -175,6 +175,18 @@ public struct Site: Identifiable, Codable, Hashable, Sendable {
     /// What a type 3 api that names no kind of file turned out to hold; see `Subscription.sniffingScripts`.
     public var detectedRuntime: SourceRuntime? = nil
     public var id: String { key }
+    /// R68: this source with the viewer's edited name/api/ext (Edit Source on
+    /// a live spider a configuration lists); nil keeps the configured value.
+    public func with(name: String?, api: String?, ext: String?) -> Site {
+        var raw = raw
+        if let name, !name.isEmpty { raw["name"] = .string(name) }
+        if let api, !api.isEmpty { raw["api"] = .string(api) }
+        if let ext { raw["ext"] = .string(ext) }
+        var site = Site(key: key, name: name.flatMap { $0.isEmpty ? nil : $0 } ?? self.name,
+                        type: type, api: api.flatMap { $0.isEmpty ? nil : $0 } ?? self.api, raw: raw)
+        site.provenance = provenance; site.detectedRuntime = detectedRuntime
+        return site
+    }
     public var native: Bool { (type == 1 || type == 4) && !missingAPI }
     /// Merged subscriptions sometimes carry entries with an empty api; they cannot run anywhere.
     private var missingAPI: Bool { api.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }

@@ -1614,7 +1614,13 @@ import TVCore
         defer { importing = false }
         let url: URL, value: Subscription
         do {
-            url = try WebAddress.resolve(typed: text)
+            // R68: an Xtream/Stalker account address (Edit Source) reads as
+            // the account, exactly as importing one does.
+            if let iptv = URL(string: text).flatMap(IPTVSource.parse) {
+                url = iptv.address
+            } else {
+                url = try WebAddress.resolve(typed: text)
+            }
             guard url.absoluteString != entry.address else { return nil }
             guard !subscriptions.contains(where: { $0.address == url.absoluteString }) else {
                 return L10n.text("Another subscription already uses this address.")
