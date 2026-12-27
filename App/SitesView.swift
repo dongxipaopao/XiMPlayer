@@ -1747,6 +1747,10 @@ struct SiteBrowseView: View {
     /// Picks another source without leaving the page; nil for a folder's page.
     var switcher: ((Site) -> Void)? = nil
     @State private var switching = false
+    /// A live source's titles (TV点播): 电影 or 剧集, chosen by the two buttons before 刷视频; a page opens on
+    /// 电影. One entry per source — the kind is a filter on this page, never a second entry. Other sources
+    /// have no such buttons and never read this.
+    @State private var iptvSeries = false
     @Environment(\.inDiscover) private var inDiscover
     #if os(tvOS)
     /// Apple TV opens on the first cover (`.defaultFocus`), not the source's name above it.
@@ -1784,6 +1788,7 @@ struct SiteBrowseView: View {
                     .accessibilityValue(site.name)
                     .accessibilityIdentifier("discover.source")
                     if showsSwipeButton, folder == nil {
+                        iptvKindButtons
                         SwipeVideoButton(site: site, origin: origin).environment(store).glassPill()
                             .onMoveCommand { direction in if direction == .right, !tvMagnifierHidden { magnifierGate.enter() } }
                     }
@@ -1815,6 +1820,7 @@ struct SiteBrowseView: View {
                             .onMoveCommand(perform: showsSwipeButton || tvMagnifierHidden ? nil : { direction in if direction == .right { magnifierGate.enter() } })
                     }
                     if showsSwipeButton, folder == nil {
+                        iptvKindButtons
                         SwipeVideoButton(site: site, origin: origin).environment(store).glassPill()
                             .onMoveCommand { direction in if direction == .right, !tvMagnifierHidden { magnifierGate.enter() } }
                     }
@@ -2205,6 +2211,7 @@ struct SiteBrowseView: View {
                         PosterLayoutButton(site: site, origin: origin).environment(store)
                     }
                     if !isIndex && !site.isCloudFiles && !site.isPanSou {
+                        iptvKindButtons
                         SwipeVideoButton(site: site, origin: origin).environment(store)
                     }
                 }
@@ -2269,16 +2276,57 @@ struct SiteBrowseView: View {
         !showsBilibiliTVSpace
         #endif
     }
+    /// The categories the bar shows: on a live source's page only the chosen kind's (电影 `m:` / 剧集 `s:`).
+    private var shownCategories: [Category] {
+        guard site.isIPTV else { return browser.categories }
+        return browser.categories.filter { $0.id.hasPrefix(iptvSeries ? "s:" : "m:") }
+    }
+    /// 电影 / 剧集, immediately before 刷视频, only on a live source's title page. Choosing one shows that
+    /// kind's categories and opens its first; opening the page is already on 电影 (the home list is the
+    /// first movie category), so 电影 needs no reload until 剧集 has been shown.
+    @ViewBuilder private var iptvKindButtons: some View {
+        if site.isIPTV, folder == nil {
+            iptvKindButton(series: false)
+            iptvKindButton(series: true)
+        }
+    }
+    private func iptvKindButton(series: Bool) -> some View {
+        Button {
+            guard iptvSeries != series else { return }
+            iptvSeries = series
+            query = ""
+            if let first = browser.categories.first(where: { $0.id.hasPrefix(series ? "s:" : "m:") }) {
+                startRequest { await browser.load(.list(category: first.id, query: "", page: 1), client: client) }
+            }
+        } label: {
+            Text(L10n.text(series ? "Series" : "Movies"))
+                #if !os(tvOS)
+                .fontWeight(iptvSeries == series ? .semibold : .regular)
+                .foregroundStyle(iptvSeries == series ? Color.accentColor : Color.primary)
+                #endif
+        }
+        #if os(tvOS)
+        .glassPill(selected: iptvSeries == series)
+        #endif
+        .accessibilityIdentifier(series ? "site.iptv.series" : "site.iptv.movies")
+        .accessibilityAddTraits(iptvSeries == series ? .isSelected : [])
+    }
     private var categoryBar: some View {
         ChipRow {
             GlassGroup(spacing: 8) {
                 HStack(spacing: 8) {
                     let homeSelected = browser.query.isEmpty && browser.category.isEmpty
-                    chipFocus(Chip(title: L10n.text("Recommendations"), selected: homeSelected) { query = ""; startRequest { await home() } },
-                              homeSelected ? "site.chip.selected" : "site.chip.home")
-                    ForEach(browser.categories) { item in
-                        let isSelected = browser.query.isEmpty && browser.category == item.id
-                        chipFocus(Chip(title: item.name, selected: isSelected) {
+                    if !site.isIPTV {
+                        chipFocus(Chip(title: L10n.text("Recommendations"), selected: homeSelected) { query = ""; startRequest { await home() } },
+                                  homeSelected ? "site.chip.selected" : "site.chip.home")
+                    }
+                    ForEach(shownCategories) { item in
+                        // A live source opens on 电影: its home list is the first movie category, shown selected.
+                        let isSelected = browser.query.isEmpty && (browser.category == item.id
+                            || (site.isIPTV && homeSelected && !iptvSeries && item.id == shownCategories.first?.id))
+                        let title = site.isIPTV ? item.name
+                            .replacingOccurrences(of: "电影 · ", with: "").replacingOccurrences(of: "剧集 · ", with: "") : item.name
+                        chipFocus(Chip(title: title, selected: isSelected) {
                             query = ""
                             let filters = CategoryFilter.initialChoices(item.filters)
                             startRequest { await browser.load(.list(category: item.id, query: "", page: 1, filters: filters), client: client) }
