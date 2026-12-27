@@ -221,12 +221,19 @@ struct LocalAccelProxyTests {
     /// twice; anything else keeps its existing route.
     @Test func startWithBytesArrivingIsNotCut() {
         var progress = StartProgress(received: 0)
-        #expect(progress.shouldExtend(received: 1_000_000))
-        #expect(progress.shouldExtend(received: 2_000_000))
-        #expect(!progress.shouldExtend(received: 2_000_000))
+        var extended = progress.shouldExtend(received: 1_000_000)
+        #expect(extended)
+        extended = progress.shouldExtend(received: 2_000_000)
+        #expect(extended)
+        extended = progress.shouldExtend(received: 2_000_000)
+        #expect(!extended)
         var trickle = StartProgress(received: 0)
-        for i in 1...StartProgress.maxExtensions { #expect(trickle.shouldExtend(received: Int64(i))) }
-        #expect(!trickle.shouldExtend(received: 999_999))
+        for i in 1...StartProgress.maxExtensions {
+            extended = trickle.shouldExtend(received: Int64(i))
+            #expect(extended)
+        }
+        extended = trickle.shouldExtend(received: 999_999)
+        #expect(!extended)
     }
 
     @Test func panelTitleStartsLikeLive() {

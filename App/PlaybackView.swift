@@ -1404,11 +1404,12 @@ import IOKit.pwr_mgt
                 ? IPTVVODPlayback.startWait(panelVOD: true, hasMultipleLines: multipleLines, localProxy: localProxy)
                 : LivePlayback.startWait(live: liveSource, hasMultipleLines: multipleLines, localProxy: localProxy),
                 liveSource ? startTimeout + 5 : 0))
+            let timeout = startTimeout
             lineWatch = Task { [weak self] in
                 // A source that never sends a byte (the host doesn't answer) gives way at the silent check; one that has
                 // started sending gets the full wait. With no next line and no other source either, the wait ends in
                 // an error the viewer can retry or leave from, never in "still connecting" forever (tvbox 玩偶).
-                let first = Duration.seconds(liveSource && !localProxy ? startTimeout
+                let first = Duration.seconds(liveSource && !localProxy ? timeout
                     : panelVOD
                     ? IPTVVODPlayback.startSilentCheck(panelVOD: true, hasMultipleLines: multipleLines, localProxy: localProxy)
                     : LivePlayback.startSilentCheck(live: liveSource, hasMultipleLines: multipleLines, localProxy: localProxy))
@@ -1518,8 +1519,8 @@ import IOKit.pwr_mgt
                 // sharing page (R75) is asked once more, spaced, before
                 // falling back to a direct open that would play a 4K
                 // channel as sound alone.
-                if remuxed == nil, let openError, IPTVVODPlayback.isPanelLive(url: address),
-                   Self.httpStatus(openError) == 403 {
+                if remuxed == nil, let firstError = openError, IPTVVODPlayback.isPanelLive(url: address),
+                   Self.httpStatus(firstError) == 403 {
                     try? await Task.sleep(for: .seconds(2.5))
                     guard self.generation == activeGeneration, !Task.isCancelled else { return }
                     do { remuxed = try await HLSRemux.open(address, headers: channel.headers, hevcOnly: true); openError = nil }
@@ -2026,9 +2027,9 @@ import IOKit.pwr_mgt
             var openError: Error?
             do { remuxed = try await HLSRemux.open(url, headers: channel.headers) }
             catch { openError = error }
-            if remuxed == nil, let openError,
+            if remuxed == nil, let firstError = openError,
                IPTVVODPlayback.isPanelLive(url: url) || self?.isPanelVOD(channel) == true,
-               Self.httpStatus(openError) == 403 {
+               Self.httpStatus(firstError) == 403 {
                 try? await Task.sleep(for: .seconds(2.5))
                 do { remuxed = try await HLSRemux.open(url, headers: channel.headers); openError = nil }
                 catch { openError = error }
