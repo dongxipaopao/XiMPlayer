@@ -2277,7 +2277,7 @@ struct SiteBrowseView: View {
         #endif
     }
     /// The categories the bar shows: on a live source's page only the chosen kind's (电影 `m:` / 剧集 `s:`).
-    private var shownCategories: [Category] {
+    private var shownCategories: [TVCore.Category] {
         guard site.isIPTV else { return browser.categories }
         return browser.categories.filter { $0.id.hasPrefix(iptvSeries ? "s:" : "m:") }
     }
@@ -2311,8 +2311,23 @@ struct SiteBrowseView: View {
         .accessibilityIdentifier(series ? "site.iptv.series" : "site.iptv.movies")
         .accessibilityAddTraits(iptvSeries == series ? .isSelected : [])
     }
+    /// A live source opens on 电影: its home list is the first movie category, shown selected.
+    private func chipSelected(_ item: TVCore.Category, firstShownID: String?) -> Bool {
+        guard browser.query.isEmpty else { return false }
+        if browser.category == item.id { return true }
+        return site.isIPTV && browser.category.isEmpty && !iptvSeries && item.id == firstShownID
+    }
+    private func chipTitle(_ item: TVCore.Category) -> String {
+        guard site.isIPTV else { return item.name }
+        for prefix in ["电影 · ", "剧集 · "] where item.name.hasPrefix(prefix) {
+            return String(item.name.dropFirst(prefix.count))
+        }
+        return item.name
+    }
     private var categoryBar: some View {
-        ChipRow {
+        let shown = shownCategories
+        let firstShownID = shown.first?.id
+        return ChipRow {
             GlassGroup(spacing: 8) {
                 HStack(spacing: 8) {
                     let homeSelected = browser.query.isEmpty && browser.category.isEmpty
@@ -2320,13 +2335,9 @@ struct SiteBrowseView: View {
                         chipFocus(Chip(title: L10n.text("Recommendations"), selected: homeSelected) { query = ""; startRequest { await home() } },
                                   homeSelected ? "site.chip.selected" : "site.chip.home")
                     }
-                    ForEach(shownCategories) { item in
-                        // A live source opens on 电影: its home list is the first movie category, shown selected.
-                        let isSelected = browser.query.isEmpty && (browser.category == item.id
-                            || (site.isIPTV && homeSelected && !iptvSeries && item.id == shownCategories.first?.id))
-                        let title = site.isIPTV ? item.name
-                            .replacingOccurrences(of: "电影 · ", with: "").replacingOccurrences(of: "剧集 · ", with: "") : item.name
-                        chipFocus(Chip(title: title, selected: isSelected) {
+                    ForEach(shown) { item in
+                        let isSelected = chipSelected(item, firstShownID: firstShownID)
+                        chipFocus(Chip(title: chipTitle(item), selected: isSelected) {
                             query = ""
                             let filters = CategoryFilter.initialChoices(item.filters)
                             startRequest { await browser.load(.list(category: item.id, query: "", page: 1, filters: filters), client: client) }
