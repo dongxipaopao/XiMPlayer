@@ -1560,9 +1560,38 @@ struct EditLiveListSheet: View {
     @State private var showsHidden = true
     @State private var loading = true
     @State private var error: String?
+    /// R74: which kind of list is being edited. A panel/portal's live
+    /// groups, movie categories and series categories used to run on in one
+    /// long list; the filter row above the list picks one kind at a time.
+    @State private var kind: Kind = .live
 
+    enum Kind: String, CaseIterable {
+        case live, movie, series
+        var title: String {
+            switch self {
+            case .live: L10n.text("Live")
+            case .movie: L10n.text("Movies")
+            case .series: L10n.text("Series")
+            }
+        }
+        func matches(_ id: String) -> Bool {
+            switch self {
+            case .live: id.hasPrefix("live:")
+            case .movie: id.hasPrefix("m:")
+            case .series: id.hasPrefix("s:")
+            }
+        }
+    }
+
+    /// The kinds this source actually offers, in filter-row order.
+    private var kinds: [Kind] {
+        Kind.allCases.filter { kind in rows.contains { kind.matches($0.id) } }
+    }
+    private var filteredRows: [IPTVSource.ListRow] {
+        rows.filter { kind.matches($0.id) }
+    }
     private var shownRows: [IPTVSource.ListRow] {
-        showsHidden ? rows : rows.filter { !hidden.contains($0.id) }
+        showsHidden ? filteredRows : filteredRows.filter { !hidden.contains($0.id) }
     }
 
     /// Every change is saved at once, so leaving with Menu (not only Done)
@@ -1601,47 +1630,42 @@ struct EditLiveListSheet: View {
         }
     }
 
+    /// The 直播 / 电影 / 剧集 filter row above the first list (R74), only
+    /// when the source offers more than one kind.
+    @ViewBuilder private var filterRow: some View {
+        if kinds.count > 1 {
+            HStack(spacing: 16) {
+                ForEach(kinds, id: \.self) { option in
+                    EditListChip(title: option.title, selected: kind == option) { kind = option }
+                }
+                Spacer()
+            }
+        }
+    }
+
+    /// Hide All / Show All act on the kind being edited (R74), so trimming
+    /// the movie categories never switches the live groups off with them.
+    private func hideAll() { setHidden(hidden.union(filteredRows.map(\.id))) }
+    private func showAll() { setHidden(hidden.subtracting(filteredRows.map(\.id))) }
+
     var body: some View {
         NavigationStack {
-            Form {
+            VStack(alignment: .leading, spacing: 20) {
+                filterRow
+                    .padding(.horizontal, 40).padding(.top, 24)
                 if loading {
                     HStack { ProgressView(); Text(L10n.text("Loading channels…")) }
+                        .padding(.horizontal, 40)
+                    Spacer()
                 } else if let error {
-                    Text(error).foregroundStyle(Brand.amber)
+                    Text(error).foregroundStyle(Brand.amber).padding(.horizontal, 40)
+                    Spacer()
                 } else {
-                    // R54: the first three controls are each their own row.
-                    // Hide All and Show All used to share one HStack row,
-                    // which tvOS merges into a single focus row — neither
-                    // button could be reached or clicked, so a huge list
-                    // could never be trimmed and the channels froze.
-                    Section {
-                        Button { setHidden(Set(rows.map(\.id))) } label: {
-                            Label(L10n.text("Hide All"), systemImage: "eye.slash")
-                        }
-                        Button { setHidden([]) } label: {
-                            Label(L10n.text("Show All"), systemImage: "eye")
-                        }
-                        Toggle(isOn: $showsHidden) {
-                            Label(L10n.text(showsHidden ? "Hide Hidden Playlists" : "Show Hidden Playlists"),
-                                  systemImage: showsHidden ? "eye" : "eye.slash")
-                        }
-                    }
-                    Section {
-                        if rows.isEmpty {
-                            Text(L10n.text("No Matching Channels")).foregroundStyle(.secondary)
-                        }
-                        ForEach(shownRows) { row in
-                            Toggle(row.title, isOn: Binding(
-                                get: { !hidden.contains(row.id) },
-                                set: { shown in
-                                    var next = hidden
-                                    if shown { next.remove(row.id) } else { next.insert(row.id) }
-                                    setHidden(next)
-                                }))
-                        }
-                    } footer: {
-                        Text(L10n.text("Hidden lists are not shown, and refresh only reads the shown ones."))
-                    }
+                    #if os(tvOS)
+                    tvContent
+                    #else
+                    formContent
+                    #endif
                 }
             }
             .navigationTitle(L10n.text("Edit List"))
@@ -1654,6 +1678,15 @@ struct EditLiveListSheet: View {
                 }
             }
         }
+        // R74: a bigger popup, with margin left around it — the lists are
+        // long and the old sheet crowded them against its own edges.
+        #if os(tvOS)
+        .frame(width: 1320, height: 880)
+        #elseif os(macOS)
+        .frame(minWidth: 760, minHeight: 680)
+        #else
+        .presentationDetents([.large])
+        #endif
         .task {
             do {
                 switch target {
@@ -1676,8 +1709,144 @@ struct EditLiveListSheet: View {
                     let client = CatalogClient(site: site, origin: config.origin, jarURL: config.spiderURL)
                     rows = Self.groupRows(try await client.liveChannels())
                 }
+                if !kinds.contains(kind) { kind = kinds.first ?? .live }
             } catch { self.error = error.localizedDescription }
             loading = false
+        }
+    }
+
+    #if os(tvOS)
+    /// The TV editor (R74): its own rows instead of a Form's, whose focus
+    /// pill ran into the section border at both ends and left the focused
+    /// title unreadable. A focused row is a plain light rounded block with
+    /// dark semibold text, inset from the popup's edges on every side.
+    private var tvContent: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            HStack(spacing: 16) {
+                EditListChip(title: L10n.text("Hide All"), symbol: "eye.slash", selected: false) { hideAll() }
+                EditListChip(title: L10n.text("Show All"), symbol: "eye", selected: false) { showAll() }
+                EditListChip(title: L10n.text(showsHidden ? "Hide Hidden Playlists" : "Show Hidden Playlists"),
+                             symbol: showsHidden ? "eye" : "eye.slash", selected: false) {
+                    showsHidden.toggle()
+                }
+                Spacer()
+            }
+            .padding(.horizontal, 40)
+            ScrollView {
+                LazyVStack(spacing: 10) {
+                    if shownRows.isEmpty {
+                        Text(L10n.text("No Matching Channels")).foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.vertical, 18)
+                    }
+                    ForEach(shownRows) { row in
+                        Button {
+                            var next = hidden
+                            if next.contains(row.id) { next.remove(row.id) } else { next.insert(row.id) }
+                            setHidden(next)
+                        } label: {
+                            HStack(spacing: 16) {
+                                Text(row.title).font(.title3.weight(.semibold)).lineLimit(1)
+                                Spacer()
+                                Image(systemName: hidden.contains(row.id) ? "circle" : "checkmark.circle.fill")
+                                    .font(.title3)
+                            }
+                        }
+                        .buttonStyle(EditListRowStyle())
+                    }
+                }
+                .padding(.horizontal, 40).padding(.vertical, 8)
+            }
+            Text(L10n.text("Hidden lists are not shown, and refresh only reads the shown ones."))
+                .font(.callout).foregroundStyle(.secondary)
+                .padding(.horizontal, 40).padding(.bottom, 24)
+        }
+    }
+    #else
+    private var formContent: some View {
+        Form {
+            // R54: the first three controls are each their own row.
+            // Hide All and Show All used to share one HStack row,
+            // which tvOS merges into a single focus row — neither
+            // button could be reached or clicked, so a huge list
+            // could never be trimmed and the channels froze.
+            Section {
+                Button { hideAll() } label: {
+                    Label(L10n.text("Hide All"), systemImage: "eye.slash")
+                }
+                Button { showAll() } label: {
+                    Label(L10n.text("Show All"), systemImage: "eye")
+                }
+                Toggle(isOn: $showsHidden) {
+                    Label(L10n.text(showsHidden ? "Hide Hidden Playlists" : "Show Hidden Playlists"),
+                          systemImage: showsHidden ? "eye" : "eye.slash")
+                }
+            }
+            Section {
+                if shownRows.isEmpty {
+                    Text(L10n.text("No Matching Channels")).foregroundStyle(.secondary)
+                }
+                ForEach(shownRows) { row in
+                    Toggle(row.title, isOn: Binding(
+                        get: { !hidden.contains(row.id) },
+                        set: { shown in
+                            var next = hidden
+                            if shown { next.remove(row.id) } else { next.insert(row.id) }
+                            setHidden(next)
+                        }))
+                    // R74: rows inset from the section border, so the
+                    // rounded focus pill never touches it.
+                    .listRowInsets(EdgeInsets(top: 8, leading: 28, bottom: 8, trailing: 28))
+                }
+            } footer: {
+                Text(L10n.text("Hidden lists are not shown, and refresh only reads the shown ones."))
+            }
+        }
+        .contentMargins(.horizontal, 20, for: .scrollContent)
+    }
+    #endif
+}
+
+/// A pill in the list editor's filter/control rows (R74): the chosen kind
+/// is filled with the accent, focus is a plain light block with dark text,
+/// so the focused word is always readable.
+private struct EditListChip: View {
+    let title: String
+    var symbol: String? = nil
+    let selected: Bool
+    let action: () -> Void
+    @Environment(\.isFocused) private var focused
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 8) {
+                if let symbol { Image(systemName: symbol) }
+                Text(title).font(.headline.weight(.semibold)).lineLimit(1)
+            }
+            .padding(.horizontal, 26).padding(.vertical, 14)
+            .foregroundStyle(focused ? Color.black : selected ? Brand.onAccent : Color.primary)
+            .background(focused ? Color.white.opacity(0.95)
+                        : selected ? Brand.accent : Color.primary.opacity(0.10),
+                        in: Capsule())
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+/// A row of the TV list editor (R74): focus is a light rounded block with
+/// dark semibold text, inset by the list's own padding so its rounded
+/// ends never meet the popup's border.
+private struct EditListRowStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View { Row(configuration: configuration) }
+    private struct Row: View {
+        let configuration: ButtonStyleConfiguration
+        @Environment(\.isFocused) private var focused
+        var body: some View {
+            configuration.label
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.vertical, 18).padding(.horizontal, 28)
+                .foregroundStyle(focused ? Color.black : Color.white.opacity(0.92))
+                .background(focused ? Color.white.opacity(0.95) : Color.white.opacity(0.08),
+                            in: RoundedRectangle(cornerRadius: 18))
         }
     }
 }
