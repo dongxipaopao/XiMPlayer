@@ -31,14 +31,37 @@ actor HLSProxy {
     private var base: URL?
     private var startup: CheckedContinuation<URL, Error>?
     private var firstURL: URL?
+    private var firstIsPlaylist = true
     /// Upstream fetches in flight, so `stop` can let go of the
     /// account's one connection at once instead of leaving a segment
     /// downloading behind a reconnect's wait (R90).
     private var fetches: [UUID: Task<Void, Never>] = [:]
-    init(headers: [String: String]) { self.headers = headers }
+    /// R90: a panel adapter asks upstream one at a time. AVPlayer
+    /// prefetches segments and reloads the playlist beside each
+    /// other; on a one-connection account those parallel asks are
+    /// parallel opens, and the panel stops feeding the channel or
+    /// title seconds in (点播播几秒断流). Ordinary HLS keeps its
+    /// parallel asks.
+    private let serial: Bool
+    private var fetchBusy = false
+    private var fetchWaiters: [CheckedContinuation<Void, Never>] = []
+    init(headers: [String: String], serial: Bool = false) {
+        self.headers = headers; self.serial = serial
+    }
+    private func acquireFetch() async {
+        guard serial else { return }
+        if !fetchBusy { fetchBusy = true; return }
+        await withCheckedContinuation { fetchWaiters.append($0) }
+    }
+    private func releaseFetch() {
+        guard serial else { return }
+        if fetchWaiters.isEmpty { fetchBusy = false }
+        else { fetchWaiters.removeFirst().resume() }
+    }
 
-    func start(url: URL) async throws -> URL {
+    func start(url: URL, playlist: Bool = true) async throws -> URL {
         firstURL = url
+        firstIsPlaylist = playlist
         let parameters = NWParameters.tcp
         parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
         let server = try NWListener(using: parameters)
@@ -63,7 +86,7 @@ actor HLSProxy {
             guard let port = listener?.port, let firstURL else { return }
             base = URL(string: "http://127.0.0.1:\(port.rawValue)/\(token)/")!
             startup = nil
-            continuation.resume(returning: register(firstURL, playlist: true))
+            continuation.resume(returning: register(firstURL, playlist: firstIsPlaylist))
         case .failed(let error): startup = nil; continuation.resume(throwing: error)
         case .cancelled: startup = nil; continuation.resume(throwing: CancellationError())
         default: break
@@ -106,23 +129,34 @@ actor HLSProxy {
         let path = String(fields[1]).components(separatedBy: "?")[0]
         let parts = path.split(separator: "/")
         guard parts.count == 2, parts[0] == token, let url = routes[String(parts[1])] else { send(connection, code: 404, data: Data()); return }
+        await acquireFetch()
         do {
             var upstream = URLRequest(url: url, timeoutInterval: 25)
             // Every upstream ask carries the channel's headers — the
             // playlist's name on its segments too (R90, `PanelHLS`).
             headers.forEach { upstream.setValue($1, forHTTPHeaderField: $0) }
+            // A panel movie file's range ask is forwarded as a range
+            // ask under the same name (R90), not fetched whole.
+            let rangeLine = text.components(separatedBy: "\r\n")
+                .first { $0.lowercased().hasPrefix("range: bytes=") }
+            if let rangeLine, url.pathExtension.lowercased() != "m3u8" {
+                upstream.setValue(String(rangeLine.dropFirst("range: ".count)),
+                                  forHTTPHeaderField: "Range")
+            }
             // Whole-fetch, not byte by byte: a UHD segment read one
             // byte at a time through AsyncBytes starved the start it
             // was meant to feed. Cancellation (stop, reconnect) lets
             // the panel connection go at once.
             let (raw, reply) = try await URLSession.shared.data(for: upstream)
-            guard let response = reply as? HTTPURLResponse else { send(connection, code: 502, data: Data()); return }
+            guard let response = reply as? HTTPURLResponse else { releaseFetch(); send(connection, code: 502, data: Data()); return }
             guard (200..<300).contains(response.statusCode) else {
                 // Pass the real status on, so AVPlayer and the loading card can tell an expired link from a dead server.
                 stats.failed(url.host(), status: response.statusCode, message: nil)
+                releaseFetch()
                 send(connection, code: (400..<600).contains(response.statusCode) ? response.statusCode : 502, data: Data()); return
             }
             stats.received(raw.count, from: url.host())
+            releaseFetch()
             var data = raw
             var mime = response.mimeType ?? "application/octet-stream"
             if let playlist = String(data: raw, encoding: .utf8), playlist.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("#EXTM3U") {
@@ -133,10 +167,15 @@ actor HLSProxy {
                     text = cleaned.text
                 }
                 data = Data(rewrite(text, origin: response.url ?? url).utf8)
-            } else { data = MediaPayload.transportStream(raw); if data.count != raw.count { mime = "video/mp2t" } }
+            } else if !["mp4", "mov", "m4v"].contains(url.pathExtension.lowercased()) {
+                data = MediaPayload.transportStream(raw); if data.count != raw.count { mime = "video/mp2t" }
+            }
             var extra = ""
             var code = 200
-            if let rangeLine = text.components(separatedBy: "\r\n").first(where: { $0.lowercased().hasPrefix("range: bytes=") }),
+            if response.statusCode == 206,
+               let contentRange = response.value(forHTTPHeaderField: "Content-Range") {
+                extra = "Content-Range: \(contentRange)\r\n"; code = 206
+            } else if let rangeLine,
                let spec = rangeLine.components(separatedBy: "=").last,
                let low = Int(spec.components(separatedBy: "-")[0]), low >= 0, low < data.count {
                 let high = min(Int(spec.components(separatedBy: "-").last ?? "") ?? (data.count - 1), data.count - 1)
@@ -144,6 +183,7 @@ actor HLSProxy {
             }
             send(connection, code: code, data: data, mime: mime, extra: extra, head: fields[0] == "HEAD")
         } catch {
+            releaseFetch()
             stats.failed(url.host(), status: nil, message: error.localizedDescription)
             send(connection, code: 502, data: Data())
         }

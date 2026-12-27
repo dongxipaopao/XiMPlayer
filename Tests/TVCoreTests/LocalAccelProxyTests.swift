@@ -343,6 +343,15 @@ struct LocalAccelProxyTests {
         #expect(!PanelHLS.usesUnifiedHeaders(
             url: URL(string: "http://127.0.0.1:8080/live/u/p/42.m3u8")!,
             headers: vlc, panelVOD: false))
+        // A panel movie file AVPlayer opens as it stands takes the
+        // adapter too (range asks, one name, serially); mkv keeps
+        // the repackager, an ordinary mp4 is untouched.
+        #expect(PanelHLS.usesUnifiedFileHeaders(
+            url: URL(string: "http://panel.example/movie/u/p/7.mp4")!, panelVOD: true))
+        #expect(!PanelHLS.usesUnifiedFileHeaders(
+            url: URL(string: "http://panel.example/movie/u/p/7.mkv")!, panelVOD: true))
+        #expect(!PanelHLS.usesUnifiedFileHeaders(
+            url: URL(string: "http://cdn.example/movie/7.mp4")!, panelVOD: false))
     }
 
     /// R90: every address a panel playlist names — relative segment,

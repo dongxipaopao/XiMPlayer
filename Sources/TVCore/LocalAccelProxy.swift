@@ -423,6 +423,20 @@ public enum PanelHLS {
             && $0.value.contains("MAG") }
     }
 
+    /// R90 third symptom (点播播几秒断流): a panel movie/episode file
+    /// AVPlayer can open as it stands (mp4/mov/m4v) also goes through
+    /// the adapter, serially, so its range asks carry the playlist's
+    /// name and never run beside each other — directly, AVPlayer's
+    /// parallel range connections are several opens of the account's
+    /// one connection, and the panel stops feeding the title seconds
+    /// in. Files that need repackaging (mkv/avi/ts…) keep that route,
+    /// already single-connection; ordinary sources are untouched.
+    public static func usesUnifiedFileHeaders(url: URL, panelVOD: Bool) -> Bool {
+        panelVOD && ["http", "https"].contains(url.scheme?.lowercased() ?? "")
+            && ["mp4", "mov", "m4v"].contains(url.pathExtension.lowercased())
+            && !["127.0.0.1", "localhost", "::1"].contains(url.host()?.lowercased() ?? "")
+    }
+
     /// A playlist with every address it names — variant, segment,
     /// key, map — handed to `register`, which names it on the
     /// loopback adapter. Relative, absolute, other-host and tokened

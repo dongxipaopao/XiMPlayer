@@ -641,6 +641,15 @@ import IOKit.pwr_mgt
     /// and saved downloads don't, and the error shows once the attempts are used up.
     private func resumeAfterDrop(_ failure: Error?, channel: Channel, url: URL, generation active: UUID) -> Bool {
         guard !isLive, !savedDownload, !url.isFileURL, hasTimeline || reopenedAfterDrop else { return false }
+        // R90: a panel title that played seconds and dropped is the
+        // panel stopping feeding its one connection; reopening the
+        // same address a second later, as an ordinary drop does, is
+        // refused again. It takes the live channel's spaced
+        // reconnect instead — connection let go, growing waits, same
+        // address, from where it froze (`scheduleLiveReconnect`).
+        if isPanelChannel(channel), scheduleLiveReconnect(channel, failure: failure, rotate: false) {
+            return true
+        }
         let current = player.currentTime().seconds
         let position = pendingResume ?? (current.isFinite ? current : 0)
         guard let delay = dropRecovery.delay(after: failure, position: position) else { return false }
@@ -703,6 +712,12 @@ import IOKit.pwr_mgt
     /// Opens the episode again where a stall left it, or moves on once the reopenings are used up: the next line,
     /// then the title's other sources, and the error only when nothing is left.
     private func reopenAfterStall(at current: Double, channel: Channel, url: URL, generation active: UUID, reason: String) -> Bool {
+        // R90: as a dropped panel title (`resumeAfterDrop`): spaced
+        // reconnect of the same address from the frozen position,
+        // not a one-second reopen beside the held connection.
+        if isPanelChannel(channel), scheduleLiveReconnect(channel, failure: nil, rotate: false) {
+            return true
+        }
         let host = transfer.host ?? "-"
         // One reopening of the same line is enough when another line or source can play the episode:
         // a second stall at about the same place goes straight there instead of reopening twice more.
@@ -1402,7 +1417,7 @@ import IOKit.pwr_mgt
     /// timeout has run out, or the reconnects are used up.
     private func scheduleLiveReconnect(_ channel: Channel, failure: Error?, rotate: Bool) -> Bool {
         guard !liveReconnectPending else { return true }
-        let played = showsPicture
+        let played = showsPicture || (hasTimeline && isPanelVOD(channel))
         let elapsed = liveOpenedAt.map { Self.seconds($0.duration(to: .now)) } ?? 0
         let status = effectiveHTTPStatus
         let refused = LiveReconnect.isRefusedStatus(status)
@@ -1413,7 +1428,7 @@ import IOKit.pwr_mgt
                                               timeout: liveSourceKey != nil ? startTimeout : 20,
                                               played: played) else { return false }
         // A pictured title reopens where it froze, not at its start.
-        let resumeAt = played && hasTimeline
+        let resumeAt = hasTimeline
             ? (pendingResume ?? player.currentTime().seconds) : nil
         var reopening: Channel
         if let resumeAt, resumeAt.isFinite, resumeAt > 1 {
@@ -3086,13 +3101,18 @@ extension PlaybackSession {
         // the direct open stands as before.
         if prepared.url == address,
            PanelHLS.usesUnifiedHeaders(url: address, headers: channel.headers,
-                                       panelVOD: isPanelVOD(channel)),
+                                       panelVOD: isPanelVOD(channel))
+               || PanelHLS.usesUnifiedFileHeaders(url: address,
+                                                  panelVOD: isPanelVOD(channel)),
            channel.url.scheme != DownloadLibrary.scheme {
             // The native-name fallback ask (no headers) still asks
             // under one name throughout: AVPlayer's own.
             let adapter = HLSProxy(headers: channel.headers.isEmpty
-                ? ["User-Agent": "AppleCoreMedia/1.0.0"] : channel.headers)
-            if let proxied = try? await adapter.start(url: address) {
+                ? ["User-Agent": "AppleCoreMedia/1.0.0"] : channel.headers,
+                serial: true)
+            if let proxied = try? await adapter.start(
+                url: address,
+                playlist: address.pathExtension.lowercased() == "m3u8") {
                 if Task.isCancelled { Task { await adapter.stop() }; throw CancellationError() }
                 Diagnostics.shared.record(.info, "player",
                     "panel hls unified headers host=\(address.host() ?? "-")")
