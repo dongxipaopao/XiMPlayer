@@ -1,6 +1,22 @@
 import Foundation
 
 public enum Playlist {
+    /// R65: the https spelling of an http HLS channel address, when it has
+    /// one worth probing. Some playlist servers (ilook/epg.one) list http
+    /// channels whose https form answers with https segments, while the
+    /// http form's bare-IP segments never reach AVPlayer on device; the
+    /// player probes this spelling and only uses it when it answers as a
+    /// playlist, so a server without TLS keeps its http line.
+    public static func httpsUpgrade(_ url: URL) -> URL? {
+        guard url.scheme?.lowercased() == "http",
+              url.pathExtension.lowercased() == "m3u8",
+              let host = url.host(), host.contains(".") else { return nil }
+        var parts = URLComponents(url: url, resolvingAgainstBaseURL: false)
+        parts?.scheme = "https"
+        if parts?.port == 80 { parts?.port = nil }
+        return parts?.url
+    }
+
     public static func parse(_ text: String, origin: URL, headers: [String: String] = [:]) throws -> [Channel] {
         var result: [Channel] = [], seen = Set<String>()
         // Where each named channel is in `result`, by group and name: the same channel again is another line of it.

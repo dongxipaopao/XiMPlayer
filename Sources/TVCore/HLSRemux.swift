@@ -314,13 +314,25 @@ final class HLSRemuxSession: SegmentedStream, @unchecked Sendable {
             // Those AVPlayer starts with, three target durations from the end, beside the probe.
             session.lock.withLock { for position in max(0, segments.count - Self.liveFetches)..<probe { _ = try? session.start(position) } }
         }
-        let first: HLSRemux.Output
-        do { first = try await session.output(probe) } catch { session.close(); throw error }
+        // R65: a live playlist's newest segment can still be being written
+        // (or its signed address already stale) when the probe asks for it —
+        // ilook's 10-second segments are listed before they are complete —
+        // and one failed probe used to abandon the whole repackaging, so
+        // the channel never played. Fall back to the segments before it,
+        // the ones AVPlayer itself starts from.
+        var first: HLSRemux.Output?
+        var probeAt = probe
+        var probeError: Error?
+        for candidate in stride(from: probe, through: max(0, probe - 2), by: -1) {
+            do { first = try await session.output(candidate); probeAt = candidate; break }
+            catch { probeError = error }
+        }
+        guard let first else { session.close(); throw probeError ?? TVError.unsupported("no segment to repackage") }
         guard first.format == "mpegts", first.video == "hevc" || (!hevcOnly && (first.audioConverted || first.deinterlaced)) else {
             session.close()
             throw TVError.unsupported("nothing to repackage in \(first.format): \(first.video) \(first.audio ?? "-")")
         }
-        session.describe(first, at: probe)
+        session.describe(first, at: probeAt)
         // AVPlayer first sees the playlist made so far: read again now, it would list segments that came out while
         // these were fetched, and start with one of them, not yet made (57 s to the picture from a slow server).
         session.lock.withLock { session.refreshed = Date() }

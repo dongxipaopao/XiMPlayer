@@ -376,6 +376,8 @@ import IOKit.pwr_mgt
     private var proxyRetried = false
     /// A video file AVPlayer could not open gets one retry repackaged (R63).
     private var fileRemuxRetried = false
+    /// An HLS stream AVPlayer refused gets one retry repackaged (R65).
+    private var liveRemuxRetried = false
     /// When the episode last asked its source for a fresh link after the server refused the one playing (`renewRefusedLink`).
     private var refusalRenewedAt: ContinuousClock.Instant?
     /// When the loopback server behind the episode last listened again (`recoverLoopback`).
@@ -750,9 +752,20 @@ import IOKit.pwr_mgt
     /// 'fmt?'. It opens again repackaged (`HLSRemux`): the picture copied, the sound converted to AAC. When that doesn't
     /// work either, the channel's next line, or the error.
     private func retryConvertingAudio(after failure: Error?, channel: Channel, url: URL, generation active: UUID) -> Bool {
-        guard Self.unsupportedFormat(failure), !Remux.isRemuxed(url), ["http", "https"].contains(url.scheme) else { return false }
+        // R65: a live HLS channel AVPlayer cannot open at all, refuses, or
+        // stalls on with no picture (failure nil, from `noPicture`) gets the
+        // same repackaged retry as the MP2 'fmt?' refusal: the repackager
+        // fetches the playlist and segments itself and serves them from
+        // loopback, past whatever stopped AVPlayer reaching them directly
+        // (ilook's http channels with bare-IP segments and MP2 sound).
+        let liveHLS = isLive && url.pathExtension.lowercased() == "m3u8"
+            && (failure == nil || Self.cannotOpen(failure) || Self.refusedContent(failure)
+                || Self.networkFailure(failure))
+        guard !liveRemuxRetried, Self.unsupportedFormat(failure) || liveHLS,
+              !Remux.isRemuxed(url), ["http", "https"].contains(url.scheme) else { return false }
+        liveRemuxRetried = true
         detachItem(); observation = nil
-        Diagnostics.shared.record(.warning, "player", "format refused; repackaging host=\(url.host() ?? "-") \(Self.describe(failure!))")
+        Diagnostics.shared.record(.warning, "player", "format refused; repackaging host=\(url.host() ?? "-") \(failure.map(Self.describe) ?? "no picture")")
         note(L10n.text("Repackaging the video for this device"))
         loading = true
         preparation = Task { [weak self] in
@@ -1311,7 +1324,7 @@ import IOKit.pwr_mgt
         begin(channel, live: live)
         isLive = live
         rangeRetried = false
-        proxyRetried = false; fileRemuxRetried = false; refusalRenewedAt = nil
+        proxyRetried = false; fileRemuxRetried = false; liveRemuxRetried = false; refusalRenewedAt = nil
         loopbackRecovered = nil; dropRecovery = PlaybackDropRecovery(); reopenedAfterDrop = false; silentStall.reset(); progressStall.reset()
         ErrorReports.shared.playing(live: isLive, format: channel.url.pathExtension, source: channel.historyContext?.sourceKey)
         let activeGeneration = generation
@@ -1794,6 +1807,9 @@ import IOKit.pwr_mgt
     private func noPicture(channel: Channel, url: URL, item: AVPlayerItem, generation active: UUID, why: String) {
         guard generation == active, !showsPicture, error == nil else { return }
         Diagnostics.shared.record(.error, "player", "\(why) host=\(transfer.host ?? "-") \(failureContext(channel, url: url, item: item))")
+        // R65: a live HLS channel that brought no picture is repackaged once
+        // before its next line or the next channel is tried.
+        if retryConvertingAudio(after: nil, channel: channel, url: url, generation: active) { return }
         if tryNextLine(after: nil) { return }
         loading = false
         errorSymbol = "play.slash.fill"
@@ -2513,6 +2529,19 @@ extension PlaybackSession {
             address = CloudStreams.markCopy(LiveRepair.address(address, headers: channel.headers))
             prepared.url = address
         }
+        // R65: an http live HLS line whose https spelling answers as a
+        // playlist plays by https — its segments then come over https too
+        // (ilook lists http channels with bare-IP http segments AVPlayer
+        // never reaches on device, while the same channel over https
+        // lists https segments). Probed once per host; a server without
+        // TLS keeps its http line exactly as before.
+        if isLive, prepared.url == address, let upgraded = Playlist.httpsUpgrade(address),
+           await Self.httpsPlaylistAnswers(upgraded, headers: channel.headers) {
+            try Task.checkCancellation()
+            Diagnostics.shared.record(.info, "player", "live http hls upgraded to https host=\(address.host() ?? "-")")
+            address = upgraded
+            prepared.url = address
+        }
         #if os(macOS)
         if address.pathExtension.lowercased() == "m3u8", ["http", "https"].contains(address.scheme), channel.url.scheme != DownloadLibrary.scheme {
             let adapter = HLSProxy(headers: channel.headers.merging(CloudStreams.playlistHeaders(for: address) ?? [:]) { $1 })
@@ -2532,6 +2561,27 @@ extension PlaybackSession {
         }
         #endif
         return prepared
+    }
+
+    /// Hosts whose https playlist spelling answered (R65), and hosts where
+    /// it did not, so a channel change does not probe again.
+    private static var httpsHosts: [String: Bool] = [:]
+    /// Whether the https spelling of a live channel's playlist answers as a
+    /// playlist within a few seconds. Only the answer is kept, per host.
+    private static func httpsPlaylistAnswers(_ url: URL, headers: [String: String]) async -> Bool {
+        guard let host = url.host()?.lowercased() else { return false }
+        if let known = httpsHosts[host] { return known }
+        var request = URLRequest(url: url, timeoutInterval: 4)
+        headers.forEach { request.setValue($1, forHTTPHeaderField: $0) }
+        let answers: Bool
+        if let (data, response) = try? await URLSession.shared.data(for: request),
+           (response as? HTTPURLResponse).map({ (200..<300).contains($0.statusCode) }) ?? false,
+           String(decoding: data.prefix(64), as: UTF8.self)
+               .trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("#EXTM3U") {
+            answers = true
+        } else { answers = false }
+        httpsHosts[host] = answers
+        return answers
     }
 
     /// Why a Dolby Vision 5 file didn't play: it was refused, and so was its conversion to SDR. While the screen is

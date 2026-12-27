@@ -240,9 +240,12 @@ struct LiveTVView: View {
         .task(id: (store.subscription?.lives ?? []).map(\.id)) { remember() }
         .tabTitle(L10n.text("Live TV"))
         .sheet(isPresented: $adding) {
-            AddLivePlaylistSheet { iptv in
-                // Loaded, and the list editor was left on: pop it now, as XiTV does.
-                if let iptv, iptv.options.editList { editingList = .iptv(iptv) }
+            AddLivePlaylistSheet { target in
+                // Loaded, and the list editor was left on: pop it now, as XiTV does —
+                // for every live source, an ordinary M3U/TXT playlist included (R65:
+                // only an Xtream/Stalker account used to pop it, so a plain playlist
+                // like ilook's never showed the editor after adding).
+                if let target { editingList = target }
             }
             .environment(store)
         }
@@ -1096,7 +1099,7 @@ extension IPTVSource: Identifiable {
 struct AddLivePlaylistSheet: View {
     @Environment(Store.self) private var store
     @Environment(\.dismiss) private var dismiss
-    var onAdded: (IPTVSource?) -> Void = { _ in }
+    var onAdded: (LiveListEditTarget?) -> Void = { _ in }
     @State private var kind = 0   // 0 address, 1 Xtream, 2 Stalker
     @State private var address = ""
     @State private var server = ""
@@ -1231,8 +1234,21 @@ struct AddLivePlaylistSheet: View {
             await store.importSubscription(address: typed, name: name)
             busy = false
             if store.importError == nil {
+                // R65: the editor pops for any live source just added when
+                // "Edit List After Loading" is on — a panel/portal account, or
+                // the playlist the address imported as (M3U/TXT included, its
+                // groups edited exactly as a Stalker source's genres are).
+                let target: LiveListEditTarget?
+                if let source {
+                    target = editList ? .iptv(source) : nil
+                } else if editList {
+                    let resolved = try? WebAddress.resolve(typed: typed)
+                    let lives = resolved.flatMap { store.documents[$0.absoluteString]?.lives } ?? []
+                    target = (lives.first { $0.url == resolved } ?? lives.first)
+                        .map { LiveListEditTarget(source: $0) }
+                } else { target = nil }
                 dismiss()
-                onAdded(source)
+                onAdded(target)
             }
         }
     }
