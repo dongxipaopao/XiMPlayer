@@ -95,11 +95,31 @@ public enum LocalAccelProxy {
 /// line that is sending bytes is not killed at ten, and no 20-second
 /// forward buffer is asked of a live edge.
 public enum LivePlayback {
-    /// Whether the HEVC look-ahead runs before play: never for a live
-    /// channel not already known to carry HEVC.
-    public static func preprobesHEVC(live: Bool, verdict: Bool?) -> Bool {
-        live ? verdict == true : verdict != false
+    /// Whether the channel's own name/group says 4K/HEVC (R76): such a
+    /// live channel is HEVC in MPEG-TS in practice, which AVPlayer plays
+    /// as sound alone, so it opens repackaged first instead of playing
+    /// sound for seconds and then restarting. The repackaged open is the
+    /// playback itself, not a look-ahead on top of a direct open, so a
+    /// one-connection panel account still opens the stream once; a
+    /// channel that turns out not to carry HEVC is remembered and opens
+    /// directly from then on.
+    public static func nameHintsHEVC(_ name: String, group: String) -> Bool {
+        let text = (name + " " + group).lowercased()
+        return ["4k", "uhd", "2160", "3840", "hevc", "h265", "h.265"].contains { text.contains($0) }
     }
+
+    /// Whether the HEVC look-ahead runs before play: never for a live
+    /// channel not already known to carry HEVC, unless its name says
+    /// 4K/HEVC and nothing is known yet (R76, `nameHintsHEVC`).
+    public static func preprobesHEVC(live: Bool, verdict: Bool?, nameHintsHEVC: Bool = false) -> Bool {
+        live ? verdict == true || (verdict == nil && nameHintsHEVC) : verdict != false
+    }
+
+    /// R76: a live channel starts as soon as it can instead of waiting
+    /// to build a stall-proof buffer first — channel changes and the
+    /// first picture were slow while AVPlayer held the start back.
+    /// On-demand playback keeps the system's stall-minimising wait.
+    public static func waitsToMinimizeStalling(live: Bool) -> Bool { !live }
 
     /// Whether the ad-skip playlist fetch runs: its rule needs a finished
     /// playlist, so never for a live channel.
@@ -127,10 +147,12 @@ public enum LivePlayback {
             : LocalAccelProxy.pictureStallTicks(hasFallback: hasFallback, localProxy: localProxy)
     }
 
-    /// The forward buffer asked of the item: none for a live edge (AVPlayer's
-    /// own), 20 s for an on-demand stream not through a loopback accelerator.
+    /// The forward buffer asked of the item: a short three seconds for a
+    /// live edge (R76 — AVPlayer's own live buffer held the first
+    /// picture back; three seconds still rides out a segment hiccup),
+    /// 20 s for an on-demand stream not through a loopback accelerator.
     public static func forwardBufferDuration(live: Bool, localProxy: Bool) -> TimeInterval? {
-        live || localProxy ? nil : 20
+        localProxy ? nil : live ? 3 : 20
     }
 }
 

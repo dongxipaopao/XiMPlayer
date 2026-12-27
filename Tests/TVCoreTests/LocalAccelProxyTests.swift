@@ -107,8 +107,12 @@ struct LocalAccelProxyTests {
         #expect(LivePlayback.pictureStallTicks(live: true, hasFallback: true, localProxy: false) == 80)
         #expect(LivePlayback.pictureStallTicks(live: false, hasFallback: true, localProxy: false) == 48)
         #expect(LivePlayback.pictureStallTicks(live: false, hasFallback: false, localProxy: false) == 80)
-        // No 20-second forward buffer asked of a live edge.
-        #expect(LivePlayback.forwardBufferDuration(live: true, localProxy: false) == nil)
+        // A short three-second forward buffer at a live edge (R76), and
+        // no stall-minimising wait holding the first picture back.
+        #expect(LivePlayback.forwardBufferDuration(live: true, localProxy: false) == 3)
+        #expect(LivePlayback.forwardBufferDuration(live: true, localProxy: true) == nil)
+        #expect(!LivePlayback.waitsToMinimizeStalling(live: true))
+        #expect(LivePlayback.waitsToMinimizeStalling(live: false))
         #expect(LivePlayback.forwardBufferDuration(live: false, localProxy: false) == 20)
         #expect(LivePlayback.forwardBufferDuration(live: false, localProxy: true) == nil)
     }
@@ -226,5 +230,23 @@ struct LocalAccelProxyTests {
         #expect(!IPTVVODPlayback.refusedRetry(panel: true, httpStatus: 404, ready: false, retries: 0))
         #expect(!IPTVVODPlayback.refusedRetry(panel: true, httpStatus: nil, ready: false, retries: 0))
         #expect(!IPTVVODPlayback.refusedRetry(panel: false, httpStatus: 403, ready: false, retries: 0))
+    }
+
+    /// R76: a live channel whose name says 4K/HEVC opens repackaged
+    /// first — HEVC in MPEG-TS plays as sound alone in AVPlayer, and
+    /// waiting to find that out was seconds of sound with no picture.
+    /// The repackaged open is the playback, so a one-connection panel
+    /// still opens the stream once; a channel already known not to
+    /// carry HEVC, and an unnamed one, open directly as before.
+    @Test func a4KNamedLiveChannelOpensRepackagedFirst() {
+        #expect(LivePlayback.nameHintsHEVC("CCTV 4K", group: "央视"))
+        #expect(LivePlayback.nameHintsHEVC("Movie UHD", group: ""))
+        #expect(LivePlayback.nameHintsHEVC("Channel", group: "HEVC 2160p"))
+        #expect(LivePlayback.nameHintsHEVC("H.265 Live", group: ""))
+        #expect(!LivePlayback.nameHintsHEVC("CCTV-1 HD", group: "央视"))
+        #expect(LivePlayback.preprobesHEVC(live: true, verdict: nil, nameHintsHEVC: true))
+        #expect(!LivePlayback.preprobesHEVC(live: true, verdict: false, nameHintsHEVC: true))
+        #expect(LivePlayback.preprobesHEVC(live: true, verdict: true, nameHintsHEVC: false))
+        #expect(!LivePlayback.preprobesHEVC(live: true, verdict: nil, nameHintsHEVC: false))
     }
 }

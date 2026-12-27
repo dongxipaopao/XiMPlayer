@@ -1486,12 +1486,35 @@ import IOKit.pwr_mgt
             // (`checkSegmentedPicture`).
             if Self.mayBeSegmentedHLS(address),
                (liveSourceKey != nil
-                   ? LivePlayback.preprobesHEVC(live: true, verdict: HEVCTransportMemory.verdict(address))
+                   ? LivePlayback.preprobesHEVC(live: true, verdict: HEVCTransportMemory.verdict(address),
+                                                nameHintsHEVC: LivePlayback.nameHintsHEVC(channel.name, group: channel.group))
                    : IPTVVODPlayback.preprobesHEVC(panelVOD: isPanelVOD(channel),
                                                   verdict: HEVCTransportMemory.verdict(address))),
                !Remux.isRemuxed(address), !LocalAccelProxy.isProxy(address) {
                 if HEVCTransportMemory.verdict(address) == nil { self.note(L10n.text("Connecting to %@", Self.server(address.host()))) }
-                let remuxed = try? await HLSRemux.open(address, headers: channel.headers, hevcOnly: true)
+                var remuxed: URL?
+                var openError: Error?
+                do { remuxed = try await HLSRemux.open(address, headers: channel.headers, hevcOnly: true) }
+                catch { openError = error }
+                // R76: a panel that intermittently refuses with its 403
+                // sharing page (R75) is asked once more, spaced, before
+                // falling back to a direct open that would play a 4K
+                // channel as sound alone.
+                if remuxed == nil, let openError, IPTVVODPlayback.isPanelLive(url: address),
+                   Self.httpStatus(openError) == 403 {
+                    try? await Task.sleep(for: .seconds(2.5))
+                    guard self.generation == activeGeneration, !Task.isCancelled else { return }
+                    do { remuxed = try await HLSRemux.open(address, headers: channel.headers, hevcOnly: true); openError = nil }
+                    catch { openError = error }
+                }
+                // A 4K-named channel that turns out to carry no HEVC to
+                // repackage is remembered, so it opens directly from
+                // then on instead of paying the repackaged open first
+                // every time. A refusal or a network failure says
+                // nothing about the picture and is not remembered.
+                if remuxed == nil, liveSourceKey != nil, let openError, Self.nothingToRepackage(openError) {
+                    HEVCTransportMemory.remember(address, hevc: false)
+                }
                 guard self.generation == activeGeneration, !Task.isCancelled else { if let remuxed { Remux.stop(remuxed) }; return }
                 // A known-HEVC live channel whose repackager could not open
                 // this time keeps its verdict; the direct open below and the
@@ -1557,6 +1580,11 @@ import IOKit.pwr_mgt
         dolbyVisionFELActive = Remux.isComposingDolbyVisionFEL(url)
         player.allowsExternalPlayback = !Remux.isRemuxed(url) && !dolbyVisionFELActive
         player.preventsDisplaySleepDuringVideoPlayback = true
+        // R76: a live-list channel starts as soon as it can; AVPlayer's
+        // stall-minimising wait held the first picture back on every
+        // channel change. On-demand keeps the system's wait.
+        player.automaticallyWaitsToMinimizeStalling =
+            LivePlayback.waitsToMinimizeStalling(live: liveSourceKey != nil)
         player.replaceCurrentItem(with: item)
         #if DEBUG
         // `-qaSpeed <rate>` plays at that speed, as picking it in the speed menu does.
@@ -1713,11 +1741,18 @@ import IOKit.pwr_mgt
                 // The rate counts frames drawn, so it reads 0 too for a picture nothing draws (a hidden or minimized
                 // window). Only HEVC is listed without being shown; any other listed picture plays, as before #585.
                 var playsAsListed = false
-                if !drawn, !video.isEmpty { playsAsListed = await !Self.mayBeHEVC(video) }
+                var listedHEVC: Bool?
+                if !drawn, !video.isEmpty {
+                    listedHEVC = await Self.listedHEVC(video)
+                    playsAsListed = listedHEVC == false
+                }
                 guard self.generation == active, self.item === item else { return }
                 // The first frames of a 4K stream land seconds after its sound starts; only a long wait with sound
-                // and no frame is no picture (`SegmentedPictureWatch`).
-                switch watch.check(playing: self.player.timeControlStatus == .playing, frameDrawn: drawn, playsAsListed: playsAsListed) {
+                // and no frame is no picture (`SegmentedPictureWatch`). A picture known to be HEVC gets the
+                // shorter wait (R76): in MPEG-TS it never draws, and six seconds of sound alone came first.
+                switch watch.check(playing: self.player.timeControlStatus == .playing, frameDrawn: drawn, playsAsListed: playsAsListed,
+                                   limit: listedHEVC == true ? SegmentedPictureWatch.hevcPlayChecks
+                                                             : SegmentedPictureWatch.playChecks) {
                 case .accepted: return
                 case .waiting: continue
                 case .repackage: break
@@ -1733,13 +1768,37 @@ import IOKit.pwr_mgt
 
     /// Whether a listed picture is HEVC, or its codec is not known yet.
     private static func mayBeHEVC(_ tracks: [AVPlayerItemTrack]) async -> Bool {
+        await listedHEVC(tracks) != false
+    }
+
+    /// A listed picture's codec, told apart (R76): true when a track is
+    /// HEVC, false when every track's codec is known and none is, nil
+    /// while a codec is not known yet.
+    private static func listedHEVC(_ tracks: [AVPlayerItemTrack]) async -> Bool? {
+        var known = false
         for track in tracks {
-            guard let asset = track.assetTrack, let formats = try? await asset.load(.formatDescriptions), !formats.isEmpty else { return true }
+            guard let asset = track.assetTrack, let formats = try? await asset.load(.formatDescriptions), !formats.isEmpty else { return nil }
             let codecs = formats.map { format -> String in
                 let code = CMFormatDescriptionGetMediaSubType(format)
                 return String(decoding: [24, 16, 8, 0].map { UInt8((code >> $0) & 0xff) }, as: UTF8.self)
             }
             if codecs.contains(where: { ["hvc1", "hev1", "dvh1", "dvhe"].contains($0) }) { return true }
+            known = true
+        }
+        return known ? false : nil
+    }
+
+    /// The HTTP status a repackaged open was refused with, if it was (R76).
+    private static func httpStatus(_ error: Error) -> Int? {
+        if case TVError.http(let code) = error { return code }
+        return nil
+    }
+
+    /// Whether a repackaged open found no HEVC picture to repackage, as
+    /// opposed to being refused or failing on the network (R76).
+    private static func nothingToRepackage(_ error: Error) -> Bool {
+        if case TVError.unsupported(let reason) = error {
+            return reason.contains("nothing to repackage") || reason.contains("playlist not repackaged")
         }
         return false
     }
@@ -1909,21 +1968,54 @@ import IOKit.pwr_mgt
 
     private func repackageSegments(_ item: AVPlayerItem, channel: Channel, url: URL, generation active: UUID) {
         Diagnostics.shared.record(.warning, "player", "hls plays no picture; repackaging host=\(url.host() ?? "-")")
-        note(L10n.text("Repackaging the video for this device"))
         Remux.screenCaptured = Self.screenCaptured
+        // R76: on a one-connection account (a live-list channel, a panel
+        // title) the direct item still playing holds the only connection,
+        // and the repackager's open beside it is refused — the 4K channel
+        // stayed sound alone. The direct item is let go first, so the
+        // repackaged open is the one connection; if it cannot open, the
+        // direct item is put back and the late-frame wait runs as before.
+        let releaseFirst = liveSourceKey != nil || isPanelVOD(channel)
+        let releasedPosition = player.currentTime().seconds
+        if releaseFirst {
+            loading = true
+            player.pause()
+            player.replaceCurrentItem(with: nil)
+        }
+        note(L10n.text("Repackaging the video for this device"))
         preparation = Task { [weak self] in
             var remuxed: URL?
+            var openError: Error?
             do { remuxed = try await HLSRemux.open(url, headers: channel.headers) }
-            catch { if !Task.isCancelled { Diagnostics.shared.record(.info, "player", "hls not repackaged \(Self.describe(error))") } }
+            catch { openError = error }
+            if remuxed == nil, let openError,
+               IPTVVODPlayback.isPanelLive(url: url) || self?.isPanelVOD(channel) == true,
+               Self.httpStatus(openError) == 403 {
+                try? await Task.sleep(for: .seconds(2.5))
+                do { remuxed = try await HLSRemux.open(url, headers: channel.headers); openError = nil }
+                catch { openError = error }
+            }
+            if let openError, !Task.isCancelled {
+                Diagnostics.shared.record(.info, "player", "hls not repackaged \(Self.describe(openError))")
+            }
             if remuxed != nil { HEVCTransportMemory.remember(url, hevc: true) }
             guard let self, self.generation == active, !Task.isCancelled, self.item === item, let remuxed else {
                 if let remuxed { Remux.stop(remuxed) }
+                if remuxed == nil, releaseFirst, let self, self.generation == active, self.item === item {
+                    self.player.replaceCurrentItem(with: item)
+                    if item.duration.isNumeric, releasedPosition.isFinite, releasedPosition > 1 {
+                        self.player.seek(to: CMTime(seconds: releasedPosition, preferredTimescale: 600),
+                                         toleranceBefore: .zero, toleranceAfter: .zero)
+                    }
+                    self.loading = false
+                    self.player.play()
+                }
                 // Sound with no picture and no way to repackage it: sound alone for ever was the old end of this. Wait a
                 // little more for a late first frame (a slow 4K start), then name it and try the next line.
                 if remuxed == nil { await self?.giveUpOnSilentPicture(item, channel: channel, url: url, generation: active) }
                 return
             }
-            let position = self.player.currentTime().seconds
+            let position = releaseFirst ? releasedPosition : self.player.currentTime().seconds
             // A live stream (no duration) has no place to return to: it opens again at its live edge.
             if self.pendingResume == nil, item.duration.isNumeric, position.isFinite, position > 1 { self.pendingResume = position }
             self.loading = true

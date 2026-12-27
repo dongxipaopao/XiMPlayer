@@ -150,6 +150,7 @@ struct PlaybackView: View {
                                  markSkip: { session.markSkip(intro: $0) },
                                  chapters: [],
                                  exitWhileWaiting: bilibiliList ? { closeListSoon() } : telegramList ? { closeTelegramListSoon() } : liveRail && liveListed ? { closeRailSoon() } : session.showsPicture ? nil : { dismissPlayer() }, episodes: episodeChoices, channels: channelChoices,
+                                 channelList: liveListed && !liveRail ? { liveRail = true } : nil,
                                  lines: session.lines.indices.map { L10n.text("Line %@", "\($0 + 1)") }, line: session.line,
                                  chooseLine: { session.choose(line: $0) },
                                  doubleDown: store.step(back: false, from: channel, session: session).map { step in { step.go() } },
@@ -1170,6 +1171,12 @@ private struct NativePlayerView: UIViewControllerRepresentable {
     var exitWhileWaiting: (() -> Void)? = nil
     var episodes: EpisodeChoices? = nil
     var channels: ChannelChoices? = nil
+    /// R76: a live-list channel's playlist, as the transport bar's first
+    /// control. A looping live-list video keeps AVKit's bar on the centre
+    /// press (its seeking), and the channel list was only a held press
+    /// and an info-panel tab — neither found. The list button leads the
+    /// bar, so the centre press that brings the controls up has it first.
+    var channelList: (@MainActor () -> Void)? = nil
     /// A live channel's lines, for the Lines menu (#679), and the one playing.
     var lines: [String] = []
     var line = 0
@@ -1495,7 +1502,10 @@ private struct NativePlayerView: UIViewControllerRepresentable {
             controller.customInfoViewControllers = tabs
         }
         var items: [UIMenuElement] = []   // the "…" second level
-        var episodeItem: [UIMenuElement] = [], speedItem: [UIMenuElement] = [], pictureItem: [UIMenuElement] = [], subtitleItem: [UIMenuElement] = []
+        var channelListItem: [UIMenuElement] = [], episodeItem: [UIMenuElement] = [], speedItem: [UIMenuElement] = [], pictureItem: [UIMenuElement] = [], subtitleItem: [UIMenuElement] = []
+        if let channelList {
+            channelListItem.append(UIAction(title: L10n.text("Channel List"), image: UIImage(systemName: "list.bullet")) { _ in channelList() })
+        }
         if qualities.count > 1 {
             let choose = choose
             let current = qualities.first { $0.id == quality }?.label ?? L10n.text("Auto")
@@ -1577,7 +1587,7 @@ private struct NativePlayerView: UIViewControllerRepresentable {
         // The subtitle bubble beside "…" is AVKit's own; our Subtitle Files document button goes inside "…" (user 19:16).
         // User 19:19: 选集, 画面比例, (字幕气泡), 调速, "…". AVKit draws its own subtitle bubble after all custom items, so ours run 选集, 画面比例, 调速, "…".
         // User 16:06: the subtitle files are their own icon on the bar, after the speed, no longer inside "…" (T455).
-        let first = episodeItem + pictureItem + speedItem + subtitleItem
+        let first = channelListItem + episodeItem + pictureItem + speedItem + subtitleItem
         let more = items
         items = first + (more.isEmpty ? [] : [UIMenu(title: L10n.text("More"), image: UIImage(systemName: "ellipsis"), children: more)])
         controller.transportBarCustomMenuItems = items

@@ -17,16 +17,24 @@ public struct SegmentedPictureWatch {
     /// 12 x 500ms = 6s of playback with no drawn frame.
     public static let playChecks = 12
 
+    /// 8 x 500ms = 4s when the listed picture is known to be HEVC (R76):
+    /// HEVC in MPEG-TS never draws in AVPlayer, so the full six seconds
+    /// were sound alone before the repackage even started; a picture
+    /// whose codec is not known yet keeps the full wait, as a slow 4K
+    /// first frame can still land inside it.
+    public static let hevcPlayChecks = 8
+
     public private(set) var played = 0
 
     public init() {}
 
     /// One check. `playing` follows the player's time control; a pause or a stall starts the count again.
     /// `frameDrawn` is the frame-rate signal. `playsAsListed` is a listed picture that isn't HEVC (it plays, as before #585).
-    public mutating func check(playing: Bool, frameDrawn: Bool, playsAsListed: Bool) -> Outcome {
+    public mutating func check(playing: Bool, frameDrawn: Bool, playsAsListed: Bool,
+                               limit: Int = SegmentedPictureWatch.playChecks) -> Outcome {
         if frameDrawn || playsAsListed { return .accepted }
         guard playing else { played = 0; return .waiting }
         played += 1
-        return played >= Self.playChecks ? .repackage : .waiting
+        return played >= limit ? .repackage : .waiting
     }
 }

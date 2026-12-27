@@ -72,4 +72,25 @@ import Testing
         let second = SegmentedPictureWatch()
         #expect(second.played == 0)
     }
+
+    /// R76: a picture known to be HEVC repackages at the shorter limit
+    /// (4s of sound alone, not 6); the unknown-codec wait is unchanged,
+    /// and a frame on the shorter limit's last check still wins.
+    @Test func aKnownHEVCPictureRepackagesAtTheShorterLimit() {
+        #expect(SegmentedPictureWatch.hevcPlayChecks < SegmentedPictureWatch.playChecks)
+        var watch = SegmentedPictureWatch()
+        for _ in 0..<(SegmentedPictureWatch.hevcPlayChecks - 1) {
+            #expect(watch.check(playing: true, frameDrawn: false, playsAsListed: false,
+                                limit: SegmentedPictureWatch.hevcPlayChecks) == .waiting)
+        }
+        #expect(watch.check(playing: true, frameDrawn: true, playsAsListed: false,
+                            limit: SegmentedPictureWatch.hevcPlayChecks) == .accepted)
+        var soundOnly = SegmentedPictureWatch()
+        var outcome = SegmentedPictureWatch.Outcome.waiting
+        for _ in 0..<SegmentedPictureWatch.hevcPlayChecks {
+            outcome = soundOnly.check(playing: true, frameDrawn: false, playsAsListed: false,
+                                      limit: SegmentedPictureWatch.hevcPlayChecks)
+        }
+        #expect(outcome == .repackage)
+    }
 }
