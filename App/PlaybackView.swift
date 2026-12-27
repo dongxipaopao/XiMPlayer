@@ -2044,7 +2044,7 @@ import IOKit.pwr_mgt
                     self.player.replaceCurrentItem(with: item)
                     if item.duration.isNumeric, releasedPosition.isFinite, releasedPosition > 1 {
                         self.player.seek(to: CMTime(seconds: releasedPosition, preferredTimescale: 600),
-                                         toleranceBefore: .zero, toleranceAfter: .zero)
+                                         toleranceBefore: .zero, toleranceAfter: .zero, completionHandler: nil)
                     }
                     self.loading = false
                     self.player.play()
