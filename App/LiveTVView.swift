@@ -390,6 +390,13 @@ struct LiveChannelsView: View {
     @State private var loaded = false
     @State private var error: String?
     @FocusState private var focusedChannel: String?
+    /// R71: the group chip holding focus. On Apple TV the first Select
+    /// press only landed focus on the chip and a second press was needed
+    /// to load its channels ("得双击筛选才加载"); focus landing on a chip
+    /// now opens that group by itself, after a short settle so walking
+    /// across chips does not read every group passed.
+    @FocusState private var focusedGroupChip: String?
+    @State private var groupFocusTask: Task<Void, Never>?
     /// R54: only a window of the channel grid is rendered. A panel/portal
     /// source can carry tens of thousands of channels; building a tile (and
     /// a focus target) for every one froze the page. The window grows as
@@ -484,6 +491,7 @@ struct LiveChannelsView: View {
                     Chip(title: L10n.text("All"), selected: group == nil) { selectGroup(nil) }
                     ForEach(groups, id: \.self) { value in
                         Chip(title: value.isEmpty ? L10n.text("Ungrouped") : value, selected: group == value) { selectGroup(value) }
+                            .focused($focusedGroupChip, equals: value)
                             .contextMenu {
                                 Button { moveGroup(value, by: -1) } label: { Label(L10n.text("Move Left"), systemImage: "arrow.left") }
                                 Button { moveGroup(value, by: 1) } label: { Label(L10n.text("Move Right"), systemImage: "arrow.right") }
@@ -568,6 +576,15 @@ struct LiveChannelsView: View {
         // so the magnifier stays reachable by the engine as before (T600).
         .tvSearchEntry(text: $query, prompt: L10n.text("Search channels"), lift: 92, trailingPadding: inDiscover ? 50 : nil, top: inDiscover ? 47 : TVTopRowMetrics.top) // R49: in Discover the magnifier keeps the TMDB row centre (76) and right edge (50)
         .onChange(of: group) { renderedCount = 240 }
+        .onChange(of: focusedGroupChip) { _, focused in
+            groupFocusTask?.cancel()
+            guard let focused, focused != group else { return }
+            groupFocusTask = Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(200))
+                guard !Task.isCancelled, focusedGroupChip == focused, group != focused else { return }
+                selectGroup(focused)
+            }
+        }
         .onChange(of: query) { renderedCount = 240 }
         .onChange(of: focusedChannel) { _, focused in
             guard let focused, let index = filtered.firstIndex(where: { $0.id == focused }) else { return }
@@ -590,7 +607,6 @@ struct LiveChannelsView: View {
         if let value, let cached = groupCache[value] {
             channels = cached
             renderedCount = 240
-            focusedChannel = channels.first?.id
             prefetchAdjacentGroups(iptv, around: value)
             return
         }
@@ -629,7 +645,9 @@ struct LiveChannelsView: View {
             channels = read
             if let value { groupCache[value] = read }
             renderedCount = 240
-            focusedChannel = channels.first?.id
+            // R71: focus stays on the group chip; stealing it to the
+            // first channel made the next group need a press to get
+            // focus back and another to load.
             prefetchAdjacentGroups(iptv, around: value)
         } catch is CancellationError {
         } catch {
@@ -653,6 +671,7 @@ struct LiveChannelsView: View {
                 if let first = shown.first {
                     group = first
                     await loadGroup(iptv, first)
+                    focusedChannel = channels.first?.id
                 } else {
                     channels = []
                 }
