@@ -2857,3 +2857,8 @@
 "No more pictures" = "没有更多图片了";
 
 "This is the first picture" = "已经是第一张了";
+
+"Loading Timeout: %lld Seconds" = "加载超时：%lld 秒";
+"Increase by 5 Seconds" = "增加 5 秒";
+"Decrease by 5 Seconds" = "减少 5 秒";
+"Reset to 20 Seconds" = "恢复默认 20 秒";

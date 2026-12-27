@@ -327,6 +327,10 @@ import IOKit.pwr_mgt
     /// rules depend on it), so live-only playback fixes key off this.
     var liveSourceKey: String?
     var rememberedLine = 0
+    /// R84: this live source's loading timeout (seconds with no bytes
+    /// before the line is skipped), set from the source's long-press
+    /// menu; 20 by default.
+    var startTimeout: TimeInterval = 20
     /// R74: whether this channel is an Xtream/Stalker movie or episode,
     /// which opens once on the account's one connection (`IPTVVODPlayback`)
     /// instead of being pre-read, probed, repackaged on six connections
@@ -1396,14 +1400,16 @@ import IOKit.pwr_mgt
             let multipleLines = lines.count > 1
             let liveSource = liveSourceKey != nil
             let panelVOD = isPanelVOD(channel)
-            let wait = Duration.seconds(panelVOD
+            let wait = Duration.seconds(max(panelVOD
                 ? IPTVVODPlayback.startWait(panelVOD: true, hasMultipleLines: multipleLines, localProxy: localProxy)
-                : LivePlayback.startWait(live: liveSource, hasMultipleLines: multipleLines, localProxy: localProxy))
+                : LivePlayback.startWait(live: liveSource, hasMultipleLines: multipleLines, localProxy: localProxy),
+                liveSource ? startTimeout + 5 : 0))
             lineWatch = Task { [weak self] in
                 // A source that never sends a byte (the host doesn't answer) gives way at the silent check; one that has
                 // started sending gets the full wait. With no next line and no other source either, the wait ends in
                 // an error the viewer can retry or leave from, never in "still connecting" forever (tvbox 玩偶).
-                let first = Duration.seconds(panelVOD
+                let first = Duration.seconds(liveSource && !localProxy ? startTimeout
+                    : panelVOD
                     ? IPTVVODPlayback.startSilentCheck(panelVOD: true, hasMultipleLines: multipleLines, localProxy: localProxy)
                     : LivePlayback.startSilentCheck(live: liveSource, hasMultipleLines: multipleLines, localProxy: localProxy))
                 try? await Task.sleep(for: first)

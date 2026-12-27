@@ -17,6 +17,9 @@ struct LiveTVView: View {
     /// since the configuration itself is not ours to rewrite. A source added
     /// as its own subscription edits its subscription instead.
     @State private var overrides: [String: LiveSourceOverride] = [:]
+    /// Bumped when a source's loading timeout changes, so its menu
+    /// label reads the new value next time it opens.
+    @State private var timeoutRevision = 0
 
     private var playlists: [LiveSource] {
         (store.subscription?.lives ?? []).filter { overrides[$0.id]?.removed != true }
@@ -92,9 +95,11 @@ struct LiveTVView: View {
     /// (Hide/Show, Edit List, Refresh, Remove Playlist). A configuration
     /// playlist or a live spider refreshes/removes through its override
     /// instead of a subscription of its own; the menu does not change.
-    @ViewBuilder private func liveSourceMenu(hidden: Bool, edit: @escaping () -> Void,
+    @ViewBuilder private func liveSourceMenu(sourceID: String, hidden: Bool, edit: @escaping () -> Void,
                                              toggle: @escaping () -> Void, editList: @escaping () -> Void,
                                              refresh: @escaping () -> Void, remove: @escaping () -> Void) -> some View {
+        let _ = timeoutRevision
+        let timeout = store.liveTimeout(source: sourceID)
         Button(action: edit) { Label(L10n.text("Edit Source"), systemImage: "pencil") }
             .accessibilityIdentifier("live.source.edit")
         Button(action: toggle) {
@@ -104,6 +109,22 @@ struct LiveTVView: View {
         Button(action: editList) { Label(L10n.text("Edit List"), systemImage: "checklist") }
             .accessibilityIdentifier("live.source.editList")
         Button(action: refresh) { Label(L10n.text("Refresh"), systemImage: "arrow.clockwise") }
+        Menu {
+            Button { store.setLiveTimeout(source: sourceID, seconds: timeout + 5); timeoutRevision += 1 } label: {
+                Label(L10n.text("Increase by 5 Seconds"), systemImage: "plus")
+            }
+            .disabled(timeout >= 60)
+            Button { store.setLiveTimeout(source: sourceID, seconds: timeout - 5); timeoutRevision += 1 } label: {
+                Label(L10n.text("Decrease by 5 Seconds"), systemImage: "minus")
+            }
+            .disabled(timeout <= 5)
+            Button { store.setLiveTimeout(source: sourceID, seconds: 20); timeoutRevision += 1 } label: {
+                Label(L10n.text("Reset to 20 Seconds"), systemImage: "arrow.counterclockwise")
+            }
+        } label: {
+            Label(L10n.text("Loading Timeout: %lld Seconds", timeout), systemImage: "timer")
+        }
+        .accessibilityIdentifier("live.source.timeout")
         Button(role: .destructive, action: remove) {
             Label(L10n.text("Remove Playlist"), systemImage: "trash")
         }
@@ -112,7 +133,7 @@ struct LiveTVView: View {
     @ViewBuilder private func playlistMenu(_ original: LiveSource) -> some View {
         let shown = shownPlaylist(original)
         let own = ownSubscription(shown) ?? ownSubscription(original)
-        liveSourceMenu(hidden: hiddenIDs.contains(original.id),
+        liveSourceMenu(sourceID: original.id, hidden: hiddenIDs.contains(original.id),
                        edit: { editingSource = own.map { .own(entry: $0, source: shown) }
                                    ?? .playlist(original: original, shown: shown) },
                        toggle: { toggleHidden(original) },
@@ -154,7 +175,7 @@ struct LiveTVView: View {
 
     @ViewBuilder private func spiderMenu(_ original: Site) -> some View {
         let shown = shownSite(original)
-        liveSourceMenu(hidden: hiddenIDs.contains(spiderID(original)),
+        liveSourceMenu(sourceID: spiderID(original), hidden: hiddenIDs.contains(spiderID(original)),
                        edit: { editingSource = .spider(original: original, shown: shown) },
                        toggle: {
                            var next = hiddenIDs

@@ -193,6 +193,24 @@ import TVCore
         all[source] = line
         if let data = try? JSONEncoder().encode(all) { playbackDefaults.set(data, forKey: Self.liveLineKey) }
     }
+    /// R84: how long a live source's channel may load with no bytes
+    /// before it is skipped, per source (long-press menu on the
+    /// source). Default 20 s; a slow panel can be given more, a fast
+    /// one less, without changing every other source.
+    private static let liveTimeoutKey = "xiLiveTimeout"
+    func liveTimeout(source: String) -> Int {
+        guard let data = playbackDefaults.data(forKey: Self.liveTimeoutKey),
+              let all = try? JSONDecoder().decode([String: Int].self, from: data) else { return 20 }
+        return min(max(all[source] ?? 20, 5), 60)
+    }
+    func setLiveTimeout(source: String, seconds: Int) {
+        var all: [String: Int] = [:]
+        if let data = playbackDefaults.data(forKey: Self.liveTimeoutKey) {
+            all = (try? JSONDecoder().decode([String: Int].self, from: data)) ?? [:]
+        }
+        all[source] = min(max(seconds, 5), 60)
+        if let data = try? JSONEncoder().encode(all) { playbackDefaults.set(data, forKey: Self.liveTimeoutKey) }
+    }
     private static let liveLastKey = "xiLiveLast"
     private static let liveLastSource = "__source__"
     private func allLiveLast() -> [String: String] {

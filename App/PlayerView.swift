@@ -2714,6 +2714,7 @@ extension Store {
     if channel.historyContext == nil, store.liveIDs.contains(channel.id), !store.liveSourceID.isEmpty {
         session.liveSourceKey = store.liveSourceID
         session.rememberedLine = store.rememberedLiveLine(source: store.liveSourceID)
+        session.startTimeout = TimeInterval(store.liveTimeout(source: store.liveSourceID))
     } else {
         session.liveSourceKey = nil
         session.rememberedLine = 0
