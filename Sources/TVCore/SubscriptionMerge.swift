@@ -135,7 +135,9 @@ public struct SubscriptionEntry: Codable, Hashable, Identifiable, Sendable {
     /// raw.githubusercontent.com, so a GitHub address reads as its repository.
     public var title: String {
         let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard name.isEmpty else { return name }
+        guard name.isEmpty else { return IPTVSource.shortenedTitle(name) }
+        // An Xtream/Stalker account reads as its short title (R77).
+        if let iptv = URL(string: address).flatMap(IPTVSource.parse) { return iptv.shortName }
         guard let url = URL(string: address), let host = url.host() else { return address }
         if ImportedFiles.isImported(address) { return url.lastPathComponent }
         let parts = url.pathComponents.filter { $0 != "/" }

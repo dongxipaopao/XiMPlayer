@@ -211,9 +211,9 @@ struct LiveTVView: View {
     private func title(_ source: LiveSource) -> String {
         if let entry = ownSubscription(source) {
             let typed = entry.name.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !typed.isEmpty { return typed }
+            if !typed.isEmpty { return IPTVSource.shortenedTitle(typed) }
         }
-        return source.name
+        return IPTVSource.shortenedTitle(source.name)
     }
 
     /// Playlists the viewer hid (this device only: nothing is removed), by `LiveSource.id`.

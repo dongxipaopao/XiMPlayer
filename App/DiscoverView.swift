@@ -2233,9 +2233,9 @@ extension Store {
     func liveName(_ source: LiveSource) -> String {
         if let entry = ownLiveEntry(source) {
             let name = entry.name.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !name.isEmpty { return name }
+            if !name.isEmpty { return IPTVSource.shortenedTitle(name) }
         }
-        return source.name
+        return IPTVSource.shortenedTitle(source.name)
     }
 }
 
@@ -2994,13 +2994,13 @@ private struct ContentSourceMenu: View {
                             // Unique row identity even when keys repeat (Site.id is the key alone):
                             // duplicate ids in a lazy grid leave some cards dead.
                             ForEach(Array(sites.enumerated()), id: \.offset) { _, site in
-                                card(site.name, symbol: "play.rectangle", selected: current.matches(site, fallbackOrigin: store.subscription?.origin), pick: DiscoverContent.site(site, fallbackOrigin: store.subscription?.origin))
+                                card(IPTVSource.shortenedTitle(site.name), symbol: "play.rectangle", selected: current.matches(site, fallbackOrigin: store.subscription?.origin), pick: DiscoverContent.site(site, fallbackOrigin: store.subscription?.origin))
                                     .contextMenu { siteMenu(site) }
                             }
                         }
                         #else
                         ForEach(Array(sites.enumerated()), id: \.offset) { _, site in
-                            row(site.name, symbol: "play.rectangle", selected: current.matches(site, fallbackOrigin: store.subscription?.origin), pick: DiscoverContent.site(site, fallbackOrigin: store.subscription?.origin))
+                            row(IPTVSource.shortenedTitle(site.name), symbol: "play.rectangle", selected: current.matches(site, fallbackOrigin: store.subscription?.origin), pick: DiscoverContent.site(site, fallbackOrigin: store.subscription?.origin))
                                 .contextMenu { siteMenu(site) }
                         }
                         #endif
@@ -3010,7 +3010,7 @@ private struct ContentSourceMenu: View {
                         heading(L10n.text("Live Sources"))
                         LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
                             ForEach(Array(liveSites.enumerated()), id: \.offset) { _, site in
-                                card(site.name, symbol: "dot.radiowaves.left.and.right",
+                                card(IPTVSource.shortenedTitle(site.name), symbol: "dot.radiowaves.left.and.right",
                                      selected: current.matches(site, fallbackOrigin: store.subscription?.origin),
                                      pick: DiscoverContent.site(site, fallbackOrigin: store.subscription?.origin))
                                     .contextMenu { siteMenu(site) }
@@ -3024,7 +3024,7 @@ private struct ContentSourceMenu: View {
                         #else
                         heading(L10n.text("Live TV"))
                         ForEach(Array(liveSites.enumerated()), id: \.offset) { _, site in
-                            row(site.name, symbol: "dot.radiowaves.left.and.right",
+                            row(IPTVSource.shortenedTitle(site.name), symbol: "dot.radiowaves.left.and.right",
                                 selected: current.matches(site, fallbackOrigin: store.subscription?.origin),
                                 pick: DiscoverContent.site(site, fallbackOrigin: store.subscription?.origin))
                                 .contextMenu { siteMenu(site) }

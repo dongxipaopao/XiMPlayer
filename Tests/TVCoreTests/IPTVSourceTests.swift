@@ -141,3 +141,24 @@ import Testing
     // A movie file AVPlayer cannot open is repackaged by name, live TS aside.
     #expect(Remux.handles(name: "movie.ts") && Remux.handles(name: "movie.m2ts"))
 }
+
+@Test func iptvTitlesAreShort() throws {
+    // R77: "Xtream · <host>" was too long on a tile; the title is
+    // "X-<host>" / "S-<host>", and a title saved under the old form
+    // displays shortened without renaming the stored source.
+    let xtream = try #require(IPTVSource.xtream(server: "panel.example.com:8080",
+                                                username: "u1", password: "p1"))
+    #expect(xtream.shortName == "X-panel.example.com")
+    #expect(xtream.subscription().lives[0].name == "X-panel.example.com")
+    #expect(xtream.subscription().sites[0].name == "X-panel.example.com")
+    let stalker = try #require(IPTVSource.stalker(portal: "portal.example.com:8080/c",
+                                                  mac: "00:1A:79:12:34:56"))
+    #expect(stalker.shortName == "S-portal.example.com")
+    #expect(stalker.subscription().lives[0].name == "S-portal.example.com")
+    #expect(IPTVSource.shortenedTitle("Xtream · panel.example.com") == "X-panel.example.com")
+    #expect(IPTVSource.shortenedTitle("Stalker · portal.example.com") == "S-portal.example.com")
+    #expect(IPTVSource.shortenedTitle("X-panel.example.com") == "X-panel.example.com")
+    #expect(IPTVSource.shortenedTitle("My Channels") == "My Channels")
+    #expect(SubscriptionEntry(address: xtream.address.absoluteString).title == "X-panel.example.com")
+    #expect(SubscriptionEntry(address: stalker.address.absoluteString).title == "S-portal.example.com")
+}

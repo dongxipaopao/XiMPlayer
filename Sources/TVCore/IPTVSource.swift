@@ -99,11 +99,31 @@ public enum IPTVSource: Equatable, Sendable {
         }
     }
 
+    /// The source's short title (R77): "X-<host>" / "S-<host>". The old
+    /// "Xtream · <host>" / "Stalker · <host>" was too long on a tile.
+    public var shortName: String {
+        switch self {
+        case .xtream: return "X-" + host
+        case .stalker: return "S-" + host
+        }
+    }
+
+    /// A title saved under the old long form, shortened for display
+    /// (R77): sources added before keep their stored name and identity,
+    /// only the shown title drops the long prefix. Anything else is
+    /// returned as it is, a viewer's own name included.
+    public static func shortenedTitle(_ title: String) -> String {
+        for (long, short) in [("Xtream · ", "X-"), ("Stalker · ", "S-")] where title.hasPrefix(long) {
+            return short + title.dropFirst(long.count)
+        }
+        return title
+    }
+
     /// The subscription this source imports as: its live playlist (when live
     /// is on) and one on-demand source for its movies/series (when either is
     /// on), both under the address it was added by.
     public func subscription() -> Subscription {
-        let name = "\(kindName) · \(host)"
+        let name = shortName
         var sites: [Site] = []
         if options.movies || options.series {
             let key = "iptv-" + String(PluginChecksum.sha256(Data(address.absoluteString.utf8)).prefix(12))
