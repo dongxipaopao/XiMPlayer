@@ -1349,12 +1349,13 @@ import IOKit.pwr_mgt
             // not the dead host the check exists for (`LocalAccelProxy`).
             let localProxy = LocalAccelProxy.isProxy(channel.url)
             let multipleLines = lines.count > 1
-            let wait = Duration.seconds(LivePlayback.startWait(live: liveSourceKey != nil, hasMultipleLines: multipleLines, localProxy: localProxy))
+            let liveSource = liveSourceKey != nil
+            let wait = Duration.seconds(LivePlayback.startWait(live: liveSource, hasMultipleLines: multipleLines, localProxy: localProxy))
             lineWatch = Task { [weak self] in
                 // A source that never sends a byte (the host doesn't answer) gives way at the silent check; one that has
                 // started sending gets the full wait. With no next line and no other source either, the wait ends in
                 // an error the viewer can retry or leave from, never in "still connecting" forever (tvbox 玩偶).
-                let first = Duration.seconds(LivePlayback.startSilentCheck(live: liveSourceKey != nil, hasMultipleLines: multipleLines, localProxy: localProxy))
+                let first = Duration.seconds(LivePlayback.startSilentCheck(live: liveSource, hasMultipleLines: multipleLines, localProxy: localProxy))
                 try? await Task.sleep(for: first)
                 guard let self, !Task.isCancelled, self.generation == activeGeneration, self.lineReadyAt == nil, self.error == nil else { return }
                 if first < wait, self.transfer.received > 0 {
