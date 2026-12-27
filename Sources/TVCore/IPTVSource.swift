@@ -595,6 +595,18 @@ extension HTTPClient {
 /// A Stalker portal session: the api address that answered the handshake and
 /// its token, kept a few minutes so a refresh and a channel tap do not each
 /// handshake (a new token ends the one other requests are using).
+/// R73: the portal's last error text, written from the nested create_link
+/// asks and read after them; a locked box so Swift 6 region isolation
+/// accepts the capture (a plain captured var failed the archive).
+final class PortalSaidBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = ""
+    var text: String {
+        get { lock.lock(); defer { lock.unlock() }; return value }
+        set { lock.lock(); value = newValue; lock.unlock() }
+    }
+}
+
 actor StalkerSession {
     static let shared = StalkerSession()
 
@@ -774,7 +786,8 @@ actor StalkerSession {
         let type = ["itv", "vod", "series"].contains(query["type"] ?? "") ? query["type"]! : "itv"
         let linkType = type == "itv" ? "itv" : "vod"
         let session = try await session(portal: portal, mac: mac, http: http)
-        var said = ""
+        let saidBox = PortalSaidBox()
+        var said: String { saidBox.text }
         func ask(_ asked: String, series: String = "", ownFallback: Bool = true) async -> URL? {
             guard !asked.isEmpty else { return nil }
             let encoded = asked.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? asked
@@ -783,7 +796,7 @@ actor StalkerSession {
                 params: "type=\(linkType)&action=create_link&cmd=\(encoded)&series=\(series)&forced_storage=0&disable_ad=0&download=0&force_ch_link_check=0")
             else { return nil }
             if let text = answer.object?["error"]?.string ?? answer.object?["msg"]?.string, !text.isEmpty {
-                said = text
+                saidBox.text = text
             }
             return Self.playableLink(answerCmd: answer.object?["cmd"]?.string,
                                      askedCmd: ownFallback ? asked : "", portal: portal)
