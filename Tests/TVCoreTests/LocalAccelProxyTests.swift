@@ -70,4 +70,46 @@ struct LocalAccelProxyTests {
         #expect(LocalAccelProxy.startWait(hasMultipleLines: false, localProxy: false) == 25)
         #expect(LocalAccelProxy.startSilentCheck(hasMultipleLines: false, localProxy: false) == 12)
     }
+
+    /// R70: a live channel opens its stream once. The ad-skip fetch and the
+    /// HEVC look-ahead each opened it again before AVPlayer, spending a
+    /// one-connection panel account's only connection, so most Xtream
+    /// channels failed and one played now and then.
+    @Test func aLiveChannelOpensItsStreamOnce() {
+        // No look-ahead for a live channel not already known to carry HEVC;
+        // a known-HEVC one still opens repackaged, and VOD is unchanged.
+        #expect(!LivePlayback.preprobesHEVC(live: true, verdict: nil))
+        #expect(!LivePlayback.preprobesHEVC(live: true, verdict: false))
+        #expect(LivePlayback.preprobesHEVC(live: true, verdict: true))
+        #expect(LivePlayback.preprobesHEVC(live: false, verdict: nil))
+        #expect(LivePlayback.preprobesHEVC(live: false, verdict: true))
+        #expect(!LivePlayback.preprobesHEVC(live: false, verdict: false))
+        // The ad-skip rule needs a finished playlist: never fetched live.
+        #expect(!LivePlayback.routesAds(live: true))
+        #expect(LivePlayback.routesAds(live: false))
+    }
+
+    @Test func aSlowLiveStartKeepsTheFullWaits() {
+        // Silence gives way at ten seconds between lines, as before; a line
+        // that is sending bytes keeps the full 25 s instead of dying at ten
+        // (a slow 4K channel), and a single line is checked at twelve.
+        #expect(LivePlayback.startWait(live: true, hasMultipleLines: true, localProxy: false) == 25)
+        #expect(LivePlayback.startSilentCheck(live: true, hasMultipleLines: true, localProxy: false) == 10)
+        #expect(LivePlayback.startWait(live: true, hasMultipleLines: false, localProxy: false) == 25)
+        #expect(LivePlayback.startSilentCheck(live: true, hasMultipleLines: false, localProxy: false) == 12)
+        // On-demand and loopback-accelerator waits are exactly as before.
+        #expect(LivePlayback.startWait(live: false, hasMultipleLines: true, localProxy: false) == 10)
+        #expect(LivePlayback.startSilentCheck(live: false, hasMultipleLines: true, localProxy: false) == 10)
+        #expect(LivePlayback.startWait(live: true, hasMultipleLines: true, localProxy: true) == 25)
+        #expect(LivePlayback.startSilentCheck(live: true, hasMultipleLines: true, localProxy: true) == 25)
+        // Buffering without a picture: the full 20 s live, tightened only
+        // on demand with a fallback.
+        #expect(LivePlayback.pictureStallTicks(live: true, hasFallback: true, localProxy: false) == 80)
+        #expect(LivePlayback.pictureStallTicks(live: false, hasFallback: true, localProxy: false) == 48)
+        #expect(LivePlayback.pictureStallTicks(live: false, hasFallback: false, localProxy: false) == 80)
+        // No 20-second forward buffer asked of a live edge.
+        #expect(LivePlayback.forwardBufferDuration(live: true, localProxy: false) == nil)
+        #expect(LivePlayback.forwardBufferDuration(live: false, localProxy: false) == 20)
+        #expect(LivePlayback.forwardBufferDuration(live: false, localProxy: true) == nil)
+    }
 }

@@ -1349,12 +1349,12 @@ import IOKit.pwr_mgt
             // not the dead host the check exists for (`LocalAccelProxy`).
             let localProxy = LocalAccelProxy.isProxy(channel.url)
             let multipleLines = lines.count > 1
-            let wait = Duration.seconds(LocalAccelProxy.startWait(hasMultipleLines: multipleLines, localProxy: localProxy))
+            let wait = Duration.seconds(LivePlayback.startWait(live: liveSourceKey != nil, hasMultipleLines: multipleLines, localProxy: localProxy))
             lineWatch = Task { [weak self] in
                 // A source that never sends a byte (the host doesn't answer) gives way at the silent check; one that has
                 // started sending gets the full wait. With no next line and no other source either, the wait ends in
                 // an error the viewer can retry or leave from, never in "still connecting" forever (tvbox 玩偶).
-                let first = Duration.seconds(LocalAccelProxy.startSilentCheck(hasMultipleLines: multipleLines, localProxy: localProxy))
+                let first = Duration.seconds(LivePlayback.startSilentCheck(live: liveSourceKey != nil, hasMultipleLines: multipleLines, localProxy: localProxy))
                 try? await Task.sleep(for: first)
                 guard let self, !Task.isCancelled, self.generation == activeGeneration, self.lineReadyAt == nil, self.error == nil else { return }
                 if first < wait, self.transfer.received > 0 {
@@ -1370,7 +1370,7 @@ import IOKit.pwr_mgt
                 }
             }
         }
-        Diagnostics.shared.record(.info, "player", "start name=\(channel.name) group=\(channel.group) url=\(channel.url.absoluteString) headers=\(channel.headers.keys.sorted().joined(separator: ","))")
+        Diagnostics.shared.record(.info, "player", "start name=\(channel.name) group=\(channel.group) host=\(channel.url.host() ?? "-") ext=\(channel.url.pathExtension) live=\(liveSourceKey != nil) headers=\(channel.headers.keys.sorted().joined(separator: ","))")
         preparation = Task { [weak self] in
             guard let self else { return }
             var channel = channel
@@ -1433,12 +1433,16 @@ import IOKit.pwr_mgt
             // look below would fetch that file whole, as a playlist, ahead of the first frame.
             // A playlist behind one that really needs repackaging is still caught while it plays
             // (`checkSegmentedPicture`).
-            if Self.mayBeSegmentedHLS(address), HEVCTransportMemory.verdict(address) != false, !Remux.isRemuxed(address),
-               !LocalAccelProxy.isProxy(address) {
+            if Self.mayBeSegmentedHLS(address),
+               LivePlayback.preprobesHEVC(live: liveSourceKey != nil, verdict: HEVCTransportMemory.verdict(address)),
+               !Remux.isRemuxed(address), !LocalAccelProxy.isProxy(address) {
                 if HEVCTransportMemory.verdict(address) == nil { self.note(L10n.text("Connecting to %@", Self.server(address.host()))) }
                 let remuxed = try? await HLSRemux.open(address, headers: channel.headers, hevcOnly: true)
                 guard self.generation == activeGeneration, !Task.isCancelled else { if let remuxed { Remux.stop(remuxed) }; return }
-                HEVCTransportMemory.remember(address, hevc: remuxed != nil)
+                // A known-HEVC live channel whose repackager could not open
+                // this time keeps its verdict; the direct open below and the
+                // no-picture repackager still get their chance.
+                if liveSourceKey == nil || remuxed != nil { HEVCTransportMemory.remember(address, hevc: remuxed != nil) }
                 if let remuxed {
                     Diagnostics.shared.record(.info, "player", "hls hevc in ts; repackaged at start host=\(address.host() ?? "-")")
                     self.note(L10n.text("Repackaging the video for this device"))
@@ -1542,7 +1546,10 @@ import IOKit.pwr_mgt
         // ahead makes it fetch against the accelerator's threads before the first frame, which
         // is the prefetch that starved the start. The episode's address names the proxy after
         // repackaging or the cloud stream hid it.
-        else if !isLive, !LocalAccelProxy.isProxy(anyOf: channel.url, url) { item.preferredForwardBufferDuration = 20 }
+        else if let forward = LivePlayback.forwardBufferDuration(live: liveSourceKey != nil || isLive,
+                                                                  localProxy: LocalAccelProxy.isProxy(anyOf: channel.url, url)) {
+            item.preferredForwardBufferDuration = forward
+        }
         item.textStyleRules = Self.subtitleRules()
         subtitles.attach(item)
         #if DEBUG
@@ -1744,8 +1751,9 @@ import IOKit.pwr_mgt
                 if state == .playing, !drawn, !repackaged, budget.played + 1 >= PictureWaitBudget.playTicks { trusted = await Self.mayBeHEVC(video) }
                 // Buffering without a picture: tightened to 12 s where another line or source can
                 // play it, the full 20 s through a loopback accelerator (`LocalAccelProxy`).
-                let stallTicks = LocalAccelProxy.pictureStallTicks(hasFallback: self.lines.count > 1 || self.onSourceExhausted != nil,
-                                                                   localProxy: LocalAccelProxy.isProxy(anyOf: channel.url, url))
+                let stallTicks = LivePlayback.pictureStallTicks(live: self.liveSourceKey != nil,
+                                                                hasFallback: self.lines.count > 1 || self.onSourceExhausted != nil,
+                                                                localProxy: LocalAccelProxy.isProxy(anyOf: channel.url, url))
                 switch budget.tick(playing: state == .playing, waiting: state == .waitingToPlayAtSpecifiedRate, frameDrawn: drawn, trustedWithoutFrames: trusted, stallTicks: stallTicks) {
                 case .waiting: continue
                 case .reveal: self.revealPicture(); return
@@ -2577,7 +2585,8 @@ extension PlaybackSession {
         }
         #else
         // A video whose playlist carries spliced-in ads opens through the loader that cuts them (#567); any other plays as it is.
-        if prepared.url == address, address.pathExtension.lowercased() == "m3u8", ["http", "https"].contains(address.scheme),
+        if prepared.url == address, LivePlayback.routesAds(live: liveSourceKey != nil),
+           address.pathExtension.lowercased() == "m3u8", ["http", "https"].contains(address.scheme),
            channel.url.scheme != DownloadLibrary.scheme,
            let routed = await AdSkip.route(address, headers: channel.headers.merging(CloudStreams.playlistHeaders(for: address) ?? [:]) { $1 }) {
             prepared.url = routed

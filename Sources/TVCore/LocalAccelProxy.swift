@@ -79,3 +79,57 @@ public enum LocalAccelProxy {
         hasFallback && !localProxy ? min(chosen, 15) : chosen
     }
 }
+
+/// How a live-list channel (Xtream/Stalker/M3U) opens, R70. A panel account
+/// often allows one connection: every extra open of the same stream before
+/// AVPlayer's own — the ad-skip playlist fetch (its rule only ever applies
+/// to a finished VOD playlist), the HEVC look-ahead downloading the playlist
+/// and its first segments — spends that connection, and the real open is
+/// refused or starved, so most channels fail and one plays now and then,
+/// while a player that opens the stream once plays them all. So a live
+/// channel opens exactly once, directly; the no-picture repackager still
+/// catches HEVC-in-TS and MP2 sound after the direct open, and a channel
+/// already known to carry HEVC still opens repackaged at once (that fetch
+/// is the playback, not a look-ahead). A slow 4K start also keeps the full
+/// waits: silence still gives way to the next line at ten seconds, but a
+/// line that is sending bytes is not killed at ten, and no 20-second
+/// forward buffer is asked of a live edge.
+public enum LivePlayback {
+    /// Whether the HEVC look-ahead runs before play: never for a live
+    /// channel not already known to carry HEVC.
+    public static func preprobesHEVC(live: Bool, verdict: Bool?) -> Bool {
+        live ? verdict == true : verdict != false
+    }
+
+    /// Whether the ad-skip playlist fetch runs: its rule needs a finished
+    /// playlist, so never for a live channel.
+    public static func routesAds(live: Bool) -> Bool { !live }
+
+    /// How long a live start may take while bytes are arriving, before the
+    /// next line is tried: the full wait, lines to fall back on or not.
+    public static func startWait(live: Bool, hasMultipleLines: Bool, localProxy: Bool) -> TimeInterval {
+        live && !localProxy ? 25
+            : LocalAccelProxy.startWait(hasMultipleLines: hasMultipleLines, localProxy: localProxy)
+    }
+
+    /// The silence check inside `startWait`: a live line that has sent
+    /// nothing by now gives way, as before; one that is sending keeps the
+    /// rest of the full wait.
+    public static func startSilentCheck(live: Bool, hasMultipleLines: Bool, localProxy: Bool) -> TimeInterval {
+        live && !localProxy ? (hasMultipleLines ? 10 : LocalAccelProxy.tightSilentLimit)
+            : LocalAccelProxy.startSilentCheck(hasMultipleLines: hasMultipleLines, localProxy: localProxy)
+    }
+
+    /// Buffering without a picture: a live channel keeps the full 20 s
+    /// (80 quarter-second ticks), not the tightened 12 s a fallback allows.
+    public static func pictureStallTicks(live: Bool, hasFallback: Bool, localProxy: Bool) -> Int {
+        live && !localProxy ? PictureWaitBudget.stallTicks
+            : LocalAccelProxy.pictureStallTicks(hasFallback: hasFallback, localProxy: localProxy)
+    }
+
+    /// The forward buffer asked of the item: none for a live edge (AVPlayer's
+    /// own), 20 s for an on-demand stream not through a loopback accelerator.
+    public static func forwardBufferDuration(live: Bool, localProxy: Bool) -> TimeInterval? {
+        live || localProxy ? nil : 20
+    }
+}
