@@ -1064,10 +1064,14 @@ final class TitleSafePlayerController: AVPlayerViewController {
             }
         }
         if onLiveLongLeft != nil, presses.contains(where: { $0.type == .leftArrow }) {
+            // Only with no controls showing (full-screen picture): with
+            // the bar up, its first control is the channel list button,
+            // and Left belongs to the bar.
+            let wasHidden = !barVisible()
             heldLeftAt = Date(); heldLeftOpened = false
             let held = heldLeftAt
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.55) { [weak self] in
-                guard let self, self.heldLeftAt == held, !self.heldLeftOpened else { return }
+                guard let self, self.heldLeftAt == held, !self.heldLeftOpened, wasHidden else { return }
                 self.heldLeftOpened = true
                 self.onLiveLongLeft?()
             }
