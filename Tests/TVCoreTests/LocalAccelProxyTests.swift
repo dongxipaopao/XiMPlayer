@@ -94,9 +94,9 @@ struct LocalAccelProxyTests {
         // that is sending bytes keeps the full 25 s instead of dying at ten
         // (a slow 4K channel), and a single line is checked at twelve.
         #expect(LivePlayback.startWait(live: true, hasMultipleLines: true, localProxy: false) == 25)
-        #expect(LivePlayback.startSilentCheck(live: true, hasMultipleLines: true, localProxy: false) == 10)
+        #expect(LivePlayback.startSilentCheck(live: true, hasMultipleLines: true, localProxy: false) == 20)
         #expect(LivePlayback.startWait(live: true, hasMultipleLines: false, localProxy: false) == 25)
-        #expect(LivePlayback.startSilentCheck(live: true, hasMultipleLines: false, localProxy: false) == 12)
+        #expect(LivePlayback.startSilentCheck(live: true, hasMultipleLines: false, localProxy: false) == 20)
         // On-demand and loopback-accelerator waits are exactly as before.
         #expect(LivePlayback.startWait(live: false, hasMultipleLines: true, localProxy: false) == 10)
         #expect(LivePlayback.startSilentCheck(live: false, hasMultipleLines: true, localProxy: false) == 10)
@@ -154,8 +154,8 @@ struct LocalAccelProxyTests {
         // A slow panel keeps the full start wait: silence is not death at
         // twelve seconds when no other line can play the title.
         #expect(IPTVVODPlayback.startWait(panelVOD: true, hasMultipleLines: false, localProxy: false) == 25)
-        #expect(IPTVVODPlayback.startSilentCheck(panelVOD: true, hasMultipleLines: false, localProxy: false) == 25)
-        #expect(IPTVVODPlayback.startSilentCheck(panelVOD: true, hasMultipleLines: true, localProxy: false) == 12)
+        #expect(IPTVVODPlayback.startSilentCheck(panelVOD: true, hasMultipleLines: false, localProxy: false) == 20)
+        #expect(IPTVVODPlayback.startSilentCheck(panelVOD: true, hasMultipleLines: true, localProxy: false) == 20)
         #expect(IPTVVODPlayback.startSilentCheck(panelVOD: false, hasMultipleLines: false, localProxy: false) == 12)
     }
 

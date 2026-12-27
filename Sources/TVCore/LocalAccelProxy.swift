@@ -136,7 +136,12 @@ public enum LivePlayback {
     /// nothing by now gives way, as before; one that is sending keeps the
     /// rest of the full wait.
     public static func startSilentCheck(live: Bool, hasMultipleLines: Bool, localProxy: Bool) -> TimeInterval {
-        live && !localProxy ? (hasMultipleLines ? 10 : LocalAccelProxy.tightSilentLimit)
+        // R83: twenty silent seconds before a live line gives way
+        // (was 10/12): a slow panel's first segment — a big 4K one
+        // especially — had not landed by then, the byte count still
+        // read zero, and the channel was skipped before it loaded,
+        // while other players that wait play it.
+        live && !localProxy ? 20
             : LocalAccelProxy.startSilentCheck(hasMultipleLines: hasMultipleLines, localProxy: localProxy)
     }
 
@@ -246,7 +251,7 @@ public enum IPTVVODPlayback {
     /// Silence gives way at twelve seconds only when another line can
     /// play the title; a single panel line keeps the whole wait.
     public static func startSilentCheck(panelVOD: Bool, hasMultipleLines: Bool, localProxy: Bool) -> TimeInterval {
-        panelVOD && !localProxy ? (hasMultipleLines ? LocalAccelProxy.tightSilentLimit : 25)
+        panelVOD && !localProxy ? 20
             : LivePlayback.startSilentCheck(live: false, hasMultipleLines: hasMultipleLines, localProxy: localProxy)
     }
 
