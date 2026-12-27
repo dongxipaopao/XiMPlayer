@@ -240,6 +240,7 @@ import TVCore
             liveGroupCache = [openGroup: visible]
             liveAll = visible
             liveGroup = openGroup
+            prefetchAdjacentLiveGroups(iptv, around: openGroup)
             let last = allLiveLast()[id]
             playing = visible.first { $0.id == last } ?? first
         } catch is CancellationError {
@@ -267,6 +268,7 @@ import TVCore
         if let name, let cached = liveGroupCache[name] {
             liveAll = cached
             liveGroup = name
+            prefetchAdjacentLiveGroups(iptv, around: name)
             return
         }
         showToast(L10n.text("Opening live source…"))
@@ -280,8 +282,30 @@ import TVCore
                 if let name { liveGroupCache[name] = visible }
                 liveAll = visible
                 liveGroup = name
+                if let name { prefetchAdjacentLiveGroups(iptv, around: name) }
             } catch {
                 showToast(error.localizedDescription)
+            }
+        }
+    }
+
+    /// R66: the groups beside the playing one are read in the background
+    /// (two neighbours, low priority), so stepping group in the player's
+    /// lists shows channels at once instead of waiting on the panel.
+    private func prefetchAdjacentLiveGroups(_ iptv: IPTVSource, around name: String) {
+        guard let groups = liveGroupsOverride,
+              let at = groups.firstIndex(of: name) else { return }
+        let neighbours = [at - 1, at + 1].filter { groups.indices.contains($0) }
+            .map { groups[$0] }.filter { liveGroupCache[$0] == nil }
+        guard !neighbours.isEmpty else { return }
+        Task(priority: .utility) { @MainActor in
+            for neighbour in neighbours where liveGroupCache[neighbour] == nil {
+                let read = try? await Task.detached(priority: .utility) {
+                    try await HTTPClient().iptvChannels(iptv, group: neighbour)
+                }.value
+                if let read, liveGroupCache[neighbour] == nil {
+                    liveGroupCache[neighbour] = read.filter { !liveHidden.hides($0) }
+                }
             }
         }
     }

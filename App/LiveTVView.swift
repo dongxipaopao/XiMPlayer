@@ -428,7 +428,11 @@ struct LiveChannelsView: View {
                 // page had no categories to move to at all. They sit above the channel grid
                 // on every platform now; Up from the grid reaches them, Left/Right walks them.
                 groupChips.tvFocusSection()
-                if loading && channels.isEmpty { ProgressView(L10n.text("Loading channels…")) }
+                // R66: the wait is named at once when a group is opened,
+                // not only on an empty page — the opened group's channels
+                // replace the old group's only when they land, and a blank
+                // grid with no sign read as "not loading in time".
+                if loading { ProgressView(L10n.text("Loading channels…")) }
                 if let error {
                     EmptyResults(symbol: "exclamationmark.triangle", title: L10n.text("Unable to Load Channels"), message: error) {
                         AnyView(HStack(spacing: 12) {
@@ -507,8 +511,34 @@ struct LiveChannelsView: View {
     private func selectGroup(_ value: String?) {
         group = value
         guard let iptv = iptvSource else { return }
-        if let value, let cached = groupCache[value] { channels = cached; return }
+        if let value, let cached = groupCache[value] {
+            channels = cached
+            renderedCount = 240
+            focusedChannel = channels.first?.id
+            prefetchAdjacentGroups(iptv, around: value)
+            return
+        }
         Task { await loadGroup(iptv, value) }
+    }
+
+    /// R66: the groups beside the opened one are read in the background,
+    /// so stepping to the next group shows its channels at once instead
+    /// of waiting on the panel/portal after the tap. Two neighbours only,
+    /// low priority, and a group already cached is never read again.
+    private func prefetchAdjacentGroups(_ iptv: IPTVSource, around value: String?) {
+        guard let value, let groups = iptvGroups,
+              let at = groups.firstIndex(of: value) else { return }
+        let neighbours = [at - 1, at + 1].filter { groups.indices.contains($0) }
+            .map { groups[$0] }.filter { groupCache[$0] == nil }
+        guard !neighbours.isEmpty else { return }
+        Task(priority: .utility) { @MainActor in
+            for neighbour in neighbours where groupCache[neighbour] == nil {
+                let read = try? await Task.detached(priority: .utility) {
+                    try await HTTPClient().iptvChannels(iptv, group: neighbour)
+                }.value
+                if let read, groupCache[neighbour] == nil { groupCache[neighbour] = read }
+            }
+        }
     }
 
     private func loadGroup(_ iptv: IPTVSource, _ value: String?) async {
@@ -524,6 +554,7 @@ struct LiveChannelsView: View {
             if let value { groupCache[value] = read }
             renderedCount = 240
             focusedChannel = channels.first?.id
+            prefetchAdjacentGroups(iptv, around: value)
         } catch is CancellationError {
         } catch {
             guard !Task.isCancelled else { return }
