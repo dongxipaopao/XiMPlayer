@@ -17,15 +17,19 @@ public enum HLSRemux {
     /// this doesn't handle.
     /// `hevcOnly` opens only a stream whose picture is HEVC (a look before play: sound to convert or interlacing alone are
     /// left to AVPlayer, as they were, until it shows no picture).
-    public static func open(_ url: URL, headers: [String: String], hevcOnly: Bool = false) async throws -> URL {
-        try await open(url, headers: headers, network: HLSRemuxSession.network, device: RemuxSession.device(), hevcOnly: hevcOnly)
+    public static func open(_ url: URL, headers: [String: String], hevcOnly: Bool = false,
+                            singleConnection: Bool = false) async throws -> URL {
+        try await open(url, headers: headers, network: HLSRemuxSession.network, device: RemuxSession.device(), hevcOnly: hevcOnly,
+                       singleConnection: singleConnection)
     }
 
-    static func open(_ url: URL, headers: [String: String], network: URLSession, device: RemuxPlan.Device = .init(), hevcOnly: Bool = false) async throws -> URL {
+    static func open(_ url: URL, headers: [String: String], network: URLSession, device: RemuxPlan.Device = .init(), hevcOnly: Bool = false,
+                     singleConnection: Bool = false) async throws -> URL {
         // A subscription `hosts` redirect names where the stream really comes from; the playlist's
         // segments resolve against the alias, so one rewrite at the door covers every fetch.
         let url = HostRedirects.shared.rewrite(url)
-        let session = try await HLSRemuxSession.make(url, headers: headers, network: network, device: device, hevcOnly: hevcOnly)
+        let session = try await HLSRemuxSession.make(url, headers: headers, network: network, device: device, hevcOnly: hevcOnly,
+                                                     singleConnection: singleConnection)
         RemuxStore.shared.add(session)
         do {
             let base = try await RemuxServer.shared.base()
@@ -282,18 +286,25 @@ final class HLSRemuxSession: SegmentedStream, @unchecked Sendable {
     private var closed = false
     /// The segment AVPlayer asked for last (its picture), kept listed while a slow server holds it far behind.
     private var playing: Int?
-    private let gate = FetchGate(limit: liveFetches)
+    private let gate: FetchGate
+    /// R90: a panel account's one connection fetches one segment at
+    /// a time and prefetches none beside the probe — four at once
+    /// was four opens of the same stream to the panel.
+    private let singleConnection: Bool
 
     private init(segments: [HLSRemux.Segment], source: URL, live: Bool, target: Int, headers: [String: String],
-                 network: URLSession, device: RemuxPlan.Device) {
+                 network: URLSession, device: RemuxPlan.Device, singleConnection: Bool = false) {
         listed = segments; runs = Self.runs(segments, start: 0, run: 0)
         self.source = source; self.live = live; self.target = target
         self.headers = headers; self.network = network; self.device = device
+        self.singleConnection = singleConnection
+        gate = FetchGate(limit: singleConnection ? 1 : Self.liveFetches)
     }
 
     /// Reads the playlist (the variant with the highest bandwidth of a master one) and repackages one segment, which
     /// must be MPEG-TS carrying HEVC or sound to convert: a VOD stream's first, a live one's newest.
-    static func make(_ url: URL, headers: [String: String], network: URLSession, device: RemuxPlan.Device, hevcOnly: Bool = false) async throws -> HLSRemuxSession {
+    static func make(_ url: URL, headers: [String: String], network: URLSession, device: RemuxPlan.Device, hevcOnly: Bool = false,
+                     singleConnection: Bool = false) async throws -> HLSRemuxSession {
         let began = Date()
         var source = url
         var (text, address) = try await playlist(url, headers: headers, network: network)
@@ -308,9 +319,9 @@ final class HLSRemuxSession: SegmentedStream, @unchecked Sendable {
         let live = !text.contains("#EXT-X-ENDLIST")
         let target = max(1, HLSRemux.targetDuration(text) ?? 0, Int((segments.map(\.duration).max() ?? 1).rounded(.up)))
         let session = HLSRemuxSession(segments: segments, source: source, live: live, target: target, headers: headers,
-                                      network: network, device: device)
+                                      network: network, device: device, singleConnection: singleConnection)
         let probe = live ? segments.count - 1 : 0
-        if live {
+        if live, !singleConnection {
             // Those AVPlayer starts with, three target durations from the end, beside the probe.
             session.lock.withLock { for position in max(0, segments.count - Self.liveFetches)..<probe { _ = try? session.start(position) } }
         }

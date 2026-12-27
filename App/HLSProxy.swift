@@ -1,4 +1,3 @@
-#if os(macOS) || os(tvOS)
 import Foundation
 import Network
 import TVCore
@@ -32,6 +31,10 @@ actor HLSProxy {
     private var base: URL?
     private var startup: CheckedContinuation<URL, Error>?
     private var firstURL: URL?
+    /// Upstream fetches in flight, so `stop` can let go of the
+    /// account's one connection at once instead of leaving a segment
+    /// downloading behind a reconnect's wait (R90).
+    private var fetches: [UUID: Task<Void, Never>] = [:]
     init(headers: [String: String]) { self.headers = headers }
 
     func start(url: URL) async throws -> URL {
@@ -44,6 +47,9 @@ actor HLSProxy {
             connection.start(queue: DispatchQueue.global(qos: .userInitiated))
             Task { await self?.receive(connection, buffer: Data()) }
         }
+        // R90: panel playlists play through here on iPhone and Apple
+        // TV too, not only the Mac, so a segment is asked under the
+        // same name as its playlist (`PanelHLS`).
         return try await withCheckedThrowingContinuation { continuation in
             startup = continuation
             server.stateUpdateHandler = { [weak self] state in Task { await self?.stateChanged(state) } }
@@ -63,10 +69,15 @@ actor HLSProxy {
         default: break
         }
     }
-    func stop() { listener?.cancel(); listener = nil; routes.removeAll(); keys.removeAll() }
+    func stop() {
+        listener?.cancel(); listener = nil; routes.removeAll(); keys.removeAll()
+        fetches.values.forEach { $0.cancel() }; fetches.removeAll()
+    }
     private func register(_ url: URL, playlist: Bool = false) -> URL {
         if let key = keys[url] { return base!.appendingPathComponent(key) }
-        let extensionName = playlist || url.pathExtension.lowercased() == "m3u8" ? "m3u8" : "ts"
+        let known = url.pathExtension.lowercased()
+        let extensionName = playlist || known == "m3u8" ? "m3u8"
+            : ["ts", "m4s", "mp4", "aac", "mp3", "key", "vtt"].contains(known) ? known : "ts"
         let key = UUID().uuidString + "." + extensionName
         routes[key] = url
         keys[url] = key
@@ -79,7 +90,10 @@ actor HLSProxy {
             let request = bytes
             Task {
                 guard let self else { connection.cancel(); return }
-                if bytes.range(of: Data("\r\n\r\n".utf8)) != nil { await self.serve(connection, request: request) }
+                if bytes.range(of: Data("\r\n\r\n".utf8)) != nil {
+                    let id = UUID()
+                    self.fetches[id] = Task { await self.serve(connection, request: request); self.fetches[id] = nil }
+                }
                 else if error != nil || complete || bytes.count > 16384 { connection.cancel() }
                 else { await self.receive(connection, buffer: request) }
             }
@@ -94,22 +108,21 @@ actor HLSProxy {
         guard parts.count == 2, parts[0] == token, let url = routes[String(parts[1])] else { send(connection, code: 404, data: Data()); return }
         do {
             var upstream = URLRequest(url: url, timeoutInterval: 25)
+            // Every upstream ask carries the channel's headers — the
+            // playlist's name on its segments too (R90, `PanelHLS`).
             headers.forEach { upstream.setValue($1, forHTTPHeaderField: $0) }
-            let (stream, reply) = try await URLSession.shared.bytes(for: upstream)
+            // Whole-fetch, not byte by byte: a UHD segment read one
+            // byte at a time through AsyncBytes starved the start it
+            // was meant to feed. Cancellation (stop, reconnect) lets
+            // the panel connection go at once.
+            let (raw, reply) = try await URLSession.shared.data(for: upstream)
             guard let response = reply as? HTTPURLResponse else { send(connection, code: 502, data: Data()); return }
             guard (200..<300).contains(response.statusCode) else {
                 // Pass the real status on, so AVPlayer and the loading card can tell an expired link from a dead server.
                 stats.failed(url.host(), status: response.statusCode, message: nil)
                 send(connection, code: (400..<600).contains(response.statusCode) ? response.statusCode : 502, data: Data()); return
             }
-            var raw = Data()
-            if response.expectedContentLength > 0 { raw.reserveCapacity(Int(min(response.expectedContentLength, 64 << 20))) }
-            var pending = 0
-            for try await byte in stream {
-                raw.append(byte); pending += 1
-                if pending == 32 << 10 { stats.received(pending, from: url.host()); pending = 0 }
-            }
-            stats.received(pending, from: url.host())
+            stats.received(raw.count, from: url.host())
             var data = raw
             var mime = response.mimeType ?? "application/octet-stream"
             if let playlist = String(data: raw, encoding: .utf8), playlist.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("#EXTM3U") {
@@ -136,19 +149,7 @@ actor HLSProxy {
         }
     }
     private func rewrite(_ text: String, origin: URL) -> String {
-        text.components(separatedBy: .newlines).map { line in
-            let value = line.trimmingCharacters(in: .whitespaces)
-            if value.isEmpty { return line }
-            if !value.hasPrefix("#"), let url = URL(string: value, relativeTo: origin)?.absoluteURL { return register(url).absoluteString }
-            guard let regex = try? NSRegularExpression(pattern: "URI=\"([^\"]+)\"") else { return line }
-            var result = line
-            for match in regex.matches(in: line, range: NSRange(line.startIndex..., in: line)).reversed() {
-                guard let range = Range(match.range(at: 1), in: line), let url = URL(string: String(line[range]), relativeTo: origin)?.absoluteURL,
-                      let target = Range(match.range(at: 1), in: result) else { continue }
-                result.replaceSubrange(target, with: register(url).absoluteString)
-            }
-            return result
-        }.joined(separator: "\n")
+        PanelHLS.rewrite(text, origin: origin) { register($0).absoluteString }
     }
     private func send(_ connection: NWConnection, code: Int, data: Data, mime: String = "text/plain", extra: String = "", head: Bool = false) {
         let header = "HTTP/1.1 \(code) \(code == 200 ? "OK" : "Response")\r\nContent-Type: \(mime)\r\nContent-Length: \(data.count)\r\n\(extra)Connection: close\r\n\r\n"
@@ -157,4 +158,4 @@ actor HLSProxy {
         connection.send(content: response, completion: .contentProcessed { _ in connection.cancel() })
     }
 }
-#endif
+

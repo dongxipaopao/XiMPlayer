@@ -316,4 +316,100 @@ struct LocalAccelProxyTests {
         #expect(LiveReconnect.skipDelay(failures: 4) == 6)
         #expect(LiveReconnect.skipDelay(failures: 9) == 8)
     }
+
+    /// R90: a panel playlist plays through the loopback adapter so
+    /// its segments are asked under the playlist's name; ordinary
+    /// sources and panel movie files are untouched.
+    @Test func aPanelPlaylistAsksUnderOneNameThroughout() {
+        let vlc = ["User-Agent": "VLC/3.0.21 LibVLC/3.0.21"]
+        #expect(PanelHLS.usesUnifiedHeaders(
+            url: URL(string: "http://panel.example/live/u/p/42.m3u8")!,
+            headers: vlc, panelVOD: false))
+        #expect(PanelHLS.usesUnifiedHeaders(
+            url: URL(string: "http://panel.example/movie/u/p/7.m3u8")!,
+            headers: vlc, panelVOD: true))
+        #expect(PanelHLS.usesUnifiedHeaders(
+            url: URL(string: "http://portal.example/ch/9.m3u8?token=x")!,
+            headers: ["User-Agent": "Mozilla/5.0 MAG200",
+                      "X-User-Agent": "Model: MAG250; Link: WiFi"],
+            panelVOD: false))
+        // Ordinary m3u live, a panel movie file, a loopback line: as before.
+        #expect(!PanelHLS.usesUnifiedHeaders(
+            url: URL(string: "http://cdn.example/live/news.m3u8")!,
+            headers: vlc, panelVOD: false))
+        #expect(!PanelHLS.usesUnifiedHeaders(
+            url: URL(string: "http://panel.example/movie/u/p/7.mkv")!,
+            headers: vlc, panelVOD: true))
+        #expect(!PanelHLS.usesUnifiedHeaders(
+            url: URL(string: "http://127.0.0.1:8080/live/u/p/42.m3u8")!,
+            headers: vlc, panelVOD: false))
+    }
+
+    /// R90: every address a panel playlist names — relative segment,
+    /// other-host tokened segment, key, variant — is registered on
+    /// the adapter; none escapes to be asked under another name.
+    @Test func aPanelPlaylistRewritesEveryAddressItNames() {
+        var registered: [String] = []
+        let master = """
+        #EXTM3U
+        #EXT-X-STREAM-INF:BANDWIDTH=8000000
+        variant/uhd.m3u8?tok=1
+        """
+        let rewrittenMaster = PanelHLS.rewrite(
+            master, origin: URL(string: "http://panel.example/live/u/p/42.m3u8")!) {
+            registered.append($0.absoluteString); return "http://127.0.0.1:9/t/v.m3u8"
+        }
+        #expect(registered == ["http://panel.example/live/u/p/variant/uhd.m3u8?tok=1"])
+        #expect(rewrittenMaster.contains("http://127.0.0.1:9/t/v.m3u8"))
+
+        registered = []
+        let media = """
+        #EXTM3U
+        #EXT-X-KEY:METHOD=AES-128,URI="key.bin?tok=2"
+        #EXTINF:6,
+        seg-1.ts
+        #EXTINF:6,
+        https://edge.example:8443/s/seg-2.ts?tok=3
+        """
+        let rewritten = PanelHLS.rewrite(
+            media, origin: URL(string: "https://panel.example/hls/42/index.m3u8")!) {
+            registered.append($0.absoluteString)
+            return "http://127.0.0.1:9/t/\(registered.count).ts"
+        }
+        #expect(registered == ["https://panel.example/hls/42/key.bin?tok=2",
+                                "https://panel.example/hls/42/seg-1.ts",
+                                "https://edge.example:8443/s/seg-2.ts?tok=3"])
+        #expect(!rewritten.contains("edge.example"))
+        #expect(!rewritten.contains("seg-1.ts\n"))
+    }
+
+    /// R90: a panel channel's UHD name no longer preprobes (the
+    /// look-ahead burst was refused on the one connection, then the
+    /// direct open behind it was); a known-HEVC one still opens
+    /// repackaged, and an ordinary 4K channel is unchanged.
+    @Test func aPanelUHDChannelDoesNotPreprobeOnItsName() {
+        #expect(LivePlayback.nameHintsHEVC("F1 - F1 TV - UHD FEED FHD", group: ""))
+        #expect(!LivePlayback.preprobesHEVC(live: true, verdict: nil,
+                                            nameHintsHEVC: true, panel: true))
+        #expect(LivePlayback.preprobesHEVC(live: true, verdict: true,
+                                           nameHintsHEVC: true, panel: true))
+        #expect(!LivePlayback.preprobesHEVC(live: true, verdict: false,
+                                            nameHintsHEVC: true, panel: true))
+        #expect(LivePlayback.preprobesHEVC(live: true, verdict: nil,
+                                           nameHintsHEVC: true, panel: false))
+    }
+
+    /// R90: a pictured channel frozen while bytes still arrive is
+    /// buffering, not dead — reopening it at ten seconds restarted
+    /// the buffer for ever. No new bytes, or a refused segment, is.
+    @Test func aFrozenClockWithBytesArrivingIsNotAStall() {
+        #expect(!LiveReconnect.stallIsDead(frozenSeconds: 9, receivedAtFreeze: 100,
+                                           receivedNow: 100, httpStatus: nil))
+        #expect(!LiveReconnect.stallIsDead(frozenSeconds: 30, receivedAtFreeze: 100,
+                                           receivedNow: 5_000_000, httpStatus: nil))
+        #expect(LiveReconnect.stallIsDead(frozenSeconds: 10, receivedAtFreeze: 100,
+                                          receivedNow: 100, httpStatus: nil))
+        #expect(LiveReconnect.stallIsDead(frozenSeconds: 10, receivedAtFreeze: 100,
+                                          receivedNow: 5_000_000, httpStatus: 401))
+    }
 }

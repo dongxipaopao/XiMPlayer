@@ -111,8 +111,21 @@ public enum LivePlayback {
     /// Whether the HEVC look-ahead runs before play: never for a live
     /// channel not already known to carry HEVC, unless its name says
     /// 4K/HEVC and nothing is known yet (R76, `nameHintsHEVC`).
-    public static func preprobesHEVC(live: Bool, verdict: Bool?, nameHintsHEVC: Bool = false) -> Bool {
-        live ? verdict == true || (verdict == nil && nameHintsHEVC) : verdict != false
+    public static func preprobesHEVC(live: Bool, verdict: Bool?, nameHintsHEVC: Bool = false,
+                                     panel: Bool = false) -> Bool {
+        // R90: a panel channel never preprobes on its name alone. The
+        // look-ahead fetches the playlist and up to four segments at
+        // once; on a one-connection account (alb4k, F1 UHD FEED FHD,
+        // 2026-12-28) that burst is refused, the refusal is not a
+        // verdict so nothing is remembered, and the direct open right
+        // behind it — and every spaced reconnect after it — repeats
+        // the burst and is refused in turn: black screen, "connection
+        // dropped, reconnecting", for good. A channel already known
+        // to carry HEVC still opens repackaged (that fetch is the
+        // playback); an unknown one opens directly and the
+        // no-picture repackager still catches HEVC-in-TS after it.
+        if panel { return verdict == true }
+        return live ? verdict == true || (verdict == nil && nameHintsHEVC) : verdict != false
     }
 
     /// R76: a live channel starts as soon as it can instead of waiting
@@ -364,4 +377,79 @@ public enum LiveReconnect {
     /// alp-tv's ten seconds for live. Nothing watched a pictured live
     /// channel before — a stall after the start buffered for good.
     public static let stallSeconds: TimeInterval = 10
+
+    /// R90: whether a pictured channel frozen for `frozenSeconds` is
+    /// dead, not merely buffering. R89 reopened on the frozen clock
+    /// alone, so a UHD start still receiving its first segments —
+    /// clock frozen, bytes flowing — was torn down at ten seconds and
+    /// reconnected from nothing, for ever. Bytes arriving means the
+    /// panel is feeding it: wait. No new bytes, or the panel refusing
+    /// the segment (401/403…), is the dead stream R89 meant to catch.
+    public static func stallIsDead(frozenSeconds: TimeInterval, receivedAtFreeze: Int64,
+                                   receivedNow: Int64, httpStatus: Int?) -> Bool {
+        guard frozenSeconds >= stallSeconds else { return false }
+        return receivedNow <= receivedAtFreeze || isRefusedStatus(httpStatus)
+    }
+}
+
+/// R90: an Xtream/Stalker panel playlist plays through the loopback
+/// HLS adapter, so every upstream ask — master playlist, variant,
+/// segment, key, on whatever host the playlist names — carries the
+/// same headers (VLC's name for Xtream, the MAG name for Stalker).
+/// Directly, AVPlayer's asset options are best-effort: the playlist
+/// goes out under VLC's name and a redirected segment under
+/// AVPlayer's own (the asset code says as much), and a panel that
+/// binds its one connection to the name that opened it refuses the
+/// segment — playlist answered, no picture, first frame frozen at
+/// speed 0, reconnect loop (alb4k on the phone, R87-R89, while
+/// players that ask under one name throughout play it). The Mac has
+/// always played HLS this way (`HLSProxy`); iOS/tvOS now do for
+/// panel playlists only. Ordinary m3u/py/cat/TG/drive lines, panel
+/// movie files and Stalker links as the portal spelled them are
+/// untouched: one channel, one .m3u8 address, as R88 settled.
+public enum PanelHLS {
+    /// Whether this open goes through the loopback adapter: a panel
+    /// live line (`/live/<user>/<pass>/<id>.m3u8`), a panel movie or
+    /// episode playlist, or a Stalker link the portal answered with
+    /// an .m3u8 (its MAG headers name it) — never an ordinary source.
+    public static func usesUnifiedHeaders(url: URL, headers: [String: String],
+                                          panelVOD: Bool) -> Bool {
+        guard ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
+              url.pathExtension.lowercased() == "m3u8",
+              !["127.0.0.1", "localhost", "::1"].contains(url.host()?.lowercased() ?? "")
+        else { return false }
+        if IPTVVODPlayback.isPanelLive(url: url) || panelVOD { return true }
+        return headers.contains { $0.key.lowercased() == "x-user-agent"
+            && $0.value.contains("MAG") }
+    }
+
+    /// A playlist with every address it names — variant, segment,
+    /// key, map — handed to `register`, which names it on the
+    /// loopback adapter. Relative, absolute, other-host and tokened
+    /// addresses all resolve against the playlist they came from
+    /// (after redirects, `origin`), so no ask escapes the headers.
+    public static func rewrite(_ text: String, origin: URL,
+                               register: (URL) -> String) -> String {
+        text.components(separatedBy: .newlines).map { line in
+            let value = line.trimmingCharacters(in: .whitespaces)
+            if value.isEmpty { return line }
+            if !value.hasPrefix("#"),
+               let url = URL(string: value, relativeTo: origin)?.absoluteURL {
+                return register(url)
+            }
+            guard let regex = try? NSRegularExpression(pattern: "URI=\"([^\"]+)\"")
+            else { return line }
+            var result = line
+            for match in regex.matches(in: line,
+                                       range: NSRange(line.startIndex..., in: line)).reversed() {
+                guard let range = Range(match.range(at: 1), in: line),
+                      let url = URL(string: String(line[range]),
+                                    relativeTo: origin)?.absoluteURL,
+                      let target = Range(match.range(at: 1), in: result)
+                else { continue }
+                result.replaceSubrange(target, with: register(url))
+            }
+            return result
+        }.joined(separator: "\n")
+    }
 }

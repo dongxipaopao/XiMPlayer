@@ -338,6 +338,14 @@ import IOKit.pwr_mgt
     private func isPanelVOD(_ channel: Channel) -> Bool {
         IPTVVODPlayback.isPanelVOD(sourceKey: channel.historyContext?.sourceKey, url: channel.url)
     }
+    /// R90: an Xtream/Stalker panel channel or title, by its address
+    /// or its MAG headers — the opens that share the account's one
+    /// connection and ask under one name (`PanelHLS`).
+    private func isPanelChannel(_ channel: Channel) -> Bool {
+        IPTVVODPlayback.isPanelLive(url: channel.url) || isPanelVOD(channel)
+            || channel.headers.contains { $0.key.lowercased() == "x-user-agent"
+                && $0.value.contains("MAG") }
+    }
     var onLinePlayed: ((String, Int) -> Void)?
     /// R75: how often the panel line now opening was refused with the
     /// panel's intermittent 403 sharing page and asked again as it
@@ -360,6 +368,10 @@ import IOKit.pwr_mgt
     /// was R88's third symptom — nothing watched a pictured live channel).
     private var liveProgressPosition: Double?
     private var liveProgressAt: ContinuousClock.Instant?
+    /// Bytes received when the pictured clock last moved (R90): a
+    /// frozen clock with bytes still arriving is buffering, not the
+    /// dead stream the stall watch reopens (`LiveReconnect.stallIsDead`).
+    private var liveProgressReceived: Int64 = 0
     private var liveGoodSince: ContinuousClock.Instant?
     /// The viewer (or the Sleep Timer) paused: a frozen clock is then
     /// theirs, not a stall to reconnect over.
@@ -834,7 +846,8 @@ import IOKit.pwr_mgt
         loading = true
         preparation = Task { [weak self] in
             var remuxed: URL?
-            do { remuxed = try await HLSRemux.open(url, headers: channel.headers) }
+            do { remuxed = try await HLSRemux.open(url, headers: channel.headers,
+                                                   singleConnection: self?.isPanelChannel(channel) ?? false) }
             catch { if !Task.isCancelled { Diagnostics.shared.record(.info, "player", "hls not repackaged \(Self.describe(error))") } }
             guard let self, self.generation == active, !Task.isCancelled else {
                 if let remuxed { Remux.stop(remuxed) }
@@ -1258,9 +1271,9 @@ import IOKit.pwr_mgt
     private var observation: NSKeyValueObservation?
     private var failureObserver: NSObjectProtocol?
     private var preparation: Task<Void, Never>?
-    #if os(macOS) || os(tvOS)
+    /// The loopback HLS adapter behind this open (the Mac always, a
+    /// panel playlist on iPhone/Apple TV since R90), stopped with it.
     private var proxy: HLSProxy?
-    #endif
     /// The session on screen, which casts from the Bilibili app control.
     static weak var current: PlaybackSession?
     func start(_ channel: Channel) {
@@ -1420,17 +1433,23 @@ import IOKit.pwr_mgt
         liveProgressPosition = nil; liveProgressAt = nil
         Diagnostics.shared.record(.warning, "player",
             "live reconnect host=\(channel.url.host() ?? "-") attempt=\(liveReconnects) in=\(Int(delay))s refused=\(refused) status=\(status.map(String.init) ?? "-") elapsed=\(Int(elapsed))s played=\(played) \(failure.map(Self.describe) ?? "no picture/stall")")
+        // R90: one named line, not a stack — R89 showed "waiting for
+        // the host / connecting / connection dropped, reconnecting"
+        // at once, three states for one wait.
         if let status, LiveReconnect.isRefusedStatus(status) {
-            note(L10n.text("Trouble with %@ (%@), trying again",
-                           Self.server(channel.url.host()), "HTTP \(status)"))
+            steps = [L10n.text("Trouble with %@ (%@), trying again",
+                               Self.server(channel.url.host()), "HTTP \(status)")]
         } else if played {
-            note(L10n.text("The connection dropped. Reconnecting"))
+            steps = [L10n.text("The connection dropped. Reconnecting")]
         } else {
-            note(L10n.text("The server hasn't answered yet. Still trying…"))
+            steps = [L10n.text("The server hasn't answered yet. Still trying…")]
         }
-        // Let go of the connection now, not when the wait ends.
+        noteKind = nil
+        // Let go of the connection now, not when the wait ends: the
+        // item, and the loopback adapter's upstream fetch behind it.
         detachItem(); observation = nil
         player.pause(); player.replaceCurrentItem(with: nil)
+        if let proxy { Task { await proxy.stop() }; self.proxy = nil }
         let activeGeneration = generation
         liveReconnectTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(delay))
@@ -1648,9 +1667,7 @@ import IOKit.pwr_mgt
                 self.error = error.localizedDescription; self.loading = false; return
             }
             guard self.generation == activeGeneration, !Task.isCancelled else { return Self.stopAdapter(prepared) }
-            #if os(macOS) || os(tvOS)
             self.proxy = prepared.adapter
-            #endif
             // Drives keep originals as uploaded. One that couldn't be repackaged for AVPlayer: say so now, or
             // switch to the drive's transcoded line, instead of letting AVPlayer fail with a vague error.
             if prepared.matroska {
@@ -1671,17 +1688,26 @@ import IOKit.pwr_mgt
             // look below would fetch that file whole, as a playlist, ahead of the first frame.
             // A playlist behind one that really needs repackaging is still caught while it plays
             // (`checkSegmentedPicture`).
+            // R90: a panel channel's verdict is kept by its own
+            // address — the loopback adapter's address is new every
+            // open — and its name alone never preprobes (`PanelHLS`):
+            // the F1 UHD channel's look-ahead burst was refused on
+            // the one connection, then the direct open behind it was.
+            let panel = self.isPanelChannel(channel)
+            let verdictURL = panel ? channel.url : address
             if Self.mayBeSegmentedHLS(address),
                (liveSourceKey != nil
-                   ? LivePlayback.preprobesHEVC(live: true, verdict: HEVCTransportMemory.verdict(address),
-                                                nameHintsHEVC: LivePlayback.nameHintsHEVC(channel.name, group: channel.group))
+                   ? LivePlayback.preprobesHEVC(live: true, verdict: HEVCTransportMemory.verdict(verdictURL),
+                                                nameHintsHEVC: LivePlayback.nameHintsHEVC(channel.name, group: channel.group),
+                                                panel: panel)
                    : IPTVVODPlayback.preprobesHEVC(panelVOD: isPanelVOD(channel),
-                                                  verdict: HEVCTransportMemory.verdict(address))),
+                                                  verdict: HEVCTransportMemory.verdict(verdictURL))),
                !Remux.isRemuxed(address), !LocalAccelProxy.isProxy(address) {
-                if HEVCTransportMemory.verdict(address) == nil { self.note(L10n.text("Connecting to %@", Self.server(address.host()))) }
+                if HEVCTransportMemory.verdict(verdictURL) == nil { self.note(L10n.text("Connecting to %@", Self.server(channel.url.host()))) }
                 var remuxed: URL?
                 var openError: Error?
-                do { remuxed = try await HLSRemux.open(address, headers: channel.headers, hevcOnly: true) }
+                do { remuxed = try await HLSRemux.open(address, headers: channel.headers, hevcOnly: true,
+                                                       singleConnection: panel) }
                 catch { openError = error }
                 // R76: a panel that intermittently refuses with its 403
                 // sharing page (R75) is asked once more, spaced, before
@@ -1691,7 +1717,8 @@ import IOKit.pwr_mgt
                    Self.httpStatus(firstError) == 403 {
                     try? await Task.sleep(for: .seconds(2.5))
                     guard self.generation == activeGeneration, !Task.isCancelled else { return }
-                    do { remuxed = try await HLSRemux.open(address, headers: channel.headers, hevcOnly: true); openError = nil }
+                    do { remuxed = try await HLSRemux.open(address, headers: channel.headers, hevcOnly: true,
+                                                           singleConnection: panel); openError = nil }
                     catch { openError = error }
                 }
                 // A 4K-named channel that turns out to carry no HEVC to
@@ -1700,13 +1727,13 @@ import IOKit.pwr_mgt
                 // every time. A refusal or a network failure says
                 // nothing about the picture and is not remembered.
                 if remuxed == nil, liveSourceKey != nil, let openError, Self.nothingToRepackage(openError) {
-                    HEVCTransportMemory.remember(address, hevc: false)
+                    HEVCTransportMemory.remember(verdictURL, hevc: false)
                 }
                 guard self.generation == activeGeneration, !Task.isCancelled else { if let remuxed { Remux.stop(remuxed) }; return }
                 // A known-HEVC live channel whose repackager could not open
                 // this time keeps its verdict; the direct open below and the
                 // no-picture repackager still get their chance.
-                if liveSourceKey == nil || remuxed != nil { HEVCTransportMemory.remember(address, hevc: remuxed != nil) }
+                if liveSourceKey == nil || remuxed != nil { HEVCTransportMemory.remember(verdictURL, hevc: remuxed != nil) }
                 if let remuxed {
                     Diagnostics.shared.record(.info, "player", "hls hevc in ts; repackaged at start host=\(address.host() ?? "-")")
                     self.note(L10n.text("Repackaging the video for this device"))
@@ -1765,7 +1792,10 @@ import IOKit.pwr_mgt
         // A repackaged file is served on this device's loopback, which an AirPlay receiver can't reach. A
         // picture composed from both FEL layers is made on this device, for this display: no AirPlay either.
         dolbyVisionFELActive = Remux.isComposingDolbyVisionFEL(url)
+        // A loopback address (repackaged, or a panel playlist through
+        // the adapter since R90) is unreachable from an AirPlay receiver.
         player.allowsExternalPlayback = !Remux.isRemuxed(url) && !dolbyVisionFELActive
+            && !["127.0.0.1", "localhost"].contains(url.host() ?? "")
         player.preventsDisplaySleepDuringVideoPlayback = true
         // R76: a live-list channel starts as soon as it can; AVPlayer's
         // stall-minimising wait held the first picture back on every
@@ -2244,19 +2274,23 @@ import IOKit.pwr_mgt
         preparation = Task { [weak self] in
             var remuxed: URL?
             var openError: Error?
-            do { remuxed = try await HLSRemux.open(url, headers: channel.headers) }
+            do { remuxed = try await HLSRemux.open(url, headers: channel.headers,
+                                                   singleConnection: self?.isPanelChannel(channel) ?? false) }
             catch { openError = error }
             if remuxed == nil, let firstError = openError,
                IPTVVODPlayback.isPanelLive(url: url) || self?.isPanelVOD(channel) == true,
                Self.httpStatus(firstError) == 403 {
                 try? await Task.sleep(for: .seconds(2.5))
-                do { remuxed = try await HLSRemux.open(url, headers: channel.headers); openError = nil }
+                do { remuxed = try await HLSRemux.open(url, headers: channel.headers,
+                                                       singleConnection: self?.isPanelChannel(channel) ?? false); openError = nil }
                 catch { openError = error }
             }
             if let openError, !Task.isCancelled {
                 Diagnostics.shared.record(.info, "player", "hls not repackaged \(Self.describe(openError))")
             }
-            if remuxed != nil { HEVCTransportMemory.remember(url, hevc: true) }
+            if remuxed != nil {
+                HEVCTransportMemory.remember(self?.isPanelChannel(channel) == true ? channel.url : url, hevc: true)
+            }
             guard let self, self.generation == active, !Task.isCancelled, self.item === item, let remuxed else {
                 if let remuxed { Remux.stop(remuxed) }
                 if remuxed == nil, releaseFirst, let self, self.generation == active, self.item === item {
@@ -2508,11 +2542,12 @@ import IOKit.pwr_mgt
         // A resource-loader stream's bytes never reach the access log.
         let cloud = automatic.flatMap { CloudStreams.transfer(for: $0) ?? Remux.transfer(for: $0) }
         if let cloud { next.received = max(next.received, cloud.received) }
-        #if os(macOS)
-        // HLS goes through the local proxy, which sees upstream bytes as they arrive.
+        // HLS through the local proxy (the Mac always, a panel
+        // playlist since R90): the proxy sees upstream bytes and the
+        // panel's refusal status as they arrive; AVPlayer sees a
+        // segment only once the proxy has all of it.
         let upstream = proxy?.stats.snapshot
         if let upstream { next.received = max(next.received, upstream.received) }
-        #endif
         history.append((now, next.received))
         history.removeAll { now.timeIntervalSince($0.date) > 5 }
         if let first = history.first, now.timeIntervalSince(first.date) >= 1 {
@@ -2531,13 +2566,11 @@ import IOKit.pwr_mgt
         // The Mac plays HLS through a local proxy; name the real server instead.
         let segmentHost = events.last?.uri.flatMap { URL(string: $0)?.host() }
         next.host = segmentHost.flatMap { ["127.0.0.1", "localhost"].contains($0) ? nil : $0 } ?? cloud?.host ?? origin
-        #if os(macOS)
         if let upstream {
             next.host = upstream.host ?? next.host
             next.httpStatus = upstream.status.flatMap { (400..<600).contains($0) ? $0 : nil }
             next.failure = upstream.failure ?? upstream.status.map { "HTTP \($0)" }
         }
-        #endif
         if next.failure == nil, let error = item.errorLog()?.events.last, let date = error.date, now.timeIntervalSince(date) < 30 {
             // The loopback server behind the episode stopped listening: AVPlayer would keep trying it for 30 s.
             if error.errorDomain == NSURLErrorDomain,
@@ -2566,12 +2599,16 @@ import IOKit.pwr_mgt
             if position.isFinite, moved || drawing {
                 liveProgressPosition = position
                 liveProgressAt = .now
+                liveProgressReceived = next.received
                 if liveGoodSince == nil { liveGoodSince = .now }
                 else if let good = liveGoodSince, good.duration(to: .now) > .seconds(60) {
                     liveReconnects = 0; liveGoodSince = nil; liveOpenedAt = .now
                 }
             } else if let since = liveProgressAt,
-                      Self.seconds(since.duration(to: .now)) >= LiveReconnect.stallSeconds,
+                      LiveReconnect.stallIsDead(
+                          frozenSeconds: Self.seconds(since.duration(to: .now)),
+                          receivedAtFreeze: liveProgressReceived,
+                          receivedNow: next.received, httpStatus: next.httpStatus),
                       let current = playing ?? (lines.indices.contains(line) ? lines[line] : nil) {
                 Diagnostics.shared.record(.warning, "player",
                     "panel stall host=\(next.host ?? "-") received=\(next.received) speed=\(Int(next.bytesPerSecond ?? -1)) status=\(next.httpStatus.map(String.init) ?? "-"); reopening the same line")
@@ -2712,9 +2749,7 @@ import IOKit.pwr_mgt
         lineWatch?.cancel(); lineWatch = nil
         sampler?.cancel(); sampler = nil
         transfer = Transfer(); steps = []
-        #if os(macOS) || os(tvOS)
         if let proxy { Task { await proxy.stop() } }; proxy = nil
-        #endif
         observation = nil
         timeObservation = nil
         muteObservation = nil
@@ -2855,9 +2890,7 @@ extension PlaybackSession {
         var matroska = false
         /// Every byte passes through the plugin runtime.
         var pluginProxy = false
-        #if os(macOS) || os(tvOS)
         var adapter: HLSProxy?
-        #endif
     }
 
     fileprivate func prepare(_ channel: Channel) async throws -> Prepared {
@@ -3043,6 +3076,34 @@ extension PlaybackSession {
             address = upgraded
             prepared.url = address
         }
+        // R90: a panel playlist (Xtream live/VOD, a Stalker .m3u8)
+        // plays through the loopback adapter on every platform, so
+        // its segments and keys are asked under the playlist's name
+        // (`PanelHLS`) — directly, AVPlayer asked for the playlist
+        // as VLC and a redirected segment as itself, and the panel
+        // refused the segment. One channel, one .m3u8 address; the
+        // adapter only carries it. If the adapter cannot listen,
+        // the direct open stands as before.
+        if prepared.url == address,
+           PanelHLS.usesUnifiedHeaders(url: address, headers: channel.headers,
+                                       panelVOD: isPanelVOD(channel)),
+           channel.url.scheme != DownloadLibrary.scheme {
+            // The native-name fallback ask (no headers) still asks
+            // under one name throughout: AVPlayer's own.
+            let adapter = HLSProxy(headers: channel.headers.isEmpty
+                ? ["User-Agent": "AppleCoreMedia/1.0.0"] : channel.headers)
+            if let proxied = try? await adapter.start(url: address) {
+                if Task.isCancelled { Task { await adapter.stop() }; throw CancellationError() }
+                Diagnostics.shared.record(.info, "player",
+                    "panel hls unified headers host=\(address.host() ?? "-")")
+                prepared.url = proxied
+                prepared.adapter = adapter
+                return prepared
+            }
+            Task { await adapter.stop() }
+            Diagnostics.shared.record(.warning, "player",
+                "panel hls adapter failed host=\(address.host() ?? "-"); direct")
+        }
         #if os(macOS)
         if address.pathExtension.lowercased() == "m3u8", ["http", "https"].contains(address.scheme), channel.url.scheme != DownloadLibrary.scheme {
             let adapter = HLSProxy(headers: channel.headers.merging(CloudStreams.playlistHeaders(for: address) ?? [:]) { $1 })
@@ -3129,9 +3190,7 @@ extension PlaybackSession {
     /// The local HLS adapter, or repackager, of a stream that won't play after all.
     fileprivate static func stopAdapter(_ prepared: Prepared) {
         Remux.stop(prepared.url)
-        #if os(macOS) || os(tvOS)
         if let adapter = prepared.adapter { Task { await adapter.stop() } }
-        #endif
     }
 }
 
@@ -3249,10 +3308,8 @@ extension PlaybackSession {
         // Let go of the finished episode's stream; the queued one's becomes the session's.
         if let url = playing?.url { CENCStreams.stop(url) }
         if let automatic { CloudStreams.stop(automatic); Remux.stop(automatic) }
-        #if os(macOS) || os(tvOS)
         if let proxy { Task { await proxy.stop() } }
         proxy = upcoming.prepared.adapter
-        #endif
         detachItem(); observation = nil
         upcomingObservation = nil; upcomingTask = nil; self.upcoming = nil
         player.actionAtItemEnd = .pause
@@ -3286,6 +3343,13 @@ extension PlaybackSession {
         let speed = transfer.received > 0 ? transfer.bytesPerSecond.map(Self.rate) : nil
         var progress = LoadingProgress(title: L10n.text(loading ? "Connecting…" : "Buffering…"))
         if loading || !showsPicture { progress.steps = steps }
+        // R90: a spaced reconnect says one named line — not the
+        // waiting detail, the connecting step and the reconnect step
+        // stacked (R89's phone screenshot).
+        if liveReconnectPending {
+            progress.steps = Array(steps.suffix(1))
+            return progress
+        }
         if let switchNotice {
             progress.reason = switchNotice
             return progress
