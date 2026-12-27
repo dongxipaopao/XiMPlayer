@@ -859,13 +859,18 @@ import IOKit.pwr_mgt
     /// again repackaged, as an MKV link does from the start. Once; when
     /// repackaging fails too, the next line or the error, as before.
     private func retryRepackagingFile(after failure: Error?, channel: Channel, url: URL, generation active: UUID) -> Bool {
+        // R89: as with live, never for a refusal — the repackager
+        // fetching the same refused movie address beside the failed
+        // item only spent the panel's one connection again.
         guard !fileRemuxRetried, !isLive, !Remux.isRemuxed(url),
               ["http", "https"].contains(url.scheme ?? ""),
               url.pathExtension.lowercased() != "m3u8",
+              !Self.refusedLink(failure, log: item?.errorLog()),
               Self.unsupportedFormat(failure) || Self.refusedContent(failure)
                 || Self.cannotOpen(failure) else { return false }
         fileRemuxRetried = true
         detachItem(); observation = nil
+        if isPanelVOD(channel) { player.pause(); player.replaceCurrentItem(with: nil) }
         Diagnostics.shared.record(.warning, "player", "file refused; repackaging host=\(url.host() ?? "-") \(failure.map(Self.describe) ?? "-")")
         note(L10n.text("Repackaging the video for this device"))
         loading = true
@@ -1329,7 +1334,10 @@ import IOKit.pwr_mgt
         // reopened on the same line, spaced, before any other line is
         // asked — the other ask is the same account's one connection,
         // still counted against the stream that just stopped.
-        if liveSourceKey != nil, showsPicture, let current,
+        // R89: a panel title (Xtream/Stalker movie or episode) shares
+        // the live channel's one-connection path and its first-frame
+        // freeze, so it shares the spaced reconnect too.
+        if (liveSourceKey != nil || current.map(isPanelVOD) == true), showsPicture, let current,
            scheduleLiveReconnect(current, failure: failure, rotate: false) { return true }
         guard lines.count > 1,
               let next = (1..<lines.count).map({ (line + $0) % lines.count }).first(where: { !triedLines.contains($0) }) else {
@@ -1341,7 +1349,7 @@ import IOKit.pwr_mgt
             // one place every live failure passes (instant refusal, no
             // picture, start timeout, a portal that gave no address), so
             // no failure path can skip a channel in seconds any more.
-            if liveSourceKey != nil, let current,
+            if (liveSourceKey != nil || current.map(isPanelVOD) == true), let current,
                scheduleLiveReconnect(current, failure: failure, rotate: lines.count > 1) { return true }
             // No line left: the title's other sources, one after another until one plays or they run out. A link
             // that became ready and then died (expired signed segments) fails over the same way; a mid-watch drop
@@ -1388,8 +1396,22 @@ import IOKit.pwr_mgt
             || Self.refusedLink(failure, log: item?.errorLog())
             || Self.networkFailure(failure)
         guard let delay = LiveReconnect.delay(attempt: liveReconnects, refused: refused,
-                                              elapsed: elapsed, timeout: startTimeout,
+                                              elapsed: elapsed,
+                                              timeout: liveSourceKey != nil ? startTimeout : 20,
                                               played: played) else { return false }
+        // A pictured title reopens where it froze, not at its start.
+        let resumeAt = played && hasTimeline
+            ? (pendingResume ?? player.currentTime().seconds) : nil
+        let reopening: Channel
+        if let resumeAt, resumeAt.isFinite, resumeAt > 1 {
+            reopening = Channel(name: channel.name, group: channel.group, url: channel.url,
+                                logo: channel.logo, headers: channel.headers,
+                                skipScope: channel.skipScope, historyContext: channel.historyContext,
+                                resumePosition: resumeAt,
+                                subtitles: channel.subtitles, skips: channel.skips,
+                                bilibiliPart: channel.bilibiliPart)
+            reopening.guideID = channel.guideID
+        } else { reopening = channel }
         liveReconnects += 1
         liveReconnectPending = true
         liveGoodSince = nil
@@ -1414,14 +1436,15 @@ import IOKit.pwr_mgt
             try? await Task.sleep(for: .seconds(delay))
             guard let self, !Task.isCancelled, self.generation == activeGeneration else { return }
             self.liveReconnectPending = false
-            if self.lines.count > 1 {
+            if self.lines.count > 1, resumeAt == nil {
                 if rotate { self.line = (self.line + 1) % self.lines.count }
                 // Every line counts as tried, so the next failure is the
                 // next spaced reconnect, not an instant burst of asks.
                 self.triedLines = Set(self.lines.indices)
                 self.open(self.lines[self.line], keepingHooks: true)
             } else {
-                self.open(channel, keepingHooks: true)
+                if self.lines.count > 1 { self.triedLines = Set(self.lines.indices) }
+                self.open(reopening, keepingHooks: true)
             }
         }
         return true
@@ -1564,7 +1587,7 @@ import IOKit.pwr_mgt
                     // line that answered but never pictured, and the
                     // channel was skipped before the fallback was tried.
                     // A single ask keeps the full patience.
-                    let maxRounds = multipleLines ? 1 : StartProgress.maxExtensions
+                    let maxRounds = multipleLines || liveSource || panelVOD ? 1 : StartProgress.maxExtensions
                     while progress.extensions < maxRounds,
                           progress.shouldExtend(received: self.transfer.received) {
                         if remaining > .zero { try? await Task.sleep(for: remaining) }
@@ -1847,6 +1870,14 @@ import IOKit.pwr_mgt
     /// can't be repackaged, the sound plays on as before.
     private func repackage(_ item: AVPlayerItem, channel: Channel, url: URL, generation active: UUID) {
         player.pause(); loading = true
+        // R89: on a one-connection panel the paused item still held the
+        // connection the repackager was about to fetch the same title
+        // on — the fetch stalled or was refused behind the frozen first
+        // frame, speed 0. Let it go first; put it back if repackaging
+        // cannot open, so the title plays on as it was.
+        let releaseFirst = liveSourceKey != nil || isPanelVOD(channel)
+        let releasedPosition = item.currentTime().seconds
+        if releaseFirst { player.replaceCurrentItem(with: nil) }
         note(L10n.text("Repackaging the video for this device"))
         Diagnostics.shared.record(.warning, "player", "no picture; repackaging host=\(url.host() ?? "-")")
         preparation = Task { [weak self] in
@@ -1870,6 +1901,13 @@ import IOKit.pwr_mgt
             }
             guard let remuxed else {
                 self.checkingPicture = false
+                if releaseFirst, self.player.currentItem == nil {
+                    self.player.replaceCurrentItem(with: item)
+                    if item.duration.isNumeric, releasedPosition.isFinite, releasedPosition > 1 {
+                        self.player.seek(to: CMTime(seconds: releasedPosition, preferredTimescale: 600),
+                                         toleranceBefore: .zero, toleranceAfter: .zero) { _ in }
+                    }
+                }
                 self.restorePositionIfNeeded(item)
                 self.loading = self.pendingResume != nil || self.restoringPosition
                 if self.pendingResume == nil { self.player.play() }
@@ -2071,7 +2109,7 @@ import IOKit.pwr_mgt
                 // the viewer), drawing nothing, spent no budget at all
                 // and loaded for good. Nudge it once, then judge it at
                 // the loading timeout like any other silent start.
-                if self.liveSourceKey != nil, state == .paused, !self.viewerPaused, !self.editingSkip,
+                if (self.liveSourceKey != nil || self.isPanelVOD(channel)), state == .paused, !self.viewerPaused, !self.editingSkip,
                    self.player.currentItem === item {
                     pausedTicks += 1
                     if pausedTicks == 16 { self.player.play() }
@@ -2080,7 +2118,7 @@ import IOKit.pwr_mgt
                         return
                     }
                 } else { pausedTicks = 0 }
-                switch budget.tick(playing: state == .playing, waiting: state == .waitingToPlayAtSpecifiedRate, frameDrawn: drawn, trustedWithoutFrames: trusted, stallTicks: stallTicks, receivingBytes: receivingBytes, receivingLimit: self.liveSourceKey != nil || self.lines.count > 1 ? 160 : PictureWaitBudget.receivingTicks) {
+                switch budget.tick(playing: state == .playing, waiting: state == .waitingToPlayAtSpecifiedRate, frameDrawn: drawn, trustedWithoutFrames: trusted, stallTicks: stallTicks, receivingBytes: receivingBytes, receivingLimit: self.liveSourceKey != nil || self.lines.count > 1 || self.isPanelVOD(channel) ? 160 : PictureWaitBudget.receivingTicks) {
                 case .waiting: continue
                 case .reveal: self.revealPicture(); return
                 case .failNoDrawnFrame where repackaged && budget.played < 40: continue
@@ -2516,8 +2554,9 @@ import IOKit.pwr_mgt
         // and AVPlayer waited behind the frozen frame forever. Ten
         // frozen seconds reopen the same line spaced (`LiveReconnect`);
         // a minute of moving picture earns the reconnect count back.
-        if liveSourceKey != nil, showsPicture, error == nil, !liveReconnectPending,
-           !viewerPaused, !editingSkip, pendingResume == nil,
+        if (liveSourceKey != nil || playing.map(isPanelVOD) == true), showsPicture, error == nil,
+           !liveReconnectPending, !viewerPaused, !editingSkip,
+           !restoringPosition, !seekingSegment,
            item.status == .readyToPlay, player.currentItem === item {
             let position = item.currentTime().seconds
             let drawing = player.timeControlStatus == .playing && item.tracks.contains {
@@ -2533,9 +2572,9 @@ import IOKit.pwr_mgt
                 }
             } else if let since = liveProgressAt,
                       Self.seconds(since.duration(to: .now)) >= LiveReconnect.stallSeconds,
-                      let current = lines.indices.contains(line) ? lines[line] : playing {
+                      let current = playing ?? (lines.indices.contains(line) ? lines[line] : nil) {
                 Diagnostics.shared.record(.warning, "player",
-                    "live stall host=\(next.host ?? "-") received=\(next.received) speed=\(Int(next.bytesPerSecond ?? -1)) status=\(next.httpStatus.map(String.init) ?? "-"); reopening the same line")
+                    "panel stall host=\(next.host ?? "-") received=\(next.received) speed=\(Int(next.bytesPerSecond ?? -1)) status=\(next.httpStatus.map(String.init) ?? "-"); reopening the same line")
                 liveProgressAt = .now
                 if scheduleLiveReconnect(current, failure: nil, rotate: false) { return true }
                 // Reconnects used up: name it and let the list move on,
