@@ -778,11 +778,11 @@ struct TVLiveChannelsPanel: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
                     Button { store.pickLiveGroup(nil) } label: { RailLabel(text: L10n.text("All"), width: 200) }
-                        .font(.callout).buttonStyle(RailRowStyle())
+                        .font(.callout).buttonStyle(RailRowStyle(selected: store.liveGroup == nil))
                         .accessibilityIdentifier("live.panel.group")
                     ForEach(store.liveGroups, id: \.self) { name in
                         Button { store.pickLiveGroup(name) } label: { RailLabel(text: name.isEmpty ? L10n.text("Ungrouped") : name, width: 200) }
-                            .font(.callout).buttonStyle(RailRowStyle())
+                            .font(.callout).buttonStyle(RailRowStyle(selected: store.liveGroup == name))
                             .accessibilityIdentifier("live.panel.group")
                     }
                 }
@@ -793,7 +793,7 @@ struct TVLiveChannelsPanel: View {
                         Button { store.playing = channel } label: {
                             RailLabel(text: channel.name, width: 400, playing: channel.id == store.playing?.id)
                         }
-                        .font(.callout).buttonStyle(RailRowStyle())
+                        .font(.callout).buttonStyle(RailRowStyle(selected: channel.id == store.playing?.id))
                         .accessibilityIdentifier("live.panel.channel")
                     }
                 }
@@ -807,16 +807,25 @@ struct TVLiveChannelsPanel: View {
 /// A row of the channel and category lists (T405): flat, no rounded corners, a thin line under it; focus turns it into a
 /// plain light block with dark text. The same look as the music lists.
 private struct RailRowStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View { Row(configuration: configuration) }
+    /// The currently selected list/group (or playing channel): its
+    /// background is lightened so it can be told apart at a glance,
+    /// distinct from the focus highlight (R82) — focus is the plain
+    /// light block with dark text, selection a mid-grey wash with
+    /// light semibold text.
+    var selected = false
+    func makeBody(configuration: Configuration) -> some View { Row(configuration: configuration, selected: selected) }
     private struct Row: View {
         let configuration: ButtonStyleConfiguration
+        let selected: Bool
         @Environment(\.isFocused) private var focused
         var body: some View {
             configuration.label
+                .fontWeight(selected && !focused ? .semibold : .regular)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.vertical, 14).padding(.horizontal, 12)
                 .foregroundStyle(focused ? Color.black : Color.white.opacity(0.92))
-                .background(focused ? Color.white.opacity(0.95) : Color.clear)
+                .background(focused ? Color.white.opacity(0.95)
+                            : selected ? Color.white.opacity(0.24) : Color.clear)
                 .overlay(alignment: .bottom) { Rectangle().fill(Color.white.opacity(0.12)).frame(height: 1) }
         }
     }
@@ -1022,7 +1031,7 @@ struct LiveRail: View {
                                         Button { touch(); pinned = "c:" + channel.id; pinnedAt = Date(); store.playing = channel } label: {
                                             RailLabel(text: channel.name, width: channelColumn - 68, playing: channel.id == store.playing?.id)
                                         }
-                                        .font(.callout).buttonStyle(RailRowStyle())
+                                        .font(.callout).buttonStyle(RailRowStyle(selected: channel.id == store.playing?.id))
                                         .accessibilityIdentifier("live.rail.channel")
                                         .contextMenu {
                                             Button(role: .destructive) { touch(); deleting = .channel(channel) } label: { Label(L10n.text("Delete Channel"), systemImage: "trash") }
@@ -1039,11 +1048,11 @@ struct LiveRail: View {
                         ScrollView {
                             LazyVStack(alignment: .leading, spacing: 0) {
                                 Button { pick(nil) } label: { RailLabel(text: L10n.text("All"), width: groupColumn - 68) }
-                                    .font(.callout).buttonStyle(RailRowStyle())
+                                    .font(.callout).buttonStyle(RailRowStyle(selected: store.liveGroup == nil))
                                     .accessibilityIdentifier("live.rail.group").focused($focus, equals: "g:").id("g:")
                                 ForEach(renderedGroups, id: \.self) { name in
                                     Button { pick(name) } label: { RailLabel(text: name.isEmpty ? L10n.text("Ungrouped") : name, width: groupColumn - 68) }
-                                        .font(.callout).buttonStyle(RailRowStyle())
+                                        .font(.callout).buttonStyle(RailRowStyle(selected: store.liveGroup == name))
                                         .accessibilityIdentifier("live.rail.group").focused($focus, equals: "g:" + name).id("g:" + name)
                                         .contextMenu {
                                             Button(role: .destructive) { touch(); deleting = .group(name) } label: { Label(L10n.text("Delete Group"), systemImage: "trash") }
