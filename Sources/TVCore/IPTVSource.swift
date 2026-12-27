@@ -1118,6 +1118,62 @@ extension HTTPClient {
         max(1, (items.count + 59) / 60)
     }
 
+    /// R74: a title's cover as an absolute http(s) address, from the first
+    /// of `keys` that actually carries one. Panels and portals answer a
+    /// missing cover as an empty string (which used to block every fallback
+    /// field behind it), a list (`backdrop_path`), a protocol-relative
+    /// `//cdn/…`, or a path relative to the server/portal (`/images/…`,
+    /// `screenshots/…`) — read against the catalog's own origin those last
+    /// forms resolved under the `xtream://`/`stalker://` scheme and were
+    /// dropped, so whole sources showed no covers. Relative forms are read
+    /// against the server (Xtream) or the portal root (Stalker, apl-tv's
+    /// `img`), as the live logos already were.
+    static func cover(_ fields: [String: JSONValue], keys: [String], base: URL,
+                      logoPrefix: String = "") -> String {
+        for key in keys {
+            var values: [String] = []
+            if let text = fields[key]?.string { values = [text] }
+            else if let list = fields[key]?.array { values = list.compactMap(\.string) }
+            for raw in values {
+                var value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !value.isEmpty, value.lowercased() != "null" else { continue }
+                // A Stalker logo given as a bare file name lives in the
+                // portal's logos folder (apl-tv's chanLogo), not at its root.
+                if !logoPrefix.isEmpty, key == "logo", !value.contains("/"),
+                   !value.lowercased().hasPrefix("http") {
+                    value = logoPrefix + value
+                }
+                // Protocol-relative: the server's own scheme, said out loud
+                // rather than left to relative resolution.
+                if value.hasPrefix("//") { value = (base.scheme ?? "http") + ":" + value }
+                if let url = try? WebAddress.resolve(value, relativeTo: base) {
+                    return url.absoluteString
+                }
+            }
+        }
+        return ""
+    }
+
+    /// The base a cover's relative form is read against: the Xtream
+    /// server itself (a panel under a path keeps its covers under it).
+    static func coverBase(server: URL) -> URL {
+        server.absoluteString.hasSuffix("/") ? server : URL(string: server.absoluteString + "/") ?? server
+    }
+
+    /// The base a Stalker cover's relative form is read against: the
+    /// portal root, its `/c`, `portal.php`, `server/load.php` and
+    /// `/stalker_portal…` tails stripped (apl-tv's `img`).
+    static func coverBase(portal: URL) -> URL {
+        var root = portal.absoluteString
+        for tail in ["/server/load.php", "/portal.php", "/c"] where root.lowercased().hasSuffix(tail) {
+            root = String(root.dropLast(tail.count)); break
+        }
+        if let range = root.lowercased().range(of: "/stalker_portal") {
+            root = String(root[..<range.lowerBound])
+        }
+        return URL(string: root + "/") ?? portal
+    }
+
     /// One category's titles (or every title, for search) as TVBox list rows.
     /// Only the category asked for is read: hidden and unopened lists cost
     /// nothing, which is what makes a big panel bearable.
@@ -1135,7 +1191,9 @@ extension HTTPClient {
                     rows.append(.object([
                         "vod_id": .string("m:\(id):\(fields["container_extension"]?.string ?? "mp4")"),
                         "vod_name": .string(name),
-                        "vod_pic": .string(fields["stream_icon"]?.string ?? ""),
+                        "vod_pic": .string(Self.cover(fields, keys: ["stream_icon", "cover", "movie_image",
+                                                                     "cover_big", "backdrop_path", "logo"],
+                                                      base: Self.coverBase(server: server))),
                         "vod_remarks": .string(fields["rating"]?.string.map { "★ " + $0 } ?? ""),
                     ]))
                 }
@@ -1150,7 +1208,9 @@ extension HTTPClient {
                     rows.append(.object([
                         "vod_id": .string("s:\(id)"),
                         "vod_name": .string(name),
-                        "vod_pic": .string(fields["cover"]?.string ?? ""),
+                        "vod_pic": .string(Self.cover(fields, keys: ["cover", "stream_icon", "cover_big",
+                                                                     "movie_image", "backdrop_path", "logo"],
+                                                      base: Self.coverBase(server: server))),
                         "vod_remarks": .string(fields["rating"]?.string.map { "★ " + $0 } ?? ""),
                     ]))
                 }
@@ -1190,9 +1250,12 @@ extension HTTPClient {
                         rows.append(.object([
                             "vod_id": .string("\(kind):\(id):\(play)"),
                             "vod_name": .string(name),
-                            "vod_pic": .string(fields["screenshot_uri"]?.string
-                                               ?? fields["cover_big"]?.string
-                                               ?? fields["logo"]?.string ?? ""),
+                            "vod_pic": .string(Self.cover(fields, keys: ["screenshot_uri", "cover_big", "cover",
+                                                                         "screenshot", "poster", "logo"],
+                                                          base: Self.coverBase(portal: portal),
+                                                          logoPrefix: portal.path.contains("stalker_portal")
+                                                              ? "stalker_portal/misc/logos/320/"
+                                                              : "misc/logos/320/")),
                             "vod_remarks": .string(rating.flatMap { value in Double(value).map { _ in "★ " + value } } ?? ""),
                         ]))
                         added += 1
@@ -1241,7 +1304,9 @@ extension HTTPClient {
                                                  extra: [("vod_id", parts[1])]))?.object?["info"]?.object ?? [:]
                 return ["vod_id": .string(id),
                         "vod_name": .string(info["name"]?.string ?? info["o_name"]?.string ?? ""),
-                        "vod_pic": .string(info["movie_image"]?.string ?? info["cover_big"]?.string ?? ""),
+                        "vod_pic": .string(Self.cover(info, keys: ["movie_image", "cover_big", "stream_icon",
+                                                                   "cover", "backdrop_path", "logo"],
+                                                      base: Self.coverBase(server: server))),
                         "vod_content": .string(info["plot"]?.string ?? info["description"]?.string ?? ""),
                         "vod_play_from": .string("Xtream"),
                         "vod_play_url": .string(L10n.text("Play") + "$" + url)]
@@ -1272,7 +1337,9 @@ extension HTTPClient {
             }
             return ["vod_id": .string(id),
                     "vod_name": .string(info["name"]?.string ?? ""),
-                    "vod_pic": .string(info["cover"]?.string ?? ""),
+                    "vod_pic": .string(Self.cover(info, keys: ["cover", "cover_big", "movie_image",
+                                                               "stream_icon", "backdrop_path", "logo"],
+                                                  base: Self.coverBase(server: server))),
                     "vod_content": .string(info["plot"]?.string ?? ""),
                     "vod_play_from": .string(flags.joined(separator: "$$$")),
                     "vod_play_url": .string(groups.joined(separator: "$$$"))]

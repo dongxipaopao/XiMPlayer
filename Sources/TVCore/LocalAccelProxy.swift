@@ -133,3 +133,67 @@ public enum LivePlayback {
         live || localProxy ? nil : 20
     }
 }
+
+/// R74: an Xtream/Stalker movie or episode (点播) opens like a live channel
+/// does since R70 — once, on the account's one connection. It used to open
+/// several times over: an .m3u8 movie was fetched by the ad-skip route,
+/// fetched again with its first segment by the HEVC look-ahead, then opened
+/// by AVPlayer; an .mkv/.avi/.ts movie was repackaged from a byte stream
+/// reading six range connections at once; and the next episode was queued
+/// (and so preloaded) while this one still played. A panel account that
+/// allows one connection refuses or starves every open past the first, so
+/// some titles played and others sat at "the server didn't answer" —
+/// apl-tv opens a movie once, reads no second copy of the file while it
+/// plays on a one-screen account, and only asks again after a refusal.
+/// A slow panel also keeps the full start wait: twelve silent seconds is
+/// a panel still preparing the file, not a dead host, when there is no
+/// other line to give way to.
+public enum IPTVVODPlayback {
+    /// Whether this is a panel/portal title: its catalog source is the
+    /// Xtream/Stalker one (`iptv-…`, IPTVSource.subscription), or its
+    /// address is the panel's own movie/series file
+    /// (`/movie/<user>/<pass>/<id>.<ext>`, `/series/…`).
+    public static func isPanelVOD(sourceKey: String?, url: URL) -> Bool {
+        if sourceKey?.hasPrefix("iptv-") == true { return true }
+        let parts = url.pathComponents.filter { $0 != "/" }
+        for (index, part) in parts.enumerated() where part == "movie" || part == "series" {
+            if parts.count - index >= 4 { return true }
+        }
+        return false
+    }
+
+    /// No HEVC look-ahead for a panel title not already known to carry
+    /// HEVC (as live); a known one still opens repackaged at once, and
+    /// the no-picture repackager still catches the rest after the open.
+    public static func preprobesHEVC(panelVOD: Bool, verdict: Bool?) -> Bool {
+        panelVOD ? verdict == true : LivePlayback.preprobesHEVC(live: false, verdict: verdict)
+    }
+
+    /// The ad-skip fetch is another open of the same playlist: never for
+    /// a panel title (its playlists carry no spliced ads to cut).
+    public static func routesAds(panelVOD: Bool) -> Bool { !panelVOD }
+
+    /// The full 25 s start wait, lines to fall back on or not.
+    public static func startWait(panelVOD: Bool, hasMultipleLines: Bool, localProxy: Bool) -> TimeInterval {
+        panelVOD && !localProxy ? 25
+            : LivePlayback.startWait(live: false, hasMultipleLines: hasMultipleLines, localProxy: localProxy)
+    }
+
+    /// Silence gives way at twelve seconds only when another line can
+    /// play the title; a single panel line keeps the whole wait.
+    public static func startSilentCheck(panelVOD: Bool, hasMultipleLines: Bool, localProxy: Bool) -> TimeInterval {
+        panelVOD && !localProxy ? (hasMultipleLines ? LocalAccelProxy.tightSilentLimit : 25)
+            : LivePlayback.startSilentCheck(live: false, hasMultipleLines: hasMultipleLines, localProxy: localProxy)
+    }
+
+    /// A repackaged panel file is read on one connection, chunk after
+    /// chunk, never six at once.
+    public static func remuxParallel(panelVOD: Bool, requested: Int, url: URL) -> Int {
+        panelVOD ? 1 : LocalAccelProxy.cappedParallel(requested, for: url)
+    }
+
+    /// The next episode is not queued behind a panel title: queueing
+    /// preloads it on a second connection while this one still plays.
+    /// It opens when this one ends, as a channel change does.
+    public static func queuesUpcoming(panelVOD: Bool) -> Bool { !panelVOD }
+}

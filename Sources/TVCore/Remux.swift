@@ -207,11 +207,14 @@ public enum Remux {
     /// A file behind an HTTP(S) link that answers byte ranges. One that sends the bytes asked for is read
     /// like a cloud drive's file, in parallel chunks. One that answers every range with the rest of the file
     /// (a plugin's drive proxy, which downloads it with its own threads) is read through one connection.
-    public static func httpSource(_ url: URL, headers: [String: String]) async throws -> RemuxSource {
-        try await httpSource(url, headers: headers, chunks: CloudByteStream.session, configuration: RangeConnection.configuration)
+    public static func httpSource(_ url: URL, headers: [String: String],
+                                  singleConnection: Bool = false) async throws -> RemuxSource {
+        try await httpSource(url, headers: headers, chunks: CloudByteStream.session,
+                             configuration: RangeConnection.configuration, singleConnection: singleConnection)
     }
 
-    static func httpSource(_ url: URL, headers: [String: String], chunks: URLSession, configuration: URLSessionConfiguration) async throws -> RemuxSource {
+    static func httpSource(_ url: URL, headers: [String: String], chunks: URLSession,
+                           configuration: URLSessionConfiguration, singleConnection: Bool = false) async throws -> RemuxSource {
         let counter = CloudCounter()
         let probe = try await RangeConnection.open(url, headers: headers, from: 0, through: 1, configuration: configuration, counter: counter)
         if probe.last > 1 {
@@ -221,10 +224,13 @@ public enum Remux {
         probe.close()
         let source = CloudStreams.Source(url: url, headers: headers, length: Int(probe.length), name: url.lastPathComponent)
         // A loopback accelerator downloads behind its address on its own threads: read it on
-        // `LocalAccelProxy.parallel` connections, not the drive's six bursting past them.
-        let parallel = LocalAccelProxy.cappedParallel(CloudByteStream.parallel, for: url)
+        // `LocalAccelProxy.parallel` connections, not the drive's six bursting past them. R74: a
+        // panel/portal title (Xtream/Stalker 点播) is read on one connection only — the account
+        // often allows just that one, and six chunk connections at once got most of them refused.
+        let parallel = IPTVVODPlayback.remuxParallel(panelVOD: singleConnection,
+                                                     requested: CloudByteStream.parallel, url: url)
         if parallel < CloudByteStream.parallel {
-            Diagnostics.shared.record(.info, "remux", "local accel proxy; reading on \(parallel) connections")
+            Diagnostics.shared.record(.info, "remux", "reading on \(parallel) connection(s) host=\(url.host() ?? "-")")
         }
         return CloudRemuxSource(stream: CloudByteStream(source: source, session: chunks, parallel: parallel, rewritesSampleEntries: false, refresh: { nil }))
     }
@@ -237,11 +243,14 @@ public enum Remux {
 
     /// The file behind a link when its first bytes are a container the repackager opens and AVPlayer doesn't
     /// (`handles`); nil for anything else, and for a link that answers no byte ranges.
-    public static func sniffedSource(_ url: URL, headers: [String: String]) async -> RemuxSource? {
-        await sniffedSource(url, headers: headers, chunks: CloudByteStream.session, configuration: RangeConnection.configuration)
+    public static func sniffedSource(_ url: URL, headers: [String: String],
+                                     singleConnection: Bool = false) async -> RemuxSource? {
+        await sniffedSource(url, headers: headers, chunks: CloudByteStream.session,
+                            configuration: RangeConnection.configuration, singleConnection: singleConnection)
     }
 
-    static func sniffedSource(_ url: URL, headers: [String: String], chunks: URLSession, configuration: URLSessionConfiguration) async -> RemuxSource? {
+    static func sniffedSource(_ url: URL, headers: [String: String], chunks: URLSession,
+                              configuration: URLSessionConfiguration, singleConnection: Bool = false) async -> RemuxSource? {
         let counter = CloudCounter()
         guard let probe = try? await RangeConnection.open(url, headers: headers, from: 0, through: 15, configuration: configuration, counter: counter) else { return nil }
         var head = Data()
@@ -254,10 +263,12 @@ public enum Remux {
         probe.close()
         let source = CloudStreams.Source(url: url, headers: headers, length: Int(probe.length), name: url.lastPathComponent)
         // As in `httpSource`: a loopback accelerator is read on few connections, so its own
-        // threads feed the first frame instead of competing with this app's read-ahead.
-        let parallel = LocalAccelProxy.cappedParallel(CloudByteStream.parallel, for: url)
+        // threads feed the first frame instead of competing with this app's read-ahead, and a
+        // panel/portal title (R74) on one connection only.
+        let parallel = IPTVVODPlayback.remuxParallel(panelVOD: singleConnection,
+                                                     requested: CloudByteStream.parallel, url: url)
         if parallel < CloudByteStream.parallel {
-            Diagnostics.shared.record(.info, "remux", "local accel proxy; reading on \(parallel) connections")
+            Diagnostics.shared.record(.info, "remux", "reading on \(parallel) connection(s) host=\(url.host() ?? "-")")
         }
         return CloudRemuxSource(stream: CloudByteStream(source: source, session: chunks, parallel: parallel, rewritesSampleEntries: false, refresh: { nil }))
     }

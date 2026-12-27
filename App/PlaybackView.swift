@@ -327,6 +327,13 @@ import IOKit.pwr_mgt
     /// rules depend on it), so live-only playback fixes key off this.
     var liveSourceKey: String?
     var rememberedLine = 0
+    /// R74: whether this channel is an Xtream/Stalker movie or episode,
+    /// which opens once on the account's one connection (`IPTVVODPlayback`)
+    /// instead of being pre-read, probed, repackaged on six connections
+    /// and preloaded behind the previous episode.
+    private func isPanelVOD(_ channel: Channel) -> Bool {
+        IPTVVODPlayback.isPanelVOD(sourceKey: channel.historyContext?.sourceKey, url: channel.url)
+    }
     var onLinePlayed: ((String, Int) -> Void)?
     /// When the line playing became ready. One that isn't ready in time gives way to the next, as one that
     /// fails does: a dead IPTV address can keep AVPlayer waiting a minute before it says so. How long that
@@ -818,7 +825,8 @@ import IOKit.pwr_mgt
         preparation = Task { [weak self] in
             var remuxed: URL?
             do {
-                let source = try await Remux.httpSource(url, headers: channel.headers)
+                let source = try await Remux.httpSource(url, headers: channel.headers,
+                                                        singleConnection: isPanelVOD(channel))
                 remuxed = try await Self.remux(source, channel: channel)
             } catch {
                 if !Task.isCancelled { Diagnostics.shared.record(.info, "player", "file not repackaged \(Self.describe(error))") }
@@ -1350,12 +1358,17 @@ import IOKit.pwr_mgt
             let localProxy = LocalAccelProxy.isProxy(channel.url)
             let multipleLines = lines.count > 1
             let liveSource = liveSourceKey != nil
-            let wait = Duration.seconds(LivePlayback.startWait(live: liveSource, hasMultipleLines: multipleLines, localProxy: localProxy))
+            let panelVOD = isPanelVOD(channel)
+            let wait = Duration.seconds(panelVOD
+                ? IPTVVODPlayback.startWait(panelVOD: true, hasMultipleLines: multipleLines, localProxy: localProxy)
+                : LivePlayback.startWait(live: liveSource, hasMultipleLines: multipleLines, localProxy: localProxy))
             lineWatch = Task { [weak self] in
                 // A source that never sends a byte (the host doesn't answer) gives way at the silent check; one that has
                 // started sending gets the full wait. With no next line and no other source either, the wait ends in
                 // an error the viewer can retry or leave from, never in "still connecting" forever (tvbox 玩偶).
-                let first = Duration.seconds(LivePlayback.startSilentCheck(live: liveSource, hasMultipleLines: multipleLines, localProxy: localProxy))
+                let first = Duration.seconds(panelVOD
+                    ? IPTVVODPlayback.startSilentCheck(panelVOD: true, hasMultipleLines: multipleLines, localProxy: localProxy)
+                    : LivePlayback.startSilentCheck(live: liveSource, hasMultipleLines: multipleLines, localProxy: localProxy))
                 try? await Task.sleep(for: first)
                 guard let self, !Task.isCancelled, self.generation == activeGeneration, self.lineReadyAt == nil, self.error == nil else { return }
                 if first < wait, self.transfer.received > 0 {
@@ -1435,7 +1448,10 @@ import IOKit.pwr_mgt
             // A playlist behind one that really needs repackaging is still caught while it plays
             // (`checkSegmentedPicture`).
             if Self.mayBeSegmentedHLS(address),
-               LivePlayback.preprobesHEVC(live: liveSourceKey != nil, verdict: HEVCTransportMemory.verdict(address)),
+               (liveSourceKey != nil
+                   ? LivePlayback.preprobesHEVC(live: true, verdict: HEVCTransportMemory.verdict(address))
+                   : IPTVVODPlayback.preprobesHEVC(panelVOD: isPanelVOD(channel),
+                                                  verdict: HEVCTransportMemory.verdict(address))),
                !Remux.isRemuxed(address), !LocalAccelProxy.isProxy(address) {
                 if HEVCTransportMemory.verdict(address) == nil { self.note(L10n.text("Connecting to %@", Self.server(address.host()))) }
                 let remuxed = try? await HLSRemux.open(address, headers: channel.headers, hevcOnly: true)
@@ -1608,7 +1624,8 @@ import IOKit.pwr_mgt
             else if url.scheme == CENCStreams.scheme { source = await CENCStreams.remuxSource(for: url) }
             else if url.isFileURL { source = try? Remux.fileSource(url) }
             else {
-                do { source = try await Remux.httpSource(url, headers: channel.headers) }
+                do { source = try await Remux.httpSource(url, headers: channel.headers,
+                                                         singleConnection: isPanelVOD(channel)) }
                 catch {
                     if !Task.isCancelled { Diagnostics.shared.failure("player", "remux link host=\(url.host() ?? "-")", error) }
                     source = nil
@@ -2523,7 +2540,8 @@ extension PlaybackSession {
                 .contains(address.pathExtension.lowercased())
             && !Remux.handles(name: address.lastPathComponent)
         if !prepared.pluginProxy, (channel.url.scheme == "http" && Remux.hidesName(address)) || unnamedFile,
-           let source = await Remux.sniffedSource(address, headers: channel.headers) {
+           let source = await Remux.sniffedSource(address, headers: channel.headers,
+                                                  singleConnection: isPanelVOD(channel)) {
             if Task.isCancelled { await source.close(); throw CancellationError() }
             note(L10n.text("Repackaging the video for this device"))
             Diagnostics.shared.record(.info, "player", "plugin server sends a file to repackage")
@@ -2541,7 +2559,8 @@ extension PlaybackSession {
             let source: RemuxSource?
             if address.isFileURL { source = try? Remux.fileSource(address) }
             else {
-                do { source = try await Remux.httpSource(address, headers: channel.headers) }
+                do { source = try await Remux.httpSource(address, headers: channel.headers,
+                                                         singleConnection: isPanelVOD(channel)) }
                 catch {
                     if !Task.isCancelled { Diagnostics.shared.failure("player", "remux link host=\(address.host() ?? "-")", error) }
                     source = nil
@@ -2586,7 +2605,9 @@ extension PlaybackSession {
         }
         #else
         // A video whose playlist carries spliced-in ads opens through the loader that cuts them (#567); any other plays as it is.
-        if prepared.url == address, LivePlayback.routesAds(live: liveSourceKey != nil),
+        if prepared.url == address, (liveSourceKey != nil
+               ? LivePlayback.routesAds(live: true)
+               : IPTVVODPlayback.routesAds(panelVOD: isPanelVOD(channel))),
            address.pathExtension.lowercased() == "m3u8", ["http", "https"].contains(address.scheme),
            channel.url.scheme != DownloadLibrary.scheme,
            let routed = await AdSkip.route(address, headers: channel.headers.merging(CloudStreams.playlistHeaders(for: address) ?? [:]) { $1 }) {
@@ -2672,7 +2693,12 @@ extension PlaybackSession {
     fileprivate func queueUpcomingIfDue(_ item: AVPlayerItem) {
         if upcoming != nil, looping || !playsOn() { return discardUpcoming() }
         guard !upcomingAttempted, !looping, !isLive, playsOn(), let upcomingEpisode, item.status == .readyToPlay,
-              pendingResume == nil, !restoringPosition else { return }
+              pendingResume == nil, !restoringPosition,
+              // R74: a panel title's next episode is not preloaded behind
+              // this one — that is a second connection on a one-connection
+              // account, and the provider can stop the playing title for it.
+              playing.map({ IPTVVODPlayback.queuesUpcoming(panelVOD: isPanelVOD($0)) }) ?? true
+        else { return }
         let length = item.duration.seconds, time = item.currentTime().seconds
         guard length.isFinite, length > 0, time.isFinite else { return }
         let end = skipSettings.enabled && skipSettings.outroLength > 0 ? length - skipSettings.outroLength : length

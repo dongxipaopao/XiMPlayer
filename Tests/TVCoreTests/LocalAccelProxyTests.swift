@@ -112,4 +112,79 @@ struct LocalAccelProxyTests {
         #expect(LivePlayback.forwardBufferDuration(live: false, localProxy: false) == 20)
         #expect(LivePlayback.forwardBufferDuration(live: false, localProxy: true) == nil)
     }
+
+    /// R74: an Xtream/Stalker movie or episode opens once on the account's
+    /// one connection, as a live channel does since R70. It was opened by
+    /// the ad-skip fetch, the HEVC look-ahead and AVPlayer in turn (an
+    /// .m3u8 title), repackaged on six chunk connections at once (an
+    /// .mkv/.ts title), and preloaded behind the previous episode — so
+    /// some titles played and others never answered.
+    @Test func aPanelTitleOpensOnceOnOneConnection() {
+        // Recognised by its catalog source, or by the panel's own file
+        // address; an ordinary source's movie path is not one.
+        #expect(IPTVVODPlayback.isPanelVOD(sourceKey: "iptv-0123456789ab",
+                                          url: url("http://portal.example.com/play/9f2")))
+        #expect(IPTVVODPlayback.isPanelVOD(sourceKey: nil,
+                                          url: url("http://panel.example.com:8080/movie/u/p/123.mkv")))
+        #expect(IPTVVODPlayback.isPanelVOD(sourceKey: "other",
+                                          url: url("https://panel.example.com/series/u/p/456.mp4")))
+        #expect(!IPTVVODPlayback.isPanelVOD(sourceKey: "other",
+                                           url: url("https://cdn.example.com/movie/123.mp4")))
+        #expect(!IPTVVODPlayback.isPanelVOD(sourceKey: nil,
+                                           url: url("https://cdn.example.com/film.mkv")))
+        // No ad-skip fetch, no HEVC look-ahead unless already known HEVC.
+        #expect(!IPTVVODPlayback.routesAds(panelVOD: true))
+        #expect(IPTVVODPlayback.routesAds(panelVOD: false))
+        #expect(!IPTVVODPlayback.preprobesHEVC(panelVOD: true, verdict: nil))
+        #expect(!IPTVVODPlayback.preprobesHEVC(panelVOD: true, verdict: false))
+        #expect(IPTVVODPlayback.preprobesHEVC(panelVOD: true, verdict: true))
+        #expect(IPTVVODPlayback.preprobesHEVC(panelVOD: false, verdict: nil))
+        // Repackaged on one connection; other files keep their threads.
+        #expect(IPTVVODPlayback.remuxParallel(panelVOD: true, requested: 6,
+                                              url: url("http://panel.example.com/movie/u/p/1.mkv")) == 1)
+        #expect(IPTVVODPlayback.remuxParallel(panelVOD: false, requested: 6,
+                                              url: url("https://cdn.example.com/film.mkv")) == 6)
+        // The next episode is not preloaded behind a panel title.
+        #expect(!IPTVVODPlayback.queuesUpcoming(panelVOD: true))
+        #expect(IPTVVODPlayback.queuesUpcoming(panelVOD: false))
+        // A slow panel keeps the full start wait: silence is not death at
+        // twelve seconds when no other line can play the title.
+        #expect(IPTVVODPlayback.startWait(panelVOD: true, hasMultipleLines: false, localProxy: false) == 25)
+        #expect(IPTVVODPlayback.startSilentCheck(panelVOD: true, hasMultipleLines: false, localProxy: false) == 25)
+        #expect(IPTVVODPlayback.startSilentCheck(panelVOD: true, hasMultipleLines: true, localProxy: false) == 12)
+        #expect(IPTVVODPlayback.startSilentCheck(panelVOD: false, hasMultipleLines: false, localProxy: false) == 12)
+    }
+
+    /// R74: a panel/portal cover in any of the forms they answer — empty
+    /// first field, a list, protocol-relative, server-relative — comes out
+    /// as an absolute address, or whole sources show no covers.
+    @Test func aPanelCoverIsMadeAbsolute() {
+        let server = HTTPClient.coverBase(server: url("http://panel.example.com:8080"))
+        let keys = ["stream_icon", "cover", "backdrop_path"]
+        // An empty first field no longer blocks the ones behind it.
+        #expect(HTTPClient.cover(["stream_icon": .string(""), "cover": .string("https://img.example.com/a.jpg")],
+                                 keys: keys, base: server) == "https://img.example.com/a.jpg")
+        // Server-relative and bare paths read against the server.
+        #expect(HTTPClient.cover(["stream_icon": .string("/images/a.jpg")], keys: keys, base: server)
+                == "http://panel.example.com:8080/images/a.jpg")
+        #expect(HTTPClient.cover(["stream_icon": .string("images/a.jpg")], keys: keys, base: server)
+                == "http://panel.example.com:8080/images/a.jpg")
+        // Protocol-relative keeps the server's scheme.
+        #expect(HTTPClient.cover(["stream_icon": .string("//cdn.example.com/a.jpg")], keys: keys, base: server)
+                == "http://cdn.example.com/a.jpg")
+        // A list field's first usable entry.
+        #expect(HTTPClient.cover(["backdrop_path": .array([.string(""), .string("/b.jpg")])],
+                                 keys: keys, base: server) == "http://panel.example.com:8080/b.jpg")
+        // Nothing usable: empty, as before.
+        #expect(HTTPClient.cover(["stream_icon": .string("  ")], keys: keys, base: server) == "")
+        // A Stalker cover reads against the portal root, and a bare logo
+        // file name against its logos folder.
+        let portal = HTTPClient.coverBase(portal: url("http://portal.example.com/stalker_portal/c"))
+        #expect(HTTPClient.cover(["screenshot_uri": .string("/stalker_portal/screenshots/a.jpg")],
+                                 keys: ["screenshot_uri", "logo"], base: portal, logoPrefix: "stalker_portal/misc/logos/320/")
+                == "http://portal.example.com/stalker_portal/screenshots/a.jpg")
+        #expect(HTTPClient.cover(["screenshot_uri": .string(""), "logo": .string("123.png")],
+                                 keys: ["screenshot_uri", "logo"], base: portal, logoPrefix: "stalker_portal/misc/logos/320/")
+                == "http://portal.example.com/stalker_portal/misc/logos/320/123.png")
+    }
 }
