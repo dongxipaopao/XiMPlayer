@@ -755,14 +755,19 @@ public enum PanelLive {
 /// stream is the ask it refuses (HTTP 401, alb4k through R95).
 /// Other players ask nothing else of the panel while a stream
 /// opens. User-asked list loads are not gated; only the prefetch.
-public enum PanelPlaybackGate {
-    private static let lock = NSLock()
-    private static var active: [String: Int] = [:]
-    public static func begin(host: String?) {
+public final class PanelPlaybackGate: @unchecked Sendable {
+    public static let shared = PanelPlaybackGate()
+    private let lock = NSLock()
+    private var active: [String: Int] = [:]
+    public static func begin(host: String?) { shared.begin(host: host) }
+    public static func end(host: String?) { shared.end(host: host) }
+    public static func isActive(host: String) -> Bool { shared.isActive(host: host) }
+    public static var anyActive: Bool { shared.anyActive }
+    private func begin(host: String?) {
         guard let host, !host.isEmpty else { return }
         lock.lock(); active[host, default: 0] += 1; lock.unlock()
     }
-    public static func end(host: String?) {
+    private func end(host: String?) {
         guard let host, !host.isEmpty else { return }
         lock.lock()
         if let count = active[host] {
@@ -770,11 +775,11 @@ public enum PanelPlaybackGate {
         }
         lock.unlock()
     }
-    public static func isActive(host: String) -> Bool {
+    private func isActive(host: String) -> Bool {
         lock.lock(); defer { lock.unlock() }
         return (active[host] ?? 0) > 0
     }
-    public static var anyActive: Bool {
+    private var anyActive: Bool {
         lock.lock(); defer { lock.unlock() }
         return !active.isEmpty
     }
