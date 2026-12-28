@@ -919,16 +919,40 @@ private struct PlayerSurface: NSViewRepresentable {
     /// An iPhone watch page is on screen: it stays upright, and only its Full Screen turns the phone.
     static private var holdsPortrait = false
 
-    static func set(landscape: Bool) {
+    static func set(landscape: Bool) { set(landscape: landscape, retry: true) }
+
+    private static func set(landscape: Bool, retry: Bool) {
         guard let scene = UIApplication.shared.appWindowScene else { return }
         mask = landscape ? .landscape : holdsPortrait ? .portrait : .allButUpsideDown
-        var controller = scene.keyWindow?.rootViewController
-        while let next = controller?.presentedViewController { controller = next }
-        controller?.setNeedsUpdateOfSupportedInterfaceOrientations()
+        // R92 旋转按钮失灵: diagnostics carry 25 "Rotation refused"
+        // (BSActionErrorDomain 1) since 2026-12-18. The update was
+        // announced only to the top presented controller reached
+        // through `scene.keyWindow`, which SwiftUI scenes do not
+        // guarantee; when it is nil nothing is told the mask
+        // changed and the geometry request is refused. Announce to
+        // the root and every presented controller of the scene's
+        // own window, ask for one concrete orientation, and retry
+        // once after the mask has settled.
+        let window = scene.windows.first { $0.isKeyWindow } ?? scene.windows.first
+        var controller = window?.rootViewController
+        while let current = controller {
+            current.setNeedsUpdateOfSupportedInterfaceOrientations()
+            controller = current.presentedViewController
+        }
+        let wanted: UIInterfaceOrientationMask = landscape
+            ? (scene.interfaceOrientation == .landscapeLeft ? .landscapeLeft : .landscapeRight)
+            : .portrait
         // UIKit calls the error handler on a background queue. @Sendable keeps it off the main actor;
         // without it Swift 6 checks the closure's main-actor isolation at entry and traps (issue #247).
-        scene.requestGeometryUpdate(.iOS(interfaceOrientations: landscape ? .landscape : .portrait)) { @Sendable error in
-            Diagnostics.shared.record(.warning, "player", "Rotation refused: \(error.localizedDescription)")
+        scene.requestGeometryUpdate(.iOS(interfaceOrientations: wanted)) { @Sendable error in
+            if retry {
+                Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(350))
+                    set(landscape: landscape, retry: false)
+                }
+            } else {
+                Diagnostics.shared.record(.warning, "player", "Rotation refused: \(error.localizedDescription)")
+            }
         }
     }
 
