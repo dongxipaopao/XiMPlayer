@@ -1367,6 +1367,14 @@ import IOKit.pwr_mgt
         // freeze, so it shares the spaced reconnect too.
         if (liveSourceKey != nil || current.map(isPanelVOD) == true), showsPicture, let current,
            scheduleLiveReconnect(current, failure: failure, rotate: false) { return true }
+        // R91: a panel ask refused (401/403…) does not burn the
+        // alternate ask at once — that burst is what kept the
+        // account's one connection counted and every ask refused
+        // (alb4k HTTP 401, R90). The alternate is asked after the
+        // spaced reconnect wait, as every later ask already was.
+        if (liveSourceKey != nil || current.map(isPanelVOD) == true), let current,
+           isPanelChannel(current), LiveReconnect.isRefusedStatus(effectiveHTTPStatus),
+           scheduleLiveReconnect(current, failure: failure, rotate: lines.count > 1) { return true }
         guard lines.count > 1,
               let next = (1..<lines.count).map({ (line + $0) % lines.count }).first(where: { !triedLines.contains($0) }) else {
             // R89: every line asked once and refused at once is not yet a
@@ -1835,6 +1843,21 @@ import IOKit.pwr_mgt
     /// Request headers for an asset. iPhone, iPad and Apple TV ignore a `User-Agent` among the header
     /// fields and send their own, which hosts that expect a browser refuse (HTTP 403); the user-agent key
     /// is honoured everywhere.
+    /// AVPlayer's own name, in the full form it sends itself, for
+    /// the adapter's native ask (R91): a bare "AppleCoreMedia/1.0.0"
+    /// matches no real player and panels refuse it.
+    static var nativePlayerName: String {
+        let v = ProcessInfo.processInfo.operatingSystemVersion
+        let os = "\(v.majorVersion)_\(v.minorVersion)"
+        #if os(tvOS)
+        return "AppleCoreMedia/1.0.0.22K557 (Apple TV; U; CPU OS \(os) like Mac OS X; en_us)"
+        #elseif os(macOS)
+        return "AppleCoreMedia/1.0.0.22K557 (Macintosh; U; Intel Mac OS X \(os); en_us)"
+        #else
+        return "AppleCoreMedia/1.0.0.22K557 (iPhone; U; CPU OS \(os) like Mac OS X; en_us)"
+        #endif
+    }
+
     static func assetOptions(headers: [String: String]) -> [String: Any] {
         var options: [String: Any] = ["AVURLAssetHTTPHeaderFieldsKey": headers]
         if let agent = headers.first(where: { $0.key.lowercased() == "user-agent" })?.value, !agent.isEmpty { options[AVURLAssetHTTPUserAgentKey] = agent }
@@ -3105,11 +3128,24 @@ extension PlaybackSession {
                || PanelHLS.usesUnifiedFileHeaders(url: address,
                                                   panelVOD: isPanelVOD(channel)),
            channel.url.scheme != DownloadLibrary.scheme {
-            // The native-name fallback ask (no headers) still asks
-            // under one name throughout: AVPlayer's own.
+            // R91: the names this open may ask under (`PanelHLS`):
+            // the one remembered for the host, the channel's own
+            // ask, the native name in full (R90's bare
+            // "AppleCoreMedia/1.0.0" is no player's name and panels
+            // refuse it), then Smarters/okhttp — alb4k refused VLC
+            // and the bare native name with HTTP 401 while other
+            // players played. A Stalker portal's MAG name is the
+            // account itself: no other name is tried there.
+            let mag = channel.headers.contains { $0.key.lowercased() == "x-user-agent"
+                && $0.value.contains("MAG") }
+            let firstName = channel.headers.first {
+                $0.key.lowercased() == "user-agent" }?.value
+            let names = mag ? [] : PanelHLS.nameOrder(
+                first: firstName, native: Self.nativePlayerName,
+                remembered: HLSProxy.rememberedName(host: address.host()))
             let adapter = HLSProxy(headers: channel.headers.isEmpty
-                ? ["User-Agent": "AppleCoreMedia/1.0.0"] : channel.headers,
-                serial: true)
+                ? ["User-Agent": Self.nativePlayerName] : channel.headers,
+                serial: true, names: names, panelHost: address.host())
             if let proxied = try? await adapter.start(
                 url: address,
                 playlist: address.pathExtension.lowercased() == "m3u8") {
@@ -3495,8 +3531,15 @@ extension PlaybackSession {
     func wait(elapsed: TimeInterval, resume: Double?, linesHint: Bool) -> PlaybackWait {
         var wait = message(elapsed: elapsed, resume: resume, linesHint: linesHint)
         if elapsed >= PlaybackWait.detailsAfter {
-            wait.detail = downloadLine
-            if loading || !showsPicture { wait.steps = steps }
+            // R91: a refused ask says one line (the trouble step),
+            // not the message, the waiting detail and the step
+            // stacked — R90's screenshot showed all three.
+            if LiveReconnect.isRefusedStatus(transfer.httpStatus) {
+                if loading || !showsPicture { wait.steps = Array(steps.suffix(1)) }
+            } else {
+                wait.detail = downloadLine
+                if loading || !showsPicture { wait.steps = steps }
+            }
         }
         return wait
     }

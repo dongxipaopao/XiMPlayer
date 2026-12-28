@@ -437,6 +437,42 @@ public enum PanelHLS {
             && !["127.0.0.1", "localhost", "::1"].contains(url.host()?.lowercased() ?? "")
     }
 
+    /// R91: the names a panel lets in (apl-tv core.js `PLAYER_UAS`,
+    /// player.js `tryNames`). R90 asked under VLC's name, then the
+    /// native name, and alb4k answered both with HTTP 401 on the
+    /// phone (2026-12-28 screenshot) while other players played the
+    /// same channel: some panels refuse VLC and the native name and
+    /// let IPTV Smarters or okhttp in — apl-tv's iPhone report was
+    /// the same shape (lists and guide came, every video 401).
+    /// The asks are the same one .m3u8 address under another name,
+    /// spaced, never a burst, and the name that works is remembered
+    /// for that host so the next channel asks that way at once.
+    public static let playerNames = ["VLC/3.0.21 LibVLC/3.0.21",
+                                     "IPTVSmartersPro", "okhttp/4.12.0"]
+    /// HTTP statuses that read as "not under that name" (apl-tv
+    /// `REFUSED`): another name is tried; a 404/410 is the address.
+    public static func nameRefused(_ status: Int?) -> Bool {
+        [401, 403, 406, 451].contains(status ?? 0)
+    }
+    /// The order names are asked in: the one remembered for this
+    /// host, the ask the channel arrived with, the native name,
+    /// then the players' names — each once.
+    public static func nameOrder(first: String?, native: String?,
+                                 remembered: String?) -> [String] {
+        var order: [String] = []
+        for name in [remembered, first, native] + playerNames {
+            if let name, !name.isEmpty, !order.contains(name) { order.append(name) }
+        }
+        return order
+    }
+    /// A host that refused every name is not burst again on the
+    /// next channel for ten minutes (apl-tv `refusedAll`): the
+    /// spaced reconnect asks the first name only.
+    public static func refusedAllFresh(at: Date?, now: Date = Date()) -> Bool {
+        guard let at else { return false }
+        return now.timeIntervalSince(at) < 600
+    }
+
     /// A playlist with every address it names — variant, segment,
     /// key, map — handed to `register`, which names it on the
     /// loopback adapter. Relative, absolute, other-host and tokened

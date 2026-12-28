@@ -408,6 +408,34 @@ struct LocalAccelProxyTests {
                                            nameHintsHEVC: true, panel: false))
     }
 
+    /// R91: alb4k refused both VLC's name and the native name with
+    /// HTTP 401 while other players played; the names apl-tv asks
+    /// under (Smarters, okhttp) were never tried. Order: remembered
+    /// for the host, the channel's own ask, native, then the
+    /// players' names, each once; only a name refusal tries another.
+    @Test func aPanelRefusingVLCIsAskedUnderTheOtherPlayerNames() {
+        #expect(PanelHLS.playerNames == ["VLC/3.0.21 LibVLC/3.0.21",
+                                         "IPTVSmartersPro", "okhttp/4.12.0"])
+        #expect(PanelHLS.nameOrder(first: "VLC/3.0.21 LibVLC/3.0.21",
+                                   native: "AppleCoreMedia/1.0.0.1 (iPhone)",
+                                   remembered: nil)
+            == ["VLC/3.0.21 LibVLC/3.0.21", "AppleCoreMedia/1.0.0.1 (iPhone)",
+                "IPTVSmartersPro", "okhttp/4.12.0"])
+        #expect(PanelHLS.nameOrder(first: "VLC/3.0.21 LibVLC/3.0.21",
+                                   native: "AppleCoreMedia/1.0.0.1 (iPhone)",
+                                   remembered: "IPTVSmartersPro").first == "IPTVSmartersPro")
+        #expect(PanelHLS.nameOrder(first: nil, native: nil, remembered: nil)
+            == PanelHLS.playerNames)
+        #expect(PanelHLS.nameRefused(401) && PanelHLS.nameRefused(403)
+            && PanelHLS.nameRefused(406) && PanelHLS.nameRefused(451))
+        #expect(!PanelHLS.nameRefused(404) && !PanelHLS.nameRefused(200)
+            && !PanelHLS.nameRefused(nil))
+        let now = Date()
+        #expect(PanelHLS.refusedAllFresh(at: now.addingTimeInterval(-60), now: now))
+        #expect(!PanelHLS.refusedAllFresh(at: now.addingTimeInterval(-601), now: now))
+        #expect(!PanelHLS.refusedAllFresh(at: nil, now: now))
+    }
+
     /// R90: a pictured channel frozen while bytes still arrive is
     /// buffering, not dead — reopening it at ten seconds restarted
     /// the buffer for ever. No new bytes, or a refused segment, is.
