@@ -422,13 +422,29 @@ struct LocalAccelProxyTests {
                                    native: "AppleCoreMedia/1.0.0.1 (iPhone)",
                                    remembered: nil, list: "Mozilla/5.0")
             == ["Mozilla/5.0", "VLC/3.0.21 LibVLC/3.0.21",
-                "IPTVSmartersPro", "okhttp/4.12.0"] + PanelHLS.extraNames
-                + ["AppleCoreMedia/1.0.0.1 (iPhone)"])
+                "IPTVSmartersPro", "okhttp/4.12.0",
+                "AppleCoreMedia/1.0.0.1 (iPhone)"])
         #expect(PanelHLS.nameOrder(first: "VLC/3.0.21 LibVLC/3.0.21",
                                    native: "AppleCoreMedia/1.0.0.1 (iPhone)",
                                    remembered: "IPTVSmartersPro").first == "IPTVSmartersPro")
+        // R95: Kodi/Chrome are apl-tv settings choices, never
+        // auto-tried (tryNames asks PLAYER_UAS only).
         #expect(PanelHLS.nameOrder(first: nil, native: nil, remembered: nil)
-            == PanelHLS.playerNames + PanelHLS.extraNames)
+            == PanelHLS.playerNames)
+        // R95 (BBC 1 HEVC HTTP 401): the playlist queues on the one
+        // connection like every ask; names rotate only on a
+        // playlist; a name is remembered only on a segment/file;
+        // refusedAll marks only an exhausted playlist rotation.
+        #expect(PanelHLS.queuesUpstream(serial: true, isPlaylist: true))
+        #expect(PanelHLS.queuesUpstream(serial: true, isPlaylist: false))
+        #expect(!PanelHLS.queuesUpstream(serial: false, isPlaylist: true))
+        #expect(PanelHLS.rotatesName(isPlaylist: true))
+        #expect(!PanelHLS.rotatesName(isPlaylist: false))
+        #expect(!PanelHLS.remembersName(isPlaylist: true))
+        #expect(PanelHLS.remembersName(isPlaylist: false))
+        #expect(PanelHLS.marksRefusedAll(isPlaylist: true, namesExhausted: true))
+        #expect(!PanelHLS.marksRefusedAll(isPlaylist: true, namesExhausted: false))
+        #expect(!PanelHLS.marksRefusedAll(isPlaylist: false, namesExhausted: true))
         // R92 点播重构: one route decision; playlists buffer,
         // segments and movie ranges stream.
         let live = URL(string: "http://h:80/live/u/p/1.m3u8")!

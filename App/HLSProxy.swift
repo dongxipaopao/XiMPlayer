@@ -91,13 +91,32 @@ actor HLSProxy {
         config.httpCookieStorage = .shared
         return config
     }
+    /// R95: ONE upstream session for the whole panel open, its
+    /// connection kept alive and reused ask after ask, as the
+    /// players that play these panels do. R92-R94 built a fresh
+    /// session per ask: every playlist and segment was a new
+    /// connection to a one-connection account, which reads as
+    /// sharing and is answered HTTP 401. The router hands each
+    /// task its own chunk stream; `stop` cancels the tasks and
+    /// invalidates the session only after `stopped` turns queued
+    /// asks away, so no task is ever created on an invalidated
+    /// session (the R91 SIGABRT).
+    private let feedRouter = ChunkFeedRouter()
+    private lazy var upstreamSession: URLSession = URLSession(
+        configuration: Self.upstreamConfig, delegate: feedRouter, delegateQueue: nil)
     private var cacheOrder: [String] = []
     private var cacheBytes = 0
     init(headers: [String: String], serial: Bool = false,
          names: [String] = [], panelHost: String? = nil) {
         self.headers = headers; self.serial = serial
-        self.names = names; self.panelHost = panelHost
-        self.currentName = names.first
+        // R95: a name whose segment was refused lately goes last.
+        var ordered = names
+        if let panelHost, let bad = PanelNameMemory.shared.segmentRefusedName(panelHost),
+           let index = ordered.firstIndex(of: bad), ordered.count > 1 {
+            ordered.remove(at: index); ordered.append(bad)
+        }
+        self.names = ordered; self.panelHost = panelHost
+        self.currentName = ordered.first
     }
     /// The name remembered for a panel host, and whether every name
     /// was refused there lately (`PanelHLS.refusedAllFresh`).
@@ -105,14 +124,16 @@ actor HLSProxy {
         guard let host else { return nil }
         return (UserDefaults.standard.dictionary(forKey: "panelVidUA")?[host]) as? String
     }
+    /// R95: in memory only, as apl-tv keeps `refusedAll`. The
+    /// persisted mark (R91-R94, `panelRefusedAll2`) was re-stamped
+    /// by every attempt it blocked, so a viewer retrying within
+    /// ten minutes extended the lockout indefinitely and the name
+    /// rotation never ran again — every open answered the first
+    /// name's HTTP 401 (BBC 1 HEVC, 2026-12-28). The old key is
+    /// simply no longer read, so R95 unblocks at once.
     static func refusedAll(host: String?) -> Bool {
-        // R92: a fresh key — R91's verdict was reached without
-        // asking the list's own name or Kodi/Chrome, and must not
-        // block those asks for ten minutes after the update.
-        guard let host,
-              let at = (UserDefaults.standard.dictionary(forKey: "panelRefusedAll2")?[host]) as? Double
-        else { return false }
-        return PanelHLS.refusedAllFresh(at: Date(timeIntervalSince1970: at))
+        guard let host else { return false }
+        return PanelHLS.refusedAllFresh(at: PanelNameMemory.shared.refusedAllAt(host))
     }
     private func rememberName(_ name: String) {
         guard let panelHost else { return }
@@ -123,17 +144,22 @@ actor HLSProxy {
             Diagnostics.shared.record(.info, "player",
                 "panel name remembered host=\(panelHost) name=\(name.split(separator: "/").first ?? "-")")
         }
-        var refused = UserDefaults.standard.dictionary(forKey: "panelRefusedAll2") ?? [:]
-        if refused[panelHost] != nil {
-            refused[panelHost] = nil
-            UserDefaults.standard.set(refused, forKey: "panelRefusedAll2")
-        }
+        PanelNameMemory.shared.forget(panelHost)
     }
     private func markRefusedAll() {
         guard let panelHost else { return }
-        var map = UserDefaults.standard.dictionary(forKey: "panelRefusedAll2") ?? [:]
-        map[panelHost] = Date().timeIntervalSince1970
-        UserDefaults.standard.set(map, forKey: "panelRefusedAll2")
+        PanelNameMemory.shared.markRefusedAll(panelHost)
+    }
+    /// R95: the name under which a segment (not the playlist) was
+    /// refused lately, per host, in memory. The playlist answered
+    /// under it and the segment did not, so the next open asks
+    /// that name last instead of first; forgotten on a segment
+    /// that answers (`rememberName`).
+    private func noteSegmentRefused(_ name: String?) {
+        guard let panelHost, let name else { return }
+        PanelNameMemory.shared.noteSegmentRefused(host: panelHost, name: name)
+        Diagnostics.shared.record(.warning, "player",
+            "panel segment refused host=\(panelHost) name=\(name.split(separator: "/").first ?? "-"); asked last next open")
     }
     private func acquireFetch(priority: Bool = false) async {
         guard serial else { return }
@@ -189,6 +215,8 @@ actor HLSProxy {
         listener?.cancel(); listener = nil; routes.removeAll(); keys.removeAll()
         cache.removeAll(); cacheOrder.removeAll(); cacheBytes = 0
         fetches.values.forEach { $0.cancel() }; fetches.removeAll()
+        feedRouter.cancelAll()
+        upstreamSession.invalidateAndCancel()
         // Queued asks wake, see `stopped`, and leave; the session
         // is not invalidated under them (R92 crash, above).
         let waiters = fetchWaiters; fetchWaiters.removeAll(); fetchBusy = false
@@ -230,31 +258,25 @@ actor HLSProxy {
         let routeKey = String(parts[1])
         let rangeLine = text.components(separatedBy: "\r\n")
             .first { $0.lowercased().hasPrefix("range: bytes=") }
-        // R94: a playlist ask no longer queues behind a segment at
-        // all. R93 let it jump the queue, but the segment in flight
-        // still held the one slot for its whole download — a panel
-        // pacing a live segment at realtime held the playlist reload
-        // for the segment's duration, the buffer never built, and
-        // the picture starved (BBC 1 HD black, 2026-12-28). Every
-        // HLS client reloads the playlist beside the segment it is
-        // playing, under the same name; segments still ask one at a
-        // time among themselves.
+        // R95: a playlist ask queues again (`PanelHLS.
+        // queuesUpstream`), first among the waiters. R94 let it
+        // bypass the queue and ask beside the segment in flight —
+        // two opens of the one connection at once, one answered
+        // HTTP 401 (BBC 1 HEVC, 2026-12-28). The R94 forward
+        // buffer (20 s) covers a playlist reload waiting out the
+        // segment in flight; a duplicate ask is answered from the
+        // cache before queueing at all.
         let isPlaylist = url.pathExtension.lowercased() == "m3u8"
-        let queued = serial && !isPlaylist
-        if queued { await acquireFetch() }
-        func release() { if queued { releaseFetch() } }
-        if stopped { release(); connection.cancel(); return }
-        // A duplicate ask is answered from the cache, not opened on
-        // the panel again (R91): AVPlayer HEADs then GETs, and
-        // re-asks segments; each was another open of the one
-        // connection, refused behind the first.
         if rangeLine == nil, let hit = cache[routeKey],
-           Date().timeIntervalSince(hit.at) < (url.pathExtension.lowercased() == "m3u8" ? 3 : 60) {
-            release()
+           Date().timeIntervalSince(hit.at) < (isPlaylist ? 3 : 60) {
             send(connection, code: hit.code, data: hit.data, mime: hit.mime,
                  extra: hit.extra, head: fields[0] == "HEAD")
             return
         }
+        let queued = PanelHLS.queuesUpstream(serial: serial, isPlaylist: isPlaylist)
+        if queued { await acquireFetch(priority: isPlaylist) }
+        func release() { if queued { releaseFetch() } }
+        if stopped { release(); connection.cancel(); return }
         do {
             // R92 点播/直播重构: a playlist is buffered whole and
             // rewritten; a segment and a movie range are streamed
@@ -269,8 +291,10 @@ actor HLSProxy {
                 if stopped { release(); connection.cancel(); return }
                 var upstream = URLRequest(url: url, timeoutInterval: 25)
                 upstream.cachePolicy = .reloadIgnoringLocalCacheData
-                upstream.setValue("*/*", forHTTPHeaderField: "Accept")
-                upstream.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
+                if !serial {
+                    upstream.setValue("*/*", forHTTPHeaderField: "Accept")
+                    upstream.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
+                }
                 headers.forEach { upstream.setValue($1, forHTTPHeaderField: $0) }
                 if let currentName {
                     upstream.setValue(currentName, forHTTPHeaderField: "User-Agent")
@@ -281,17 +305,21 @@ actor HLSProxy {
                 }
                 // Chunk-fed, not byte-by-byte: AsyncBytes starved
                 // a UHD segment in R90's whole-fetch, and would
-                // again here. A fresh delegate session per ask also
-                // cannot be the invalidated one R91 crashed on.
-                let feed = ChunkFeed()
-                let askSession = URLSession(configuration: Self.upstreamConfig,
-                                            delegate: feed, delegateQueue: nil)
+                // again here. R95: on the adapter's one upstream
+                // session (keep-alive, one connection), not a fresh
+                // session per ask.
+                let feed = feedRouter.makeFeed()
+                // Ordinary HLS keeps its parallel per-ask session;
+                // only a panel open shares the one connection.
+                let askSession = serial ? upstreamSession
+                    : URLSession(configuration: .default, delegate: feedRouter, delegateQueue: nil)
                 let task = askSession.dataTask(with: upstream)
-                feed.task = task
+                feedRouter.attach(feed, to: task)
                 task.resume()
                 let http = try await feed.response()
                 let stream = feed.chunks
                 if PanelHLS.nameRefused(http.statusCode), let currentName,
+                   PanelHLS.rotatesName(isPlaylist: isPlaylist),
                    !Self.refusedAll(host: panelHost),
                    names.contains(where: { !namesTried.contains($0) && $0 != currentName }) {
                     namesTried.insert(currentName)
@@ -300,7 +328,7 @@ actor HLSProxy {
                         body.append(chunk)
                         if body.count >= 4096 { break }
                     }
-                    task.cancel(); askSession.invalidateAndCancel()
+                    task.cancel()
                     let says = PanelHLS.refusalSays(body).map { " says=\($0)" } ?? ""
                     Diagnostics.shared.record(.warning, "player",
                         "panel upstream refused host=\(url.host() ?? "-") ext=\(url.pathExtension.lowercased()) status=\(http.statusCode) name=\(currentName.split(separator: "/").first ?? "-")\(says)")
@@ -314,8 +342,16 @@ actor HLSProxy {
                         body.append(chunk)
                         if body.count >= 4096 { break }
                     }
-                    askSession.finishTasksAndInvalidate()
-                    if PanelHLS.nameRefused(http.statusCode) { markRefusedAll() }
+                    if PanelHLS.nameRefused(http.statusCode) {
+                        if PanelHLS.marksRefusedAll(
+                            isPlaylist: isPlaylist,
+                            namesExhausted: !names.contains {
+                                !namesTried.contains($0) && $0 != currentName }) {
+                            markRefusedAll()
+                        } else if !isPlaylist {
+                            noteSegmentRefused(currentName)
+                        }
+                    }
                     let says = PanelHLS.refusalSays(body).map { " says=\($0)" } ?? ""
                     Diagnostics.shared.record(.warning, "player",
                         "panel upstream refused host=\(url.host() ?? "-") ext=\(url.pathExtension.lowercased()) status=\(http.statusCode) name=\(currentName?.split(separator: "/").first ?? "-")\(says)")
@@ -323,13 +359,14 @@ actor HLSProxy {
                     release()
                     send(connection, code: (400..<600).contains(http.statusCode) ? http.statusCode : 502, data: Data()); return
                 }
-                namesTried.removeAll()
-                if let currentName { rememberName(currentName) }
+                if PanelHLS.remembersName(isPlaylist: isPlaylist) {
+                    namesTried.removeAll()
+                    if let currentName { rememberName(currentName) }
+                }
                 var mime = http.mimeType ?? "application/octet-stream"
                 if PanelHLS.buffersWhole(url: url) || fields[0] == "HEAD" {
                     var raw = Data()
                     for await chunk in stream { raw.append(chunk) }
-                    askSession.finishTasksAndInvalidate()
                     stats.received(raw.count, from: url.host())
                     release()
                     var data = raw
@@ -389,7 +426,6 @@ actor HLSProxy {
                     .trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("#EXTM3U") {
                     var raw = head
                     while let chunk = await iterator.next() { raw.append(chunk) }
-                    askSession.finishTasksAndInvalidate()
                     stats.received(raw.count, from: url.host())
                     release()
                     let text = String(decoding: raw, as: UTF8.self)
@@ -424,7 +460,7 @@ actor HLSProxy {
                     if rangeLine == nil, tee.count + chunk.count <= 16_000_000 { tee.append(chunk) }
                     sendChunk(connection, chunk)
                 }
-                task.cancel(); askSession.invalidateAndCancel()
+                task.cancel()
                 release()
                 if rangeLine == nil, code == 200, !tee.isEmpty, tee.count == sent {
                     storeCache(routeKey, tee, mime, extra, code)
@@ -475,49 +511,107 @@ actor HLSProxy {
 }
 
 
+/// R95: the panel name memory that must not outlive the run —
+/// when every name was refused, and which name's segment was
+/// refused — kept in memory only (apl-tv `refusedAll`), never
+/// persisted and never re-stamped by a blocked attempt.
+final class PanelNameMemory: @unchecked Sendable {
+    static let shared = PanelNameMemory()
+    private let lock = NSLock()
+    private var refusedAll: [String: Date] = [:]
+    private var segmentRefused: [String: (name: String, at: Date)] = [:]
+    func refusedAllAt(_ host: String) -> Date? {
+        lock.lock(); defer { lock.unlock() }; return refusedAll[host]
+    }
+    func markRefusedAll(_ host: String) {
+        lock.lock(); refusedAll[host] = Date(); lock.unlock()
+    }
+    func noteSegmentRefused(host: String, name: String) {
+        lock.lock(); segmentRefused[host] = (name, Date()); lock.unlock()
+    }
+    func segmentRefusedName(_ host: String) -> String? {
+        lock.lock(); defer { lock.unlock() }
+        guard let bad = segmentRefused[host],
+              Date().timeIntervalSince(bad.at) < 600 else { return nil }
+        return bad.name
+    }
+    func forget(_ host: String) {
+        lock.lock(); refusedAll[host] = nil; segmentRefused[host] = nil; lock.unlock()
+    }
+}
+
 /// R92: one upstream ask, chunk-fed. `URLSession.bytes` yields a
 /// byte at a time, which starved UHD segments; the delegate hands
 /// over the chunks as they arrive, and the adapter forwards them
-/// the same way. A fresh session per ask cannot be an invalidated
-/// one (the R91 SIGABRT).
-final class ChunkFeed: NSObject, URLSessionDataDelegate, @unchecked Sendable {
-    var task: URLSessionDataTask?
-    private(set) var failure: Error?
+/// the same way. R95: the feeds share the adapter's one upstream
+/// session through this router, keyed by task, so the panel sees
+/// one kept-alive connection for the whole open instead of a new
+/// connection per ask.
+final class ChunkFeed: @unchecked Sendable {
+    private let lock = NSLock()
     private var responseContinuation: CheckedContinuation<HTTPURLResponse, Error>?
     private var answered = false
     let chunks: AsyncStream<Data>
     private let chunkContinuation: AsyncStream<Data>.Continuation
-    override init() {
+    init() {
         var continuation: AsyncStream<Data>.Continuation!
         chunks = AsyncStream { continuation = $0 }
         chunkContinuation = continuation
-        super.init()
     }
     private var pendingResult: Result<HTTPURLResponse, Error>?
     func response() async throws -> HTTPURLResponse {
         if let pendingResult { return try pendingResult.get() }
         return try await withCheckedThrowingContinuation { responseContinuation = $0 }
     }
-    private func answer(_ result: Result<HTTPURLResponse, Error>) {
+    func answer(_ result: Result<HTTPURLResponse, Error>) {
+        lock.lock()
         answered = true
-        if let responseContinuation {
-            self.responseContinuation = nil
-            responseContinuation.resume(with: result)
-        } else { pendingResult = result }
+        let continuation = responseContinuation
+        responseContinuation = nil
+        if continuation == nil { pendingResult = result }
+        lock.unlock()
+        continuation?.resume(with: result)
+    }
+    func yield(_ data: Data) { chunkContinuation.yield(data) }
+    func finish(error: Error?) {
+        lock.lock(); let wasAnswered = answered; lock.unlock()
+        if !wasAnswered { answer(.failure(error ?? URLError(.unknown))) }
+        chunkContinuation.finish()
+    }
+}
+
+final class ChunkFeedRouter: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    private let lock = NSLock()
+    private var feeds: [Int: ChunkFeed] = [:]
+    private var tasks: [Int: URLSessionDataTask] = [:]
+    func makeFeed() -> ChunkFeed { ChunkFeed() }
+    func attach(_ feed: ChunkFeed, to task: URLSessionDataTask) {
+        lock.lock(); feeds[task.taskIdentifier] = feed
+        tasks[task.taskIdentifier] = task; lock.unlock()
+    }
+    func cancelAll() {
+        lock.lock(); let all = Array(tasks.values); lock.unlock()
+        all.forEach { $0.cancel() }
+    }
+    private func feed(for task: URLSessionTask) -> ChunkFeed? {
+        lock.lock(); defer { lock.unlock() }
+        return feeds[task.taskIdentifier]
     }
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask,
                     didReceive response: URLResponse,
                     completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
-        if let http = response as? HTTPURLResponse { answer(.success(http)) }
-        else { answer(.failure(URLError(.badServerResponse))) }
+        if let http = response as? HTTPURLResponse { feed(for: dataTask)?.answer(.success(http)) }
+        else { feed(for: dataTask)?.answer(.failure(URLError(.badServerResponse))) }
         completionHandler(.allow)
     }
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
-        chunkContinuation.yield(data)
+        feed(for: dataTask)?.yield(data)
     }
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-        failure = error
-        if !answered { answer(.failure(error ?? URLError(.unknown))) }
-        chunkContinuation.finish()
+        lock.lock()
+        let feed = feeds.removeValue(forKey: task.taskIdentifier)
+        tasks.removeValue(forKey: task.taskIdentifier)
+        lock.unlock()
+        feed?.finish(error: error)
     }
 }

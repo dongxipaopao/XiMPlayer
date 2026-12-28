@@ -511,7 +511,13 @@ public enum PanelHLS {
                                  remembered: String?,
                                  list: String? = nil) -> [String] {
         var order: [String] = []
-        for name in [remembered, list, first] + playerNames + extraNames + [native] {
+        // R95: Kodi/Chrome (`extraNames`) leave the rotation.
+        // apl-tv's tryNames asks [known, own name] + PLAYER_UAS only;
+        // Kodi/Chrome are its settings choices, never auto-tried.
+        // Two extra spaced asks per open only kept the account's one
+        // connection busy being refused (BBC 1 HEVC HTTP 401,
+        // 2026-12-28, after R94's rewrite).
+        for name in [remembered, list, first] + playerNames + [native] {
             if let name, !name.isEmpty, !order.contains(name) { order.append(name) }
         }
         return order
@@ -545,6 +551,43 @@ public enum PanelHLS {
     public static func refusedAllFresh(at: Date?, now: Date = Date()) -> Bool {
         guard let at else { return false }
         return now.timeIntervalSince(at) < 600
+    }
+    /// R95: every panel upstream ask queues on the one connection,
+    /// playlist included. R94 let the playlist bypass the queue and
+    /// ask beside the segment in flight: two opens of a
+    /// one-connection account at once, and the panel answered one
+    /// of them HTTP 401 (BBC 1 HEVC, 2026-12-28). Other players
+    /// reload the playlist beside the segment on the SAME
+    /// connection (keep-alive, one name); the adapter now does the
+    /// same by queueing the playlist first among waiters and
+    /// reusing one upstream session, never by asking in parallel.
+    public static func queuesUpstream(serial: Bool, isPlaylist: Bool) -> Bool {
+        _ = isPlaylist
+        return serial
+    }
+    /// R95: a refused name gives way to the next only on a playlist
+    /// ask, before anything has played (apl-tv `tryNames`: only
+    /// while not started, once per open). Rotating on a segment
+    /// mid-open changed the name under the playlist that had just
+    /// answered, and concurrent asks raced the shared tried-set.
+    /// A refused segment fails the open; the spaced reconnect
+    /// re-asks the playlist, where rotation belongs.
+    public static func rotatesName(isPlaylist: Bool) -> Bool { isPlaylist }
+    /// R95: a name is remembered for the host only once a segment
+    /// or file has answered under it, not on the playlist alone:
+    /// a playlist that answers while every segment is refused
+    /// poisoned the remembered name, and every later channel
+    /// started with the refused ask.
+    public static func remembersName(isPlaylist: Bool) -> Bool { !isPlaylist }
+    /// R95: `refusedAll` is marked only when a playlist rotation
+    /// has actually exhausted every name — never on a single
+    /// segment refusal, and never refreshed by an attempt the
+    /// mark itself blocked. R91-R94 persisted the mark and
+    /// re-stamped it on every blocked attempt, so trying again
+    /// within ten minutes extended the lockout for ever and no
+    /// name was ever retried. apl-tv keeps it in memory only.
+    public static func marksRefusedAll(isPlaylist: Bool, namesExhausted: Bool) -> Bool {
+        isPlaylist && namesExhausted
     }
 
     /// A playlist with every address it names — variant, segment,
