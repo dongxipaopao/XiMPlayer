@@ -556,11 +556,14 @@ extension HTTPClient {
                                   url: first, logo: logo,
                                   headers: ["User-Agent": "VLC/3.0.21 LibVLC/3.0.21"])
             channel.guideID = fields["epg_channel_id"]?.string.flatMap { $0.isEmpty ? nil : $0 }
-            // The one fallback: the same .m3u8 address under the native
-            // name, for a panel that refuses VLC's. Opened only after
-            // the first ask clearly fails (tryNextLine), never rotated
-            // through up front.
-            channel.alternates.append(ChannelLine(url: first))
+            // R94: no second line. The old alternate was this same
+            // .m3u8 address without headers — not another server, only
+            // the same ask again on the account's one connection, and
+            // a black-but-ready open remembered it, so the next open
+            // started on "line 2" and failed there (BBC 1 HD,
+            // 2026-12-28). Name fallback lives inside the one ask
+            // (`PanelHLS.nameOrder`); failure reconnects this address,
+            // spaced and bounded.
             channels.append(channel)
         }
         guard !channels.isEmpty || !hidden.isEmpty else { throw TVError.emptyPlaylist }
@@ -888,12 +891,14 @@ actor StalkerSession {
         let headers = Self.headers(portal: portal, mac: mac)
         // R88: the address create_link gave, as it stands — no suffix
         // rewritten, no format rotation (apl-tv plays a portal's link
-        // directly). The only fallback is the same address without the
-        // MAG headers, opened once after a clear failure, for a stream
-        // server that refuses them.
+        // directly). R94: a live channel gets no second line — the
+        // same address without the MAG headers is the same ask again
+        // on the one connection, and a black-but-ready open
+        // remembered it as "line 2". A movie/episode keeps that
+        // fallback exactly as before (点播不回归).
         var resolved = Channel(name: channel.name, group: channel.group, url: url,
                                logo: channel.logo, headers: headers)
-        resolved.alternates = [ChannelLine(url: url)]
+        if type != "itv" { resolved.alternates = [ChannelLine(url: url)] }
         resolved.guideID = channel.guideID
         Diagnostics.shared.record(.info, "stalker",
             "link resolved host=\(url.host() ?? "-") type=\(type) form=\(resolved.url.pathExtension.isEmpty ? "none" : resolved.url.pathExtension)")

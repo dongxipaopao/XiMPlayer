@@ -230,15 +230,27 @@ actor HLSProxy {
         let routeKey = String(parts[1])
         let rangeLine = text.components(separatedBy: "\r\n")
             .first { $0.lowercased().hasPrefix("range: bytes=") }
-        await acquireFetch(priority: url.pathExtension.lowercased() == "m3u8")
-        if stopped { releaseFetch(); connection.cancel(); return }
+        // R94: a playlist ask no longer queues behind a segment at
+        // all. R93 let it jump the queue, but the segment in flight
+        // still held the one slot for its whole download — a panel
+        // pacing a live segment at realtime held the playlist reload
+        // for the segment's duration, the buffer never built, and
+        // the picture starved (BBC 1 HD black, 2026-12-28). Every
+        // HLS client reloads the playlist beside the segment it is
+        // playing, under the same name; segments still ask one at a
+        // time among themselves.
+        let isPlaylist = url.pathExtension.lowercased() == "m3u8"
+        let queued = serial && !isPlaylist
+        if queued { await acquireFetch() }
+        func release() { if queued { releaseFetch() } }
+        if stopped { release(); connection.cancel(); return }
         // A duplicate ask is answered from the cache, not opened on
         // the panel again (R91): AVPlayer HEADs then GETs, and
         // re-asks segments; each was another open of the one
         // connection, refused behind the first.
         if rangeLine == nil, let hit = cache[routeKey],
            Date().timeIntervalSince(hit.at) < (url.pathExtension.lowercased() == "m3u8" ? 3 : 60) {
-            releaseFetch()
+            release()
             send(connection, code: hit.code, data: hit.data, mime: hit.mime,
                  extra: hit.extra, head: fields[0] == "HEAD")
             return
@@ -254,7 +266,7 @@ actor HLSProxy {
             // gives way to the next after a pause, as in R91, now
             // with what the panel wrote logged.
             while true {
-                if stopped { releaseFetch(); connection.cancel(); return }
+                if stopped { release(); connection.cancel(); return }
                 var upstream = URLRequest(url: url, timeoutInterval: 25)
                 upstream.cachePolicy = .reloadIgnoringLocalCacheData
                 upstream.setValue("*/*", forHTTPHeaderField: "Accept")
@@ -308,7 +320,7 @@ actor HLSProxy {
                     Diagnostics.shared.record(.warning, "player",
                         "panel upstream refused host=\(url.host() ?? "-") ext=\(url.pathExtension.lowercased()) status=\(http.statusCode) name=\(currentName?.split(separator: "/").first ?? "-")\(says)")
                     stats.failed(url.host(), status: http.statusCode, message: nil)
-                    releaseFetch()
+                    release()
                     send(connection, code: (400..<600).contains(http.statusCode) ? http.statusCode : 502, data: Data()); return
                 }
                 namesTried.removeAll()
@@ -319,7 +331,7 @@ actor HLSProxy {
                     for await chunk in stream { raw.append(chunk) }
                     askSession.finishTasksAndInvalidate()
                     stats.received(raw.count, from: url.host())
-                    releaseFetch()
+                    release()
                     var data = raw
                     if let playlist = String(data: raw, encoding: .utf8),
                        playlist.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("#EXTM3U") {
@@ -379,7 +391,7 @@ actor HLSProxy {
                     while let chunk = await iterator.next() { raw.append(chunk) }
                     askSession.finishTasksAndInvalidate()
                     stats.received(raw.count, from: url.host())
-                    releaseFetch()
+                    release()
                     let text = String(decoding: raw, as: UTF8.self)
                     let data = Data(rewrite(text, origin: http.url ?? url).utf8)
                     if rangeLine == nil { storeCache(routeKey, data, "application/vnd.apple.mpegurl", "", 200) }
@@ -413,7 +425,7 @@ actor HLSProxy {
                     sendChunk(connection, chunk)
                 }
                 task.cancel(); askSession.invalidateAndCancel()
-                releaseFetch()
+                release()
                 if rangeLine == nil, code == 200, !tee.isEmpty, tee.count == sent {
                     storeCache(routeKey, tee, mime, extra, code)
                 }
@@ -421,7 +433,7 @@ actor HLSProxy {
                 return
             }
         } catch {
-            releaseFetch()
+            release()
             if !(error is CancellationError) {
                 stats.failed(url.host(), status: nil, message: error.localizedDescription)
             }

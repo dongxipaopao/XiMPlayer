@@ -277,6 +277,12 @@ import IOKit.pwr_mgt
     /// before it opens (`Store.resolvedLiveChannel`); nil plays the line as
     /// it is. Set before `start`, kept across line switches by `open`.
     var resolveLiveLine: (@MainActor (Channel) async -> Channel?)?
+    /// R94: the Stalker channel as listed (its stalker-play address),
+    /// kept so a reconnect asks the portal for a fresh create_link
+    /// instead of reopening the spent link — apl-tv player.js
+    /// reconnect does exactly this ("its link's token was spent or
+    /// ran out, and reopening it gave start timeout five times").
+    private var unresolvedStalker: Channel?
     /// Every line failed or never started: switch to the title's other sources (`Store.failoverFromPlayer`); true when it began.
     var onSourceExhausted: (() -> Bool)?
     private var sourceSwitched = false
@@ -345,6 +351,13 @@ import IOKit.pwr_mgt
         IPTVVODPlayback.isPanelLive(url: channel.url) || isPanelVOD(channel)
             || channel.headers.contains { $0.key.lowercased() == "x-user-agent"
                 && $0.value.contains("MAG") }
+    }
+    /// R94: this open is an Xtream or Stalker live channel (the two
+    /// one-line chains, `PanelLive`), not a panel title or an
+    /// ordinary line.
+    private func isPanelLive(_ channel: Channel) -> Bool {
+        liveSourceKey != nil
+            && PanelLive.isPanel(kind: PanelLive.kind(url: channel.url, headers: channel.headers))
     }
     var onLinePlayed: ((String, Int) -> Void)?
     /// R75: how often the panel line now opening was refused with the
@@ -1306,6 +1319,7 @@ import IOKit.pwr_mgt
         liveProgressPosition = nil; liveProgressAt = nil; liveGoodSince = nil
         // A new channel is another source's try: it earns its own lines and, when they fail, its own source switch.
         sourceSwitched = false
+        unresolvedStalker = nil
         open(lines.isEmpty ? channel : lines[line])
     }
 
@@ -1317,6 +1331,7 @@ import IOKit.pwr_mgt
         panelRefusedRetries = 0; panelRetryPending = false
         liveReconnects = 0; liveOpenedAt = .now; viewerPaused = false
         liveProgressPosition = nil; liveProgressAt = nil; liveGoodSince = nil
+        unresolvedStalker = nil
         open(lines[index], keepingHooks: true)
     }
 
@@ -1491,7 +1506,10 @@ import IOKit.pwr_mgt
                 self.open(self.lines[self.line], keepingHooks: true)
             } else {
                 if self.lines.count > 1 { self.triedLines = Set(self.lines.indices) }
-                self.open(reopening, keepingHooks: true)
+                // R94: a Stalker live reconnect re-asks create_link
+                // (above); Xtream reopens its one .m3u8 address.
+                self.open(resumeAt == nil ? (self.unresolvedStalker ?? reopening) : reopening,
+                          keepingHooks: true)
             }
         }
         return true
@@ -1659,6 +1677,7 @@ import IOKit.pwr_mgt
             // R47: a live spider's proxy line resolves through its
             // `playerContent` first (the on-demand route); the raw line is
             // the fallback when the spider answers with itself or fails.
+            if channel.url.scheme?.lowercased() == "stalker-play" { self.unresolvedStalker = channel }
             if let resolver = self.resolveLiveLine, let resolved = await resolver(channel) {
                 guard self.generation == activeGeneration, !Task.isCancelled else { return }
                 channel = resolved
@@ -1889,7 +1908,8 @@ import IOKit.pwr_mgt
         // ahead makes it fetch against the accelerator's threads before the first frame, which
         // is the prefetch that starved the start. The episode's address names the proxy after
         // repackaging or the cloud stream hid it.
-        else if let forward = IPTVVODPlayback.startForwardBuffer(panelVOD: isPanelVOD(channel))
+        else if let forward = PanelLive.forwardBuffer(panelLive: isPanelLive(channel))
+                    ?? IPTVVODPlayback.startForwardBuffer(panelVOD: isPanelVOD(channel))
                     ?? LivePlayback.forwardBufferDuration(live: liveSourceKey != nil || isLive,
                                                           localProxy: LocalAccelProxy.isProxy(anyOf: channel.url, url)) {
             item.preferredForwardBufferDuration = forward
@@ -2039,10 +2059,15 @@ import IOKit.pwr_mgt
                 // torn down into the repackager after six seconds —
                 // black, then skipped. Unknown keeps watching; the codec
                 // answer lands and only then decides.
-                let drawn = SegmentedPictureWatch.frameDrawn(frameRate: Double(frameRate),
-                                                             layerReady: self.pictureLayerReady,
-                                                             listedHEVC: listedHEVC)
-                if !drawn { playsAsListed = listedHEVC != true }
+                let panelLive = self.isPanelLive(channel)
+                let drawn = panelLive
+                    ? PanelLive.frameDrawn(frameRate: Double(frameRate),
+                                           layerReady: self.pictureLayerReady, panelLive: true)
+                    : SegmentedPictureWatch.frameDrawn(frameRate: Double(frameRate),
+                                                       layerReady: self.pictureLayerReady,
+                                                       listedHEVC: listedHEVC)
+                if !drawn { playsAsListed = PanelLive.playsAsListed(listedHEVC: listedHEVC,
+                                                                    panelLive: panelLive) }
                 guard self.generation == active, self.item === item else { return }
                 // The first frames of a 4K stream land seconds after its sound starts; only a long wait with sound
                 // and no frame is no picture (`SegmentedPictureWatch`). A picture known to be HEVC gets the
@@ -2062,9 +2087,12 @@ import IOKit.pwr_mgt
                 // draws, its presentation was stuck. Do that nudge
                 // once, at four seconds, before paying a repackage;
                 // still no frame after another wait, repackage.
-                if !nudged, listedHEVC == true, self.pictureLayerReady {
+                // R94: the nudge is for any panel live picture with no
+                // drawn frame, not only known HEVC with a ready layer —
+                // BBC 1 HD (H.264) never reached it and sat black.
+                if !nudged, panelLive || (listedHEVC == true && self.pictureLayerReady) {
                     nudged = true
-                    Diagnostics.shared.record(.warning, "player", "hevc listed, no drawn frame; pause/play nudge host=\(url.host() ?? "-")")
+                    Diagnostics.shared.record(.warning, "player", "panel live no drawn frame; pause/play nudge host=\(url.host() ?? "-")")
                     self.player.pause()
                     try? await Task.sleep(for: .milliseconds(350))
                     guard self.generation == active, self.item === item, !self.viewerPaused else { return }
@@ -2072,7 +2100,7 @@ import IOKit.pwr_mgt
                     watch = SegmentedPictureWatch()
                     continue
                 }
-                Diagnostics.shared.record(.warning, "player", "hevc listed, no drawn frame (layerReady=\(self.pictureLayerReady)); repackaging host=\(url.host() ?? "-")")
+                Diagnostics.shared.record(.warning, "player", "panel live no drawn frame (layerReady=\(self.pictureLayerReady) hevc=\(listedHEVC.map(String.init) ?? "?")); repackaging host=\(url.host() ?? "-")")
                 self.repackageSegments(item, channel: channel, url: url, generation: active, listedHEVC: listedHEVC == true)
                 return
             }
@@ -2168,8 +2196,17 @@ import IOKit.pwr_mgt
                 // presentation size. The last two cover Picture in Picture drawing the picture
                 // while the covered main layer reports no frame rate: sound and progress moved,
                 // the small window showed the video, and the cover never came down.
-                var drawn = video.contains(where: { $0.currentVideoFrameRate > 0 }) || self.pictureLayerReady
-                if !drawn, state == .playing, let startPosition, position.isFinite,
+                // R94: a panel live picture is drawn only on a real
+                // frame rate. R93 taught that to the segmented watch
+                // for known HEVC only; this watch still revealed on
+                // the ready layer for every codec, so BBC 1 HD
+                // (H.264) revealed black, the status never showed,
+                // and no budget ever judged it.
+                let panelLive = self.isPanelLive(channel)
+                var drawn = PanelLive.frameDrawn(
+                    frameRate: Double(video.map(\.currentVideoFrameRate).max() ?? 0),
+                    layerReady: self.pictureLayerReady, panelLive: panelLive)
+                if !drawn, !panelLive, state == .playing, let startPosition, position.isFinite,
                    position - startPosition >= 1.5, item.presentationSize != .zero {
                     if codecTrusted == nil { codecTrusted = await !Self.mayBeHEVC(video) }
                     drawn = codecTrusted == true
@@ -2181,7 +2218,7 @@ import IOKit.pwr_mgt
                 // Our own repackaged stream is not trusted: it is the second try, and HEVC that draws nothing after it
                 // is a black picture. It gets ten seconds of play (not six) for a slow start.
                 let repackaged = Remux.isRemuxed(url)
-                if state == .playing, !drawn, !repackaged, budget.played + 1 >= PictureWaitBudget.playTicks { trusted = await Self.mayBeHEVC(video) }
+                if state == .playing, !drawn, !repackaged, !panelLive, budget.played + 1 >= PictureWaitBudget.playTicks { trusted = await Self.mayBeHEVC(video) }
                 // Buffering without a picture: tightened to 12 s where another line or source can
                 // play it, the full 20 s through a loopback accelerator (`LocalAccelProxy`).
                 let stallTicks = LivePlayback.pictureStallTicks(live: self.liveSourceKey != nil,
@@ -2214,7 +2251,8 @@ import IOKit.pwr_mgt
                         return
                     }
                 } else { pausedTicks = 0 }
-                switch budget.tick(playing: state == .playing, waiting: state == .waitingToPlayAtSpecifiedRate, frameDrawn: drawn, trustedWithoutFrames: trusted, stallTicks: stallTicks, receivingBytes: receivingBytes, receivingLimit: self.liveSourceKey != nil || self.lines.count > 1 || self.isPanelVOD(channel) ? 160 : PictureWaitBudget.receivingTicks) {
+                switch budget.tick(playing: state == .playing, waiting: state == .waitingToPlayAtSpecifiedRate, frameDrawn: drawn, trustedWithoutFrames: trusted, stallTicks: stallTicks, receivingBytes: receivingBytes, receivingLimit: panelLive ? PanelLive.receivingTicks(timeout: self.startTimeout)
+                        : self.liveSourceKey != nil || self.lines.count > 1 || self.isPanelVOD(channel) ? 160 : PictureWaitBudget.receivingTicks) {
                 case .waiting: continue
                 case .reveal: self.revealPicture(); return
                 case .failNoDrawnFrame where repackaged && budget.played < 40: continue
@@ -2306,6 +2344,12 @@ import IOKit.pwr_mgt
     private func revealPicture() {
         guard !showsPicture else { return }
         showsPicture = true
+        // R94: this line pictured, so it is the source's line now —
+        // remembered on a real frame, not on ready (above).
+        if let key = liveSourceKey, lines.count > 1 {
+            rememberedLine = line
+            onLinePlayed?(key, line)
+        }
         // R78: the picture is up; a panel title gets its on-demand
         // forward buffer back for stall protection (the short start
         // buffer only held the first picture's wait down).
@@ -2429,12 +2473,11 @@ import IOKit.pwr_mgt
                     #endif
                     if self.isLive { self.liveReadyAt = .now }
                     self.lineReadyAt = .now; self.lineWatch?.cancel(); self.lineWatch = nil
-                    // R67: this route plays, so it is the source's route
-                    // now — the next channel starts here directly.
-                    if let key = self.liveSourceKey, self.lines.count > 1 {
-                        self.rememberedLine = self.line
-                        self.onLinePlayed?(key, self.line)
-                    }
+                    // R94: ready is not pictured. Remembering the line
+                    // here remembered a black-but-ready open, and the
+                    // next open started on that line ("line 2" failing
+                    // first, BBC 1 HD 2026-12-28). `revealPicture`
+                    // remembers it, on a real frame.
                     self.watchPicture(item, channel: channel, url: url, generation: activeGeneration)
                     if UngroupedAudio.playOne(item) { Diagnostics.shared.record(.info, "player", "ungrouped audio tracks; playing the first") }
                     Task { [weak self] in

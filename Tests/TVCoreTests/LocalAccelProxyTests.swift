@@ -468,4 +468,28 @@ struct LocalAccelProxyTests {
         #expect(LiveReconnect.stallIsDead(frozenSeconds: 10, receivedAtFreeze: 100,
                                           receivedNow: 5_000_000, httpStatus: 401))
     }
+
+    /// R94: Xtream and Stalker live are two one-line chains. A panel
+    /// picture with a ready layer and no drawn frame is black for
+    /// any codec (BBC 1 HD H.264 revealed black and no status ever
+    /// showed); a listed non-HEVC panel picture is not accepted
+    /// without a frame; ordinary lines keep both old signals.
+    @Test func panelLiveIsOneLineAndOnlyRealFramesCount() {
+        let xtream = URL(string: "http://h:80/live/u/p/1.m3u8")!
+        #expect(PanelLive.kind(url: xtream, headers: [:]) == .xtream)
+        #expect(PanelLive.kind(url: URL(string: "http://h/play/abc.m3u8")!,
+                               headers: ["X-User-Agent": "Model: MAG250; Link: Ethernet"]) == .stalker)
+        #expect(PanelLive.kind(url: URL(string: "http://h/live/1.m3u8")!, headers: [:]) == .ordinary)
+        #expect(PanelLive.singleLine(kind: .xtream) && PanelLive.singleLine(kind: .stalker))
+        #expect(!PanelLive.singleLine(kind: .ordinary))
+        #expect(!PanelLive.frameDrawn(frameRate: 0, layerReady: true, panelLive: true))
+        #expect(PanelLive.frameDrawn(frameRate: 25, layerReady: false, panelLive: true))
+        #expect(PanelLive.frameDrawn(frameRate: 0, layerReady: true, panelLive: false))
+        #expect(!PanelLive.playsAsListed(listedHEVC: false, panelLive: true))
+        #expect(!PanelLive.playsAsListed(listedHEVC: nil, panelLive: true))
+        #expect(PanelLive.playsAsListed(listedHEVC: false, panelLive: false))
+        #expect(PanelLive.forwardBuffer(panelLive: true) == 20)
+        #expect(PanelLive.forwardBuffer(panelLive: false) == nil)
+        #expect(PanelLive.receivingTicks(timeout: 20) == 80)
+    }
 }

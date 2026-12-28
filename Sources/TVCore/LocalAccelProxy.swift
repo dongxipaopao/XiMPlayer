@@ -577,3 +577,79 @@ public enum PanelHLS {
         }.joined(separator: "\n")
     }
 }
+
+/// R94: Xtream and Stalker live, rewritten as two separate one-line
+/// chains instead of one pile of fallbacks (2026-12-28: UK - BBC 1 HD
+/// black for ~32 s with no status, then a reopen that failed on
+/// "line 2" — the same address asked without its headers, remembered
+/// because the black item had merely become ready).
+///
+/// Xtream chain: player_api lists the channel, its stream_id spells
+/// ONE .m3u8 address, asked under one name throughout (the list's own
+/// name first, `PanelHLS.nameOrder`) through the loopback adapter so
+/// playlist, variant, segment and key all carry that name.
+/// Stalker chain: handshake/get_profile, then create_link's address
+/// exactly as the portal spelled it, MAG headers throughout, never
+/// renamed; an .m3u8 answer takes the same adapter, anything else
+/// plays as it stands (repackaged only by the no-picture fallback).
+///
+/// What the rewrite cuts: the same-address second "line" (it was not
+/// another server, only the same ask without headers, and it burned
+/// the account's one connection a second time), layer-ready counting
+/// as a drawn picture for a panel channel (any codec — R93 fixed that
+/// only for known HEVC in one of the two watches, so an H.264 BBC
+/// channel revealed a black frame and no status ever showed), a
+/// listed non-HEVC picture being accepted without a frame, and the
+/// playlist queueing behind a whole segment in the adapter.
+/// What stays: one connection, one name, the HEVC/MP2 repackager as
+/// the no-picture fallback, and bounded spaced reconnect of the same
+/// address. Ordinary m3u/py/cat/TG/drive lines and panel VOD keep
+/// their existing behaviour exactly.
+public enum PanelLive {
+    public enum Kind: Equatable, Sendable { case xtream, stalker, ordinary }
+    /// Which chain a live channel belongs to, from its address and
+    /// headers alone: an Xtream /live/<user>/<pass>/<id> address, a
+    /// Stalker MAG header, or neither (ordinary).
+    public static func kind(url: URL, headers: [String: String]) -> Kind {
+        if IPTVVODPlayback.isPanelLive(url: url) { return .xtream }
+        if headers.contains(where: { $0.key.lowercased() == "x-user-agent"
+            && $0.value.contains("MAG") }) { return .stalker }
+        return .ordinary
+    }
+    public static func isPanel(kind: Kind) -> Bool { kind != .ordinary }
+    /// One channel, one address, one ask: no same-address second line
+    /// for either protocol. Ordinary multi-address playlists keep
+    /// their lines.
+    public static func singleLine(kind: Kind) -> Bool { isPanel(kind: kind) }
+    /// A panel live picture is drawn only when frames are really
+    /// drawn. The layer reporting ready-for-display over a black
+    /// frame is the black screen itself, whatever the codec (HEVC in
+    /// TS, interlaced H.264, a segment starved behind the queue).
+    /// Ordinary lines keep the layer signal (a covered/PiP layer
+    /// reports no frame rate for a real picture).
+    public static func frameDrawn(frameRate: Double, layerReady: Bool, panelLive: Bool) -> Bool {
+        panelLive ? frameRate > 0 : frameRate > 0 || layerReady
+    }
+    /// A listed panel picture with no drawn frame is never accepted
+    /// as playing-as-listed, HEVC or not: it gets the one nudge, then
+    /// the repackager, then the bounded reconnect. Ordinary lines
+    /// keep the R88 rule (only known HEVC is repackaged).
+    public static func playsAsListed(listedHEVC: Bool?, panelLive: Bool) -> Bool {
+        panelLive ? false : listedHEVC != true
+    }
+    /// The forward buffer a panel live item asks for: the ordinary
+    /// live six seconds is about one segment, so the next segment
+    /// was asked only as the playhead reached it and any pacing by
+    /// the panel starved the picture; twenty seconds lets the
+    /// adapter fetch ahead on its one connection, as other players
+    /// buffer. Nil keeps the caller's existing choice.
+    public static func forwardBuffer(panelLive: Bool) -> TimeInterval? {
+        panelLive ? 20 : nil
+    }
+    /// Quarter-second ticks a panel live start may spend receiving
+    /// bytes with no picture: the viewer's loading timeout, not the
+    /// fixed forty seconds that held BBC 1 HD past it.
+    public static func receivingTicks(timeout: TimeInterval) -> Int {
+        max(20, Int(timeout) * 4)
+    }
+}

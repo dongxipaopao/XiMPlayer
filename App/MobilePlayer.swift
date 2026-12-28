@@ -804,7 +804,10 @@ struct MobilePlayerView: View {
                 // can be given up on for another line from the controls, as when playing (T512).
                 else if !inline, session.error == nil { bottomRow }
             }
-            .padding(inline ? 8 : 16)
+            // R94: horizontal room from the screen edge (controls sat
+            //贴边 in the 2026-12-28 screenshot); vertical unchanged.
+            .padding(.horizontal, inline ? 8 : 20)
+            .padding(.vertical, inline ? 8 : 16)
             if showsTransport { centerRow.opacity(scrubbingBar ? 0 : 1).animation(.easeOut(duration: 0.15), value: scrubbingBar) }
         }
         .foregroundStyle(.white)
