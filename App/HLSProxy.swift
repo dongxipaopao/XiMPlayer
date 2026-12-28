@@ -74,6 +74,23 @@ actor HLSProxy {
     private struct Cached { var data: Data; var mime: String; var extra: String
                             var code: Int; var at: Date }
     private var cache: [String: Cached] = [:]
+    /// R92: set by `stop` before anything else. A queued serve
+    /// that wakes after the stop must not create a task on the
+    /// session: R91 invalidated the session in `stop`, and the
+    /// next queued segment ask creating its task on the invalidated
+    /// session aborted the app (2026-12-28 diagnostics, SIGABRT in
+    /// CFNetwork/Foundation from this file, twice, on leaving a
+    /// channel/title — 还闪退). The session is never invalidated
+    /// now; it goes with the adapter, and `stopped` turns queued
+    /// asks away.
+    private var stopped = false
+    private static var upstreamConfig: URLSessionConfiguration {
+        let config = URLSessionConfiguration.default
+        config.httpMaximumConnectionsPerHost = 1
+        config.urlCache = nil
+        config.httpCookieStorage = .shared
+        return config
+    }
     private var cacheOrder: [String] = []
     private var cacheBytes = 0
     init(headers: [String: String], serial: Bool = false,
@@ -89,8 +106,11 @@ actor HLSProxy {
         return (UserDefaults.standard.dictionary(forKey: "panelVidUA")?[host]) as? String
     }
     static func refusedAll(host: String?) -> Bool {
+        // R92: a fresh key — R91's verdict was reached without
+        // asking the list's own name or Kodi/Chrome, and must not
+        // block those asks for ten minutes after the update.
         guard let host,
-              let at = (UserDefaults.standard.dictionary(forKey: "panelRefusedAll")?[host]) as? Double
+              let at = (UserDefaults.standard.dictionary(forKey: "panelRefusedAll2")?[host]) as? Double
         else { return false }
         return PanelHLS.refusedAllFresh(at: Date(timeIntervalSince1970: at))
     }
@@ -103,17 +123,17 @@ actor HLSProxy {
             Diagnostics.shared.record(.info, "player",
                 "panel name remembered host=\(panelHost) name=\(name.split(separator: "/").first ?? "-")")
         }
-        var refused = UserDefaults.standard.dictionary(forKey: "panelRefusedAll") ?? [:]
+        var refused = UserDefaults.standard.dictionary(forKey: "panelRefusedAll2") ?? [:]
         if refused[panelHost] != nil {
             refused[panelHost] = nil
-            UserDefaults.standard.set(refused, forKey: "panelRefusedAll")
+            UserDefaults.standard.set(refused, forKey: "panelRefusedAll2")
         }
     }
     private func markRefusedAll() {
         guard let panelHost else { return }
-        var map = UserDefaults.standard.dictionary(forKey: "panelRefusedAll") ?? [:]
+        var map = UserDefaults.standard.dictionary(forKey: "panelRefusedAll2") ?? [:]
         map[panelHost] = Date().timeIntervalSince1970
-        UserDefaults.standard.set(map, forKey: "panelRefusedAll")
+        UserDefaults.standard.set(map, forKey: "panelRefusedAll2")
     }
     private func acquireFetch() async {
         guard serial else { return }
@@ -160,10 +180,14 @@ actor HLSProxy {
         }
     }
     func stop() {
+        stopped = true
         listener?.cancel(); listener = nil; routes.removeAll(); keys.removeAll()
         cache.removeAll(); cacheOrder.removeAll(); cacheBytes = 0
         fetches.values.forEach { $0.cancel() }; fetches.removeAll()
-        if serial { session.invalidateAndCancel() }
+        // Queued asks wake, see `stopped`, and leave; the session
+        // is not invalidated under them (R92 crash, above).
+        let waiters = fetchWaiters; fetchWaiters.removeAll(); fetchBusy = false
+        waiters.forEach { $0.resume() }
     }
     private func register(_ url: URL, playlist: Bool = false) -> URL {
         if let key = keys[url] { return base!.appendingPathComponent(key) }
@@ -202,6 +226,7 @@ actor HLSProxy {
         let rangeLine = text.components(separatedBy: "\r\n")
             .first { $0.lowercased().hasPrefix("range: bytes=") }
         await acquireFetch()
+        if stopped { releaseFetch(); connection.cancel(); return }
         // A duplicate ask is answered from the cache, not opened on
         // the panel again (R91): AVPlayer HEADs then GETs, and
         // re-asks segments; each was another open of the one
@@ -214,106 +239,212 @@ actor HLSProxy {
             return
         }
         do {
-            // Whole-fetch, not byte by byte: a UHD segment read one
-            // byte at a time through AsyncBytes starved the start it
-            // was meant to feed. Cancellation (stop, reconnect) lets
-            // the panel connection go at once. A name the panel
-            // refuses gives way to the next player name after a
-            // pause (R91, `PanelHLS`); the answer that comes back
-            // under a name keeps that name for the rest of the open.
-            var raw = Data()
-            var response: HTTPURLResponse?
+            // R92 点播/直播重构: a playlist is buffered whole and
+            // rewritten; a segment and a movie range are streamed
+            // through as they arrive (`PanelHLS.buffersWhole`).
+            // R90/R91 whole-fetched both, so AVPlayer saw no byte
+            // until a whole segment/range had downloaded behind
+            // the serial queue — titles that played pictured
+            // nothing (2026-12-28 log). A name the panel refuses
+            // gives way to the next after a pause, as in R91, now
+            // with what the panel wrote logged.
             while true {
+                if stopped { releaseFetch(); connection.cancel(); return }
                 var upstream = URLRequest(url: url, timeoutInterval: 25)
                 upstream.cachePolicy = .reloadIgnoringLocalCacheData
                 upstream.setValue("*/*", forHTTPHeaderField: "Accept")
                 upstream.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
-                // Every upstream ask carries the channel's headers —
-                // the playlist's name on its segments too (R90).
                 headers.forEach { upstream.setValue($1, forHTTPHeaderField: $0) }
                 if let currentName {
                     upstream.setValue(currentName, forHTTPHeaderField: "User-Agent")
                 }
-                // A panel movie file's range ask is forwarded as a
-                // range ask under the same name (R90).
                 if let rangeLine, url.pathExtension.lowercased() != "m3u8" {
                     upstream.setValue(String(rangeLine.dropFirst("range: ".count)),
                                       forHTTPHeaderField: "Range")
                 }
-                let (data, reply) = try await session.data(for: upstream)
-                guard let http = reply as? HTTPURLResponse else {
-                    releaseFetch(); send(connection, code: 502, data: Data()); return
-                }
+                // Chunk-fed, not byte-by-byte: AsyncBytes starved
+                // a UHD segment in R90's whole-fetch, and would
+                // again here. A fresh delegate session per ask also
+                // cannot be the invalidated one R91 crashed on.
+                let feed = ChunkFeed()
+                let askSession = URLSession(configuration: Self.upstreamConfig,
+                                            delegate: feed, delegateQueue: nil)
+                let task = askSession.dataTask(with: upstream)
+                feed.task = task
+                task.resume()
+                let http = try await feed.response()
+                let stream = feed.chunks
                 if PanelHLS.nameRefused(http.statusCode), let currentName,
-                   !Self.refusedAll(host: panelHost) {
+                   !Self.refusedAll(host: panelHost),
+                   names.contains(where: { !namesTried.contains($0) && $0 != currentName }) {
                     namesTried.insert(currentName)
-                    Diagnostics.shared.record(.warning, "player",
-                        "panel upstream refused host=\(url.host() ?? "-") ext=\(url.pathExtension.lowercased()) status=\(http.statusCode) name=\(currentName.split(separator: "/").first ?? "-")")
-                    if let next = names.first(where: { !namesTried.contains($0) }) {
-                        self.currentName = next
-                        // Spaced, never a burst: the panel may still
-                        // be counting the refused ask's connection.
-                        try await Task.sleep(for: .seconds(3))
-                        continue
+                    var body = Data()
+                    for await chunk in stream {
+                        body.append(chunk)
+                        if body.count >= 4096 { break }
                     }
-                    markRefusedAll()
+                    task.cancel(); askSession.invalidateAndCancel()
+                    let says = PanelHLS.refusalSays(body).map { " says=\($0)" } ?? ""
+                    Diagnostics.shared.record(.warning, "player",
+                        "panel upstream refused host=\(url.host() ?? "-") ext=\(url.pathExtension.lowercased()) status=\(http.statusCode) name=\(currentName.split(separator: "/").first ?? "-")\(says)")
+                    self.currentName = names.first { !namesTried.contains($0) }
+                    try await Task.sleep(for: .seconds(3))
+                    continue
                 }
-                raw = data; response = http
-                break
-            }
-            guard let response else { releaseFetch(); send(connection, code: 502, data: Data()); return }
-            guard (200..<300).contains(response.statusCode) else {
-                // Pass the real status on, so AVPlayer and the loading card can tell an expired link from a dead server.
-                stats.failed(url.host(), status: response.statusCode, message: nil)
+                guard (200..<300).contains(http.statusCode) else {
+                    var body = Data()
+                    for await chunk in stream {
+                        body.append(chunk)
+                        if body.count >= 4096 { break }
+                    }
+                    askSession.finishTasksAndInvalidate()
+                    if PanelHLS.nameRefused(http.statusCode) { markRefusedAll() }
+                    let says = PanelHLS.refusalSays(body).map { " says=\($0)" } ?? ""
+                    Diagnostics.shared.record(.warning, "player",
+                        "panel upstream refused host=\(url.host() ?? "-") ext=\(url.pathExtension.lowercased()) status=\(http.statusCode) name=\(currentName?.split(separator: "/").first ?? "-")\(says)")
+                    stats.failed(url.host(), status: http.statusCode, message: nil)
+                    releaseFetch()
+                    send(connection, code: (400..<600).contains(http.statusCode) ? http.statusCode : 502, data: Data()); return
+                }
+                namesTried.removeAll()
+                if let currentName { rememberName(currentName) }
+                var mime = http.mimeType ?? "application/octet-stream"
+                if PanelHLS.buffersWhole(url: url) || fields[0] == "HEAD" {
+                    var raw = Data()
+                    for await chunk in stream { raw.append(chunk) }
+                    askSession.finishTasksAndInvalidate()
+                    stats.received(raw.count, from: url.host())
+                    releaseFetch()
+                    var data = raw
+                    if let playlist = String(data: raw, encoding: .utf8),
+                       playlist.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("#EXTM3U") {
+                        mime = "application/vnd.apple.mpegurl"
+                        var text = playlist
+                        if AdSkip.enabled, let cleaned = AdSkip.clean(playlist, origin: http.url ?? url) {
+                            Diagnostics.shared.record(.info, "player", "ads removed runs=\(cleaned.runs) seconds=\(Int(cleaned.seconds)) host=\(cleaned.host)")
+                            text = cleaned.text
+                        }
+                        data = Data(rewrite(text, origin: http.url ?? url).utf8)
+                    } else if !["mp4", "mov", "m4v"].contains(url.pathExtension.lowercased()) {
+                        data = MediaPayload.transportStream(raw)
+                        if data.count != raw.count { mime = "video/mp2t" }
+                    }
+                    var extra = ""; var code = 200
+                    if http.statusCode == 206,
+                       let contentRange = http.value(forHTTPHeaderField: "Content-Range") {
+                        extra = "Content-Range: \(contentRange)\r\n"; code = 206
+                    } else if let rangeLine,
+                       let spec = rangeLine.components(separatedBy: "=").last,
+                       let low = Int(spec.components(separatedBy: "-")[0]), low >= 0, low < data.count {
+                        let high = min(Int(spec.components(separatedBy: "-").last ?? "") ?? (data.count - 1), data.count - 1)
+                        if high >= low { extra = "Content-Range: bytes \(low)-\(high)/\(data.count)\r\n"; data = Data(data[low...high]); code = 206 }
+                    }
+                    if rangeLine == nil, code == 200 { storeCache(routeKey, data, mime, extra, code) }
+                    send(connection, code: code, data: data, mime: mime, extra: extra, head: fields[0] == "HEAD")
+                    return
+                }
+                // Streamed: a segment or a movie range, forwarded
+                // as it arrives. The first bytes are held only to
+                // tell a playlist spelled without .m3u8 (buffered
+                // and rewritten above) and to strip a PNG prefix
+                // some hosts put on TS (`MediaPayload`).
+                var skip = 0; var limit = Int.max
+                var extra = ""; var code = 200
+                if http.statusCode == 206,
+                   let contentRange = http.value(forHTTPHeaderField: "Content-Range") {
+                    extra = "Content-Range: \(contentRange)\r\n"; code = 206
+                } else if let rangeLine,
+                   let spec = rangeLine.components(separatedBy: "=").last,
+                   let low = Int(spec.components(separatedBy: "-")[0]), low > 0 {
+                    skip = low
+                    if let high = Int(spec.components(separatedBy: "-").last ?? ""), high >= low {
+                        limit = high - low + 1
+                    }
+                    code = 206
+                    let last = limit == Int.max ? low + 2_147_483_646 : low + limit - 1
+                    extra = "Content-Range: bytes \(low)-\(last)/*\r\n"
+                }
+                var head = Data(); var iterator = stream.makeAsyncIterator()
+                while head.count < 8192, let chunk = await iterator.next() {
+                    head.append(chunk)
+                }
+                if String(decoding: head.prefix(16), as: UTF8.self)
+                    .trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("#EXTM3U") {
+                    var raw = head
+                    while let chunk = await iterator.next() { raw.append(chunk) }
+                    askSession.finishTasksAndInvalidate()
+                    stats.received(raw.count, from: url.host())
+                    releaseFetch()
+                    let text = String(decoding: raw, as: UTF8.self)
+                    let data = Data(rewrite(text, origin: http.url ?? url).utf8)
+                    if rangeLine == nil { storeCache(routeKey, data, "application/vnd.apple.mpegurl", "", 200) }
+                    send(connection, code: 200, data: data, mime: "application/vnd.apple.mpegurl")
+                    return
+                }
+                if !["mp4", "mov", "m4v"].contains(url.pathExtension.lowercased()) {
+                    let stripped = MediaPayload.transportStream(head)
+                    if stripped.count != head.count { mime = "video/mp2t" }
+                    head = stripped
+                }
+                sendChunkedHead(connection, code: code, mime: mime, extra: extra)
+                var tee = Data(); var sent = 0
+                var pending: Data? = head
+                while sent < limit {
+                    var chunk: Data
+                    if let first = pending { chunk = first; pending = nil }
+                    else if let next = await iterator.next() { chunk = next }
+                    else { break }
+                    if skip > 0 {
+                        if chunk.count <= skip { skip -= chunk.count; continue }
+                        chunk = Data(chunk.dropFirst(skip)); skip = 0
+                    }
+                    if chunk.count > limit - sent {
+                        chunk = Data(chunk.prefix(max(limit - sent, 0)))
+                    }
+                    if chunk.isEmpty { continue }
+                    sent += chunk.count
+                    stats.received(chunk.count, from: url.host())
+                    if rangeLine == nil, tee.count + chunk.count <= 16_000_000 { tee.append(chunk) }
+                    sendChunk(connection, chunk)
+                }
+                task.cancel(); askSession.invalidateAndCancel()
                 releaseFetch()
-                send(connection, code: (400..<600).contains(response.statusCode) ? response.statusCode : 502, data: Data()); return
-            }
-            namesTried.removeAll()
-            if let currentName { rememberName(currentName) }
-            stats.received(raw.count, from: url.host())
-            releaseFetch()
-            var data = raw
-            var mime = response.mimeType ?? "application/octet-stream"
-            if let playlist = String(data: raw, encoding: .utf8), playlist.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("#EXTM3U") {
-                mime = "application/vnd.apple.mpegurl"
-                var text = playlist
-                if AdSkip.enabled, let cleaned = AdSkip.clean(playlist, origin: response.url ?? url) {
-                    Diagnostics.shared.record(.info, "player", "ads removed runs=\(cleaned.runs) seconds=\(Int(cleaned.seconds)) host=\(cleaned.host)")
-                    text = cleaned.text
+                if rangeLine == nil, code == 200, !tee.isEmpty, tee.count == sent {
+                    storeCache(routeKey, tee, mime, extra, code)
                 }
-                data = Data(rewrite(text, origin: response.url ?? url).utf8)
-            } else if !["mp4", "mov", "m4v"].contains(url.pathExtension.lowercased()) {
-                data = MediaPayload.transportStream(raw); if data.count != raw.count { mime = "video/mp2t" }
+                sendChunk(connection, Data(), last: true)
+                return
             }
-            var extra = ""
-            var code = 200
-            if response.statusCode == 206,
-               let contentRange = response.value(forHTTPHeaderField: "Content-Range") {
-                extra = "Content-Range: \(contentRange)\r\n"; code = 206
-            } else if let rangeLine,
-               let spec = rangeLine.components(separatedBy: "=").last,
-               let low = Int(spec.components(separatedBy: "-")[0]), low >= 0, low < data.count {
-                let high = min(Int(spec.components(separatedBy: "-").last ?? "") ?? (data.count - 1), data.count - 1)
-                if high >= low { extra = "Content-Range: bytes \(low)-\(high)/\(data.count)\r\n"; data = Data(data[low...high]); code = 206 }
-            }
-            if rangeLine == nil, code == 200 {
-                if let old = cache[routeKey] { cacheBytes -= old.data.count }
-                cache[routeKey] = Cached(data: data, mime: mime, extra: extra, code: code, at: Date())
-                cacheOrder.removeAll { $0 == routeKey }; cacheOrder.append(routeKey)
-                cacheBytes += data.count
-                while cacheBytes > 96_000_000, let first = cacheOrder.first {
-                    cacheOrder.removeFirst()
-                    if let old = cache.removeValue(forKey: first) { cacheBytes -= old.data.count }
-                }
-            }
-            send(connection, code: code, data: data, mime: mime, extra: extra, head: fields[0] == "HEAD")
         } catch {
             releaseFetch()
             if !(error is CancellationError) {
                 stats.failed(url.host(), status: nil, message: error.localizedDescription)
             }
-            send(connection, code: 502, data: Data())
+            if !stopped { send(connection, code: 502, data: Data()) }
+            else { connection.cancel() }
         }
+    }
+    private func storeCache(_ routeKey: String, _ data: Data, _ mime: String,
+                            _ extra: String, _ code: Int) {
+        if let old = cache[routeKey] { cacheBytes -= old.data.count }
+        cache[routeKey] = Cached(data: data, mime: mime, extra: extra, code: code, at: Date())
+        cacheOrder.removeAll { $0 == routeKey }; cacheOrder.append(routeKey)
+        cacheBytes += data.count
+        while cacheBytes > 96_000_000, let first = cacheOrder.first {
+            cacheOrder.removeFirst()
+            if let old = cache.removeValue(forKey: first) { cacheBytes -= old.data.count }
+        }
+    }
+    private func sendChunkedHead(_ connection: NWConnection, code: Int, mime: String, extra: String) {
+        let header = "HTTP/1.1 \(code) \(code == 200 ? "OK" : "Response")\r\nContent-Type: \(mime)\r\n\(extra)Transfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
+        connection.send(content: Data(header.utf8), completion: .contentProcessed { _ in })
+    }
+    private func sendChunk(_ connection: NWConnection, _ chunk: Data, last: Bool = false) {
+        var frame = Data(String(chunk.count, radix: 16).utf8)
+        frame.append(Data("\r\n".utf8)); frame.append(chunk); frame.append(Data("\r\n".utf8))
+        connection.send(content: frame, completion: .contentProcessed { _ in
+            if last { connection.cancel() }
+        })
     }
     private func rewrite(_ text: String, origin: URL) -> String {
         PanelHLS.rewrite(text, origin: origin) { register($0).absoluteString }
@@ -326,3 +457,50 @@ actor HLSProxy {
     }
 }
 
+
+/// R92: one upstream ask, chunk-fed. `URLSession.bytes` yields a
+/// byte at a time, which starved UHD segments; the delegate hands
+/// over the chunks as they arrive, and the adapter forwards them
+/// the same way. A fresh session per ask cannot be an invalidated
+/// one (the R91 SIGABRT).
+final class ChunkFeed: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    var task: URLSessionDataTask?
+    private(set) var failure: Error?
+    private var responseContinuation: CheckedContinuation<HTTPURLResponse, Error>?
+    private var answered = false
+    let chunks: AsyncStream<Data>
+    private let chunkContinuation: AsyncStream<Data>.Continuation
+    override init() {
+        var continuation: AsyncStream<Data>.Continuation!
+        chunks = AsyncStream { continuation = $0 }
+        chunkContinuation = continuation
+        super.init()
+    }
+    private var pendingResult: Result<HTTPURLResponse, Error>?
+    func response() async throws -> HTTPURLResponse {
+        if let pendingResult { return try pendingResult.get() }
+        return try await withCheckedThrowingContinuation { responseContinuation = $0 }
+    }
+    private func answer(_ result: Result<HTTPURLResponse, Error>) {
+        answered = true
+        if let responseContinuation {
+            self.responseContinuation = nil
+            responseContinuation.resume(with: result)
+        } else { pendingResult = result }
+    }
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask,
+                    didReceive response: URLResponse,
+                    completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+        if let http = response as? HTTPURLResponse { answer(.success(http)) }
+        else { answer(.failure(URLError(.badServerResponse))) }
+        completionHandler(.allow)
+    }
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        chunkContinuation.yield(data)
+    }
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        failure = error
+        if !answered { answer(.failure(error ?? URLError(.unknown))) }
+        chunkContinuation.finish()
+    }
+}

@@ -416,16 +416,35 @@ struct LocalAccelProxyTests {
     @Test func aPanelRefusingVLCIsAskedUnderTheOtherPlayerNames() {
         #expect(PanelHLS.playerNames == ["VLC/3.0.21 LibVLC/3.0.21",
                                          "IPTVSmartersPro", "okhttp/4.12.0"])
+        // R92: the list's own name first among the untried (the
+        // panel answered its lists under it), native last.
         #expect(PanelHLS.nameOrder(first: "VLC/3.0.21 LibVLC/3.0.21",
                                    native: "AppleCoreMedia/1.0.0.1 (iPhone)",
-                                   remembered: nil)
-            == ["VLC/3.0.21 LibVLC/3.0.21", "AppleCoreMedia/1.0.0.1 (iPhone)",
-                "IPTVSmartersPro", "okhttp/4.12.0"])
+                                   remembered: nil, list: "Mozilla/5.0")
+            == ["Mozilla/5.0", "VLC/3.0.21 LibVLC/3.0.21",
+                "IPTVSmartersPro", "okhttp/4.12.0"] + PanelHLS.extraNames
+                + ["AppleCoreMedia/1.0.0.1 (iPhone)"])
         #expect(PanelHLS.nameOrder(first: "VLC/3.0.21 LibVLC/3.0.21",
                                    native: "AppleCoreMedia/1.0.0.1 (iPhone)",
                                    remembered: "IPTVSmartersPro").first == "IPTVSmartersPro")
         #expect(PanelHLS.nameOrder(first: nil, native: nil, remembered: nil)
-            == PanelHLS.playerNames)
+            == PanelHLS.playerNames + PanelHLS.extraNames)
+        // R92 点播重构: one route decision; playlists buffer,
+        // segments and movie ranges stream.
+        let live = URL(string: "http://h:80/live/u/p/1.m3u8")!
+        let movie = URL(string: "http://h:80/movie/u/p/1.mp4")!
+        let mkv = URL(string: "http://h:80/movie/u/p/1.mkv")!
+        #expect(PanelHLS.route(url: live, headers: [:], panelVOD: false) == .adapterPlaylist)
+        #expect(PanelHLS.route(url: movie, headers: [:], panelVOD: true) == .adapterFile)
+        #expect(PanelHLS.route(url: mkv, headers: [:], panelVOD: true) == .direct)
+        #expect(PanelHLS.route(url: movie, headers: [:], panelVOD: false) == .direct)
+        #expect(PanelHLS.buffersWhole(url: live))
+        #expect(!PanelHLS.buffersWhole(url: movie))
+        #expect(!PanelHLS.buffersWhole(url: URL(string: "http://h/s/1.ts")!))
+        #expect(PanelHLS.refusalSays(Data("<html><title>Account sharing detected</title></html>".utf8))
+            == "Account sharing detected")
+        #expect(PanelHLS.refusalSays(Data("Unauthorized".utf8)) == "Unauthorized")
+        #expect(PanelHLS.refusalSays(Data("{\"error\":1}".utf8)) == nil)
         #expect(PanelHLS.nameRefused(401) && PanelHLS.nameRefused(403)
             && PanelHLS.nameRefused(406) && PanelHLS.nameRefused(451))
         #expect(!PanelHLS.nameRefused(404) && !PanelHLS.nameRefused(200)

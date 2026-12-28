@@ -1425,7 +1425,12 @@ import IOKit.pwr_mgt
     /// timeout has run out, or the reconnects are used up.
     private func scheduleLiveReconnect(_ channel: Channel, failure: Error?, rotate: Bool) -> Bool {
         guard !liveReconnectPending else { return true }
-        let played = showsPicture || (hasTimeline && isPanelVOD(channel))
+        // R92: a picture layer ready at 0.5s with zero bytes behind
+        // a 401 counted as played, reset the loading budget every
+        // reconnect, and the channel looped for ever (2026-12-28
+        // log: picture after=0.53s, received=0, played=true).
+        let played = (showsPicture && transfer.received > 0)
+            || (hasTimeline && isPanelVOD(channel) && transfer.received > 0)
         let elapsed = liveOpenedAt.map { Self.seconds($0.duration(to: .now)) } ?? 0
         let status = effectiveHTTPStatus
         let refused = LiveReconnect.isRefusedStatus(status)
@@ -3122,11 +3127,11 @@ extension PlaybackSession {
         // refused the segment. One channel, one .m3u8 address; the
         // adapter only carries it. If the adapter cannot listen,
         // the direct open stands as before.
+        // R92 点播源播放重构: the one route decision (`PanelHLS.route`)
+        // for a panel live channel, movie and episode alike.
         if prepared.url == address,
-           PanelHLS.usesUnifiedHeaders(url: address, headers: channel.headers,
-                                       panelVOD: isPanelVOD(channel))
-               || PanelHLS.usesUnifiedFileHeaders(url: address,
-                                                  panelVOD: isPanelVOD(channel)),
+           PanelHLS.route(url: address, headers: channel.headers,
+                          panelVOD: isPanelVOD(channel)) != .direct,
            channel.url.scheme != DownloadLibrary.scheme {
             // R91: the names this open may ask under (`PanelHLS`):
             // the one remembered for the host, the channel's own
@@ -3140,9 +3145,15 @@ extension PlaybackSession {
                 && $0.value.contains("MAG") }
             let firstName = channel.headers.first {
                 $0.key.lowercased() == "user-agent" }?.value
+            // R92: the name the panel's lists were asked under
+            // (`HTTPClient.userAgent`, player_api/get.php) is asked
+            // first among the untried — alb4k answered its lists
+            // under it and refused the stream under VLC, native,
+            // Smarters and okhttp alike (diagnostics 2026-12-28).
             let names = mag ? [] : PanelHLS.nameOrder(
                 first: firstName, native: Self.nativePlayerName,
-                remembered: HLSProxy.rememberedName(host: address.host()))
+                remembered: HLSProxy.rememberedName(host: address.host()),
+                list: HTTPClient.userAgent)
             let adapter = HLSProxy(headers: channel.headers.isEmpty
                 ? ["User-Agent": Self.nativePlayerName] : channel.headers,
                 serial: true, names: names, panelHost: address.host())

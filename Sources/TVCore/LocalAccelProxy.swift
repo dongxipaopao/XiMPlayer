@@ -437,6 +437,38 @@ public enum PanelHLS {
             && !["127.0.0.1", "localhost", "::1"].contains(url.host()?.lowercased() ?? "")
     }
 
+    /// R92 点播源播放重构: one decision for every panel open, in
+    /// one place and tested, instead of the conditions accreting
+    /// across `prepare`. A panel playlist and a panel file AVPlayer
+    /// opens as it stands go through the loopback adapter (one
+    /// name, one upstream ask at a time, bytes streamed through —
+    /// never whole-fetched: R90/R91 downloaded a whole segment and
+    /// a whole movie range before AVPlayer saw a byte, so titles
+    /// that played stopped picturing at all, 2026-12-28 log
+    /// received=530 playlist-only / mp4 stuck at 65538). A file
+    /// that needs repackaging keeps the repackager; everything
+    /// else is direct and untouched.
+    public enum Route: Equatable, Sendable {
+        case adapterPlaylist, adapterFile, direct
+    }
+    public static func route(url: URL, headers: [String: String],
+                             panelVOD: Bool) -> Route {
+        if usesUnifiedHeaders(url: url, headers: headers, panelVOD: panelVOD) {
+            return .adapterPlaylist
+        }
+        if usesUnifiedFileHeaders(url: url, panelVOD: panelVOD) {
+            return .adapterFile
+        }
+        return .direct
+    }
+    /// Whether an upstream answer is buffered whole (a playlist,
+    /// rewritten) or streamed through as it arrives (a segment, a
+    /// movie range): buffering a segment or a range whole is what
+    /// starved the picture in R90/R91.
+    public static func buffersWhole(url: URL) -> Bool {
+        url.pathExtension.lowercased() == "m3u8"
+    }
+
     /// R91: the names a panel lets in (apl-tv core.js `PLAYER_UAS`,
     /// player.js `tryNames`). R90 asked under VLC's name, then the
     /// native name, and alb4k answered both with HTTP 401 on the
@@ -449,21 +481,63 @@ public enum PanelHLS {
     /// for that host so the next channel asks that way at once.
     public static let playerNames = ["VLC/3.0.21 LibVLC/3.0.21",
                                      "IPTVSmartersPro", "okhttp/4.12.0"]
+    /// R92: the rest of apl-tv's name table (`UA_NAMES`), asked
+    /// after the three players: alb4k refused VLC, the native
+    /// name, Smarters and okhttp all with HTTP 401 on the playlist
+    /// itself (2026-12-28 diagnostics, four spaced asks logged),
+    /// so the names never yet asked there are the list's own name
+    /// (below) and these two.
+    public static let extraNames = [
+        "Kodi/21.1 (Linux; Android 11) Android/11.0.0 Sys_CPU/armv8l App_Bitness/64 Version/21.1",
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"]
     /// HTTP statuses that read as "not under that name" (apl-tv
     /// `REFUSED`): another name is tried; a 404/410 is the address.
     public static func nameRefused(_ status: Int?) -> Bool {
         [401, 403, 406, 451].contains(status ?? 0)
     }
     /// The order names are asked in: the one remembered for this
-    /// host, the ask the channel arrived with, the native name,
-    /// then the players' names — each once.
+    /// host, then the name the panel's lists were asked under
+    /// (`list`), the ask the channel arrived with, the players'
+    /// names, the rest of the table, and the native name last —
+    /// each once. R92: the list name goes first among the untried
+    /// because it is the one name this panel is known to answer
+    /// (its auth, categories and channel list all came back under
+    /// it minutes before the stream was refused under four other
+    /// names): a panel that binds its one connection to the name
+    /// that opened the account refuses every other name, and
+    /// players that play it ask lists and streams under one name
+    /// throughout (apl-tv `uaFor`/`vidUaFor`). R91 never asked it.
     public static func nameOrder(first: String?, native: String?,
-                                 remembered: String?) -> [String] {
+                                 remembered: String?,
+                                 list: String? = nil) -> [String] {
         var order: [String] = []
-        for name in [remembered, first, native] + playerNames {
+        for name in [remembered, list, first] + playerNames + extraNames + [native] {
             if let name, !name.isEmpty, !order.contains(name) { order.append(name) }
         }
         return order
+    }
+    /// What the panel wrote with its refusal, when it is a short
+    /// sentence (apl-tv `serverSays`): "Account sharing detected"
+    /// and "blocked" call for different fixes, and the log held
+    /// only the number. Never a credential: a title or a plain
+    /// sentence, length-capped, no markup.
+    public static func refusalSays(_ body: Data) -> String? {
+        let text = String(decoding: body.prefix(4096), as: UTF8.self)
+        var said: String?
+        if let open = text.range(of: "<title", options: .caseInsensitive),
+           let close = text.range(of: "</title>", options: .caseInsensitive,
+                                  range: open.upperBound..<text.endIndex),
+           let gt = text.range(of: ">", range: open.upperBound..<close.lowerBound) {
+            said = String(text[gt.upperBound..<close.lowerBound])
+        } else if !text.contains("<") {
+            said = text
+        }
+        guard var value = said?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !value.isEmpty, value.count <= 140,
+              value.range(of: "[A-Za-z]{3}", options: .regularExpression) != nil,
+              !value.hasPrefix("{"), !value.hasPrefix("[") else { return nil }
+        value = value.replacingOccurrences(of: "\n", with: " ")
+        return value
     }
     /// A host that refused every name is not burst again on the
     /// next channel for ten minutes (apl-tv `refusedAll`): the
