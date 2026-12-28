@@ -413,7 +413,23 @@ extension HTTPClient {
                     "panel ask retry \(attempt) action=\(action ?? "auth") host=\(server.host() ?? "-")")
             }
             do {
-                let (data, _) = try await get(url, fresh: true, limit: Self.subscriptionLimit)
+                // R96: once a stream name is remembered for this
+                // host, the lists ask under that same name (apl-tv
+                // `uaFor`: one name for lists and video), not the
+                // browser name beside it — two names on one account
+                // at once is what sharing detection refuses. And
+                // the ask closes its connection instead of leaving
+                // an idle socket in the shared pool beside the
+                // stream's own socket on the same host.
+                var headers = ["Connection": "close"]
+                if let host = server.host(),
+                   let remembered = (UserDefaults.standard
+                       .dictionary(forKey: "panelVidUA")?[host]) as? String,
+                   let name = PanelHLS.validRememberedName(remembered) {
+                    headers["User-Agent"] = name
+                }
+                let (data, _) = try await get(url, headers: headers,
+                                              fresh: true, limit: Self.subscriptionLimit)
                 if let value = try? JSONDecoder().decode(JSONValue.self, from: data) {
                     return value
                 }
@@ -477,6 +493,23 @@ extension HTTPClient {
             throw TVError.unsupported(L10n.text("This Xtream account is %@.", status))
         }
         let formats = info["allowed_output_formats"]?.array?.compactMap(\.string) ?? []
+        // R96: what the account itself says, named in the log (no
+        // credential): connections in use against the limit and
+        // the formats offered. A stream refused under every name
+        // while active_cons is already at max_connections, or with
+        // no m3u8 offered, is not a name problem at all — apl-tv
+        // asks the account exactly this after a refusal
+        // (whyRefused); here it is recorded when the lists load,
+        // and the formats are kept per host for the open's log.
+        let active = info["active_cons"]?.string ?? "?"
+        let maxCons = info["max_connections"]?.string ?? "?"
+        Diagnostics.shared.record(.info, "xtream",
+            "account host=\(server.host() ?? "-") active=\(active) max=\(maxCons) formats=\(formats.joined(separator: ",")) hls=\(PanelHLS.offersHLS(formats: formats))")
+        if let host = server.host() {
+            var map = UserDefaults.standard.dictionary(forKey: "panelFormats") ?? [:]
+            map[host] = formats
+            UserDefaults.standard.set(map, forKey: "panelFormats")
+        }
         await IPTVGroupCache.shared.setAuth(key, formats)
         return formats
     }

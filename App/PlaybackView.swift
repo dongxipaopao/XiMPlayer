@@ -3253,17 +3253,22 @@ extension PlaybackSession {
             // account itself: no other name is tried there.
             let mag = channel.headers.contains { $0.key.lowercased() == "x-user-agent"
                 && $0.value.contains("MAG") }
-            let firstName = channel.headers.first {
-                $0.key.lowercased() == "user-agent" }?.value
-            // R92: the name the panel's lists were asked under
-            // (`HTTPClient.userAgent`, player_api/get.php) is asked
-            // first among the untried — alb4k answered its lists
-            // under it and refused the stream under VLC, native,
-            // Smarters and okhttp alike (diagnostics 2026-12-28).
+            // R96: apl-tv tryNames exactly — remembered, native,
+            // VLC, Smarters, okhttp. R92-R95 asked the list's
+            // browser name first among the untried; a panel that
+            // answers player_api to a browser refuses that name on
+            // the stream, and the refused first ask held the one
+            // connection against every name behind it (alb4k still
+            // HTTP 401 on R95, 2026-12-28 23:50). The lists instead
+            // take the remembered stream name once one is known
+            // (`xtreamAPI`), so lists and stream share one name
+            // without ever asking a browser name for video.
+            let remembered = HLSProxy.rememberedName(host: address.host())
             let names = mag ? [] : PanelHLS.nameOrder(
-                first: firstName, native: Self.nativePlayerName,
-                remembered: HLSProxy.rememberedName(host: address.host()),
-                list: HTTPClient.userAgent)
+                native: Self.nativePlayerName, remembered: remembered)
+            let formats = HLSProxy.offeredFormats(host: address.host())
+            Diagnostics.shared.record(.info, "player",
+                "panel open host=\(address.host() ?? "-") ext=\(address.pathExtension.lowercased()) names=\(names.map { PanelHLS.nameLabel($0) }.joined(separator: ",")) remembered=\(PanelHLS.nameLabel(remembered)) formats=\(formats.isEmpty ? "-" : formats.joined(separator: ",")) hls=\(PanelHLS.offersHLS(formats: formats)) gate=\(PanelPlaybackGate.anyActive)")
             let adapter = HLSProxy(headers: channel.headers.isEmpty
                 ? ["User-Agent": Self.nativePlayerName] : channel.headers,
                 serial: true, names: names, panelHost: address.host())

@@ -645,7 +645,11 @@ struct LiveChannelsView: View {
             .map { groups[$0] }.filter { groupCache[$0] == nil }
         guard !neighbours.isEmpty else { return }
         Task(priority: .utility) { @MainActor in
+            // R96: as in Store — no background panel asks beside an
+            // opening/playing panel stream (one-connection account).
+            try? await Task.sleep(for: .seconds(2))
             for neighbour in neighbours where groupCache[neighbour] == nil {
+                if PanelPlaybackGate.isActive(host: iptv.host) { return }
                 let read = try? await Task.detached(priority: .utility) {
                     try await HTTPClient().iptvChannels(iptv, group: neighbour)
                 }.value

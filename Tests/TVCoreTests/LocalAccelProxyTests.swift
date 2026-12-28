@@ -416,21 +416,34 @@ struct LocalAccelProxyTests {
     @Test func aPanelRefusingVLCIsAskedUnderTheOtherPlayerNames() {
         #expect(PanelHLS.playerNames == ["VLC/3.0.21 LibVLC/3.0.21",
                                          "IPTVSmartersPro", "okhttp/4.12.0"])
-        // R92: the list's own name first among the untried (the
-        // panel answered its lists under it), native last.
-        #expect(PanelHLS.nameOrder(first: "VLC/3.0.21 LibVLC/3.0.21",
-                                   native: "AppleCoreMedia/1.0.0.1 (iPhone)",
-                                   remembered: nil, list: "Mozilla/5.0")
-            == ["Mozilla/5.0", "VLC/3.0.21 LibVLC/3.0.21",
-                "IPTVSmartersPro", "okhttp/4.12.0",
-                "AppleCoreMedia/1.0.0.1 (iPhone)"])
-        #expect(PanelHLS.nameOrder(first: "VLC/3.0.21 LibVLC/3.0.21",
-                                   native: "AppleCoreMedia/1.0.0.1 (iPhone)",
+        // R96: apl-tv tryNames exactly — remembered, native, then
+        // the players. The list's browser name is never asked for
+        // video, and a remembered browser/Kodi/Chrome name (R92-R95
+        // pollution) is dropped, not asked first.
+        #expect(PanelHLS.nameOrder(native: "AppleCoreMedia/1.0.0.1 (iPhone)",
+                                   remembered: nil)
+            == ["AppleCoreMedia/1.0.0.1 (iPhone)",
+                "VLC/3.0.21 LibVLC/3.0.21",
+                "IPTVSmartersPro", "okhttp/4.12.0"])
+        #expect(PanelHLS.nameOrder(native: "AppleCoreMedia/1.0.0.1 (iPhone)",
                                    remembered: "IPTVSmartersPro").first == "IPTVSmartersPro")
-        // R95: Kodi/Chrome are apl-tv settings choices, never
-        // auto-tried (tryNames asks PLAYER_UAS only).
-        #expect(PanelHLS.nameOrder(first: nil, native: nil, remembered: nil)
+        #expect(PanelHLS.nameOrder(native: "AppleCoreMedia/1.0.0.1 (iPhone)",
+                                   remembered: "Mozilla/5.0 (Windows NT 10.0) AppleWebKit/537.36")
+            .first == "AppleCoreMedia/1.0.0.1 (iPhone)")
+        #expect(PanelHLS.validRememberedName("Mozilla/5.0") == nil)
+        #expect(PanelHLS.validRememberedName(PanelHLS.extraNames[0]) == nil)
+        #expect(PanelHLS.validRememberedName("okhttp/4.12.0") == "okhttp/4.12.0")
+        #expect(PanelHLS.nameOrder(native: nil, remembered: nil)
             == PanelHLS.playerNames)
+        #expect(PanelHLS.offersHLS(formats: []))
+        #expect(PanelHLS.offersHLS(formats: ["ts", "m3u8"]))
+        #expect(!PanelHLS.offersHLS(formats: ["ts"]))
+        // R96: no background panel asks beside an open stream.
+        PanelPlaybackGate.begin(host: "panel.example")
+        #expect(PanelPlaybackGate.isActive(host: "panel.example"))
+        #expect(PanelPlaybackGate.anyActive)
+        PanelPlaybackGate.end(host: "panel.example")
+        #expect(!PanelPlaybackGate.isActive(host: "panel.example"))
         // R95 (BBC 1 HEVC HTTP 401): the playlist queues on the one
         // connection like every ask; names rotate only on a
         // playlist; a name is remembered only on a segment/file;
@@ -466,8 +479,11 @@ struct LocalAccelProxyTests {
         #expect(!PanelHLS.nameRefused(404) && !PanelHLS.nameRefused(200)
             && !PanelHLS.nameRefused(nil))
         let now = Date()
+        // R96: two minutes — long enough to not burst, short
+        // enough that a manual retry after the panel lets go of
+        // the held connection reaches the other names again.
         #expect(PanelHLS.refusedAllFresh(at: now.addingTimeInterval(-60), now: now))
-        #expect(!PanelHLS.refusedAllFresh(at: now.addingTimeInterval(-601), now: now))
+        #expect(!PanelHLS.refusedAllFresh(at: now.addingTimeInterval(-121), now: now))
         #expect(!PanelHLS.refusedAllFresh(at: nil, now: now))
     }
 

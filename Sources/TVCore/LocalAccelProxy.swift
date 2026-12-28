@@ -495,32 +495,60 @@ public enum PanelHLS {
     public static func nameRefused(_ status: Int?) -> Bool {
         [401, 403, 406, 451].contains(status ?? 0)
     }
-    /// The order names are asked in: the one remembered for this
-    /// host, then the name the panel's lists were asked under
-    /// (`list`), the ask the channel arrived with, the players'
-    /// names, the rest of the table, and the native name last —
-    /// each once. R92: the list name goes first among the untried
-    /// because it is the one name this panel is known to answer
-    /// (its auth, categories and channel list all came back under
-    /// it minutes before the stream was refused under four other
-    /// names): a panel that binds its one connection to the name
-    /// that opened the account refuses every other name, and
-    /// players that play it ask lists and streams under one name
-    /// throughout (apl-tv `uaFor`/`vidUaFor`). R91 never asked it.
-    public static func nameOrder(first: String?, native: String?,
-                                 remembered: String?,
-                                 list: String? = nil) -> [String] {
+    /// R96: a remembered name is only trusted when it is one apl-tv
+    /// would ask under — a player name or the native name. R92-R95
+    /// asked the stream under the list's own name first (a truncated
+    /// browser name, `HTTPClient.userAgent`) and, before R95,
+    /// remembered a name on the playlist's answer alone, so that
+    /// browser name could be persisted as the host's stream name and
+    /// asked first on every open for good. Panels that answer
+    /// player_api to a browser routinely refuse a browser name on
+    /// the stream itself (that refusal is the anti-sharing check),
+    /// and a refused first ask can hold the account's one
+    /// connection against the names behind it. apl-tv never asks a
+    /// browser name for a video: tryNames is [known vidUA, own
+    /// name] + PLAYER_UAS, and its list name only becomes the video
+    /// name when the lists themselves needed a player name
+    /// (`uaFor`). A remembered browser/Kodi/Chrome name is dropped.
+    public static func validRememberedName(_ name: String?) -> String? {
+        guard let name, !name.isEmpty else { return nil }
+        if playerNames.contains(name) { return name }
+        if name.hasPrefix("AppleCoreMedia/") { return name }
+        return nil
+    }
+    /// The order names are asked in, apl-tv tryNames exactly: the
+    /// remembered name for this host (validated above), the native
+    /// (own) name, then VLC, Smarters, okhttp — each once. R92's
+    /// list-name-first and the channel's VLC header as a separate
+    /// first ask are gone (R96, above); Kodi/Chrome stay out (R95).
+    public static func nameOrder(native: String?,
+                                 remembered: String?) -> [String] {
         var order: [String] = []
-        // R95: Kodi/Chrome (`extraNames`) leave the rotation.
-        // apl-tv's tryNames asks [known, own name] + PLAYER_UAS only;
-        // Kodi/Chrome are its settings choices, never auto-tried.
-        // Two extra spaced asks per open only kept the account's one
-        // connection busy being refused (BBC 1 HEVC HTTP 401,
-        // 2026-12-28, after R94's rewrite).
-        for name in [remembered, list, first] + playerNames + [native] {
+        for name in [validRememberedName(remembered), native] + playerNames {
             if let name, !name.isEmpty, !order.contains(name) { order.append(name) }
         }
         return order
+    }
+    /// A name's short label for the diagnostic log (never a
+    /// credential): VLC / Smarters / okhttp / native / other.
+    public static func nameLabel(_ name: String?) -> String {
+        guard let name, !name.isEmpty else { return "-" }
+        if name.hasPrefix("VLC/") { return "VLC" }
+        if name.hasPrefix("IPTVSmarters") { return "Smarters" }
+        if name.hasPrefix("okhttp/") { return "okhttp" }
+        if name.hasPrefix("AppleCoreMedia/") { return "native" }
+        if name.hasPrefix("Mozilla/") { return "browser" }
+        return String(name.split(separator: "/").first ?? "-")
+    }
+    /// Whether the account's own `allowed_output_formats` offers
+    /// HLS. The spelling stays .m3u8 (the viewer's rule, and what
+    /// played before); this only names the case in the log — a
+    /// panel that offers no m3u8 refuses every name alike, which
+    /// reads exactly like a name refusal until formats are logged
+    /// beside it (apl-tv streamUrl switches such an account to ts;
+    /// a raw live TS has no repackaged route here yet).
+    public static func offersHLS(formats: [String]) -> Bool {
+        formats.isEmpty || formats.contains { $0.lowercased() == "m3u8" }
     }
     /// What the panel wrote with its refusal, when it is a short
     /// sentence (apl-tv `serverSays`): "Account sharing detected"
@@ -545,12 +573,20 @@ public enum PanelHLS {
         value = value.replacingOccurrences(of: "\n", with: " ")
         return value
     }
-    /// A host that refused every name is not burst again on the
-    /// next channel for ten minutes (apl-tv `refusedAll`): the
-    /// spaced reconnect asks the first name only.
+    /// A host that refused every name is not burst again at once
+    /// (apl-tv `refusedAll`): the spaced reconnect asks the first
+    /// name only. R96: two minutes, not apl-tv's ten. apl-tv's mark
+    /// only skips its probe — its live reconnect still asks the
+    /// known name and the channel can recover when the panel lets
+    /// go of the held connection. Here the mark blocks the whole
+    /// rotation, so at ten minutes a viewer retrying by hand after
+    /// the panel released the connection still never reached the
+    /// name that plays: every open was the first name's HTTP 401
+    /// (alb4k, 2026-12-28 23:50, R95). Two minutes still prevents a
+    /// burst and outlasts a held connection's usual release.
     public static func refusedAllFresh(at: Date?, now: Date = Date()) -> Bool {
         guard let at else { return false }
-        return now.timeIntervalSince(at) < 600
+        return now.timeIntervalSince(at) < 120
     }
     /// R95: every panel upstream ask queues on the one connection,
     /// playlist included. R94 let the playlist bypass the queue and
@@ -704,5 +740,42 @@ public enum PanelLive {
     /// fixed forty seconds that held BBC 1 HD past it.
     public static func receivingTicks(timeout: TimeInterval) -> Int {
         max(20, Int(timeout) * 4)
+    }
+}
+
+/// R96: which panel/portal hosts have a stream open right now, so
+/// background work that asks the same panel — the adjacent-group
+/// prefetch (R66) above all — stays off the account while a channel
+/// or title is opening or playing. The prefetch was fired the
+/// moment a source opened, beside the first channel's own open:
+/// player_api asks under the list's browser name, on the shared
+/// session pool's sockets, while the stream asked under a player
+/// name on the adapter's socket. To a one-connection panel that
+/// reads as the account in use under two names at once, and the
+/// stream is the ask it refuses (HTTP 401, alb4k through R95).
+/// Other players ask nothing else of the panel while a stream
+/// opens. User-asked list loads are not gated; only the prefetch.
+public enum PanelPlaybackGate {
+    private static let lock = NSLock()
+    private static var active: [String: Int] = [:]
+    public static func begin(host: String?) {
+        guard let host, !host.isEmpty else { return }
+        lock.lock(); active[host, default: 0] += 1; lock.unlock()
+    }
+    public static func end(host: String?) {
+        guard let host, !host.isEmpty else { return }
+        lock.lock()
+        if let count = active[host] {
+            if count <= 1 { active[host] = nil } else { active[host] = count - 1 }
+        }
+        lock.unlock()
+    }
+    public static func isActive(host: String) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        return (active[host] ?? 0) > 0
+    }
+    public static var anyActive: Bool {
+        lock.lock(); defer { lock.unlock() }
+        return !active.isEmpty
     }
 }

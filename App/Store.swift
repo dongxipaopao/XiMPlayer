@@ -338,7 +338,16 @@ import TVCore
             .map { groups[$0] }.filter { liveGroupCache[$0] == nil }
         guard !neighbours.isEmpty else { return }
         Task(priority: .utility) { @MainActor in
+            // R96: never beside an opening/playing panel stream.
+            // This prefetch fired as the first channel opened, so
+            // player_api asks ran on the account beside the stream
+            // ask — two names, two sockets, one connection allowed,
+            // and the stream was refused (HTTP 401). The wait lets
+            // the channel's own open register first; a group is
+            // still read on demand when picked.
+            try? await Task.sleep(for: .seconds(8))
             for neighbour in neighbours where liveGroupCache[neighbour] == nil {
+                if PanelPlaybackGate.isActive(host: iptv.host) { return }
                 let read = try? await Task.detached(priority: .utility) {
                     try await HTTPClient().iptvChannels(iptv, group: neighbour)
                 }.value

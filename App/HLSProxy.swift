@@ -64,7 +64,12 @@ actor HLSProxy {
         let config = URLSessionConfiguration.default
         config.httpMaximumConnectionsPerHost = 1
         config.urlCache = nil
-        config.httpCookieStorage = .shared
+        // R96: no cookies on a panel stream ask. The shared jar
+        // sent whatever the list asks had set; players that play
+        // these panels ask the stream cookieless, under the name
+        // alone.
+        config.httpCookieStorage = nil
+        config.httpShouldSetCookies = false
         return URLSession(configuration: config)
     }()
     /// Answers AVPlayer asks for twice (a HEAD, then the GET; a
@@ -88,7 +93,8 @@ actor HLSProxy {
         let config = URLSessionConfiguration.default
         config.httpMaximumConnectionsPerHost = 1
         config.urlCache = nil
-        config.httpCookieStorage = .shared
+        config.httpCookieStorage = nil
+        config.httpShouldSetCookies = false
         return config
     }
     /// R95: ONE upstream session for the whole panel open, its
@@ -122,7 +128,29 @@ actor HLSProxy {
     /// was refused there lately (`PanelHLS.refusedAllFresh`).
     static func rememberedName(host: String?) -> String? {
         guard let host else { return nil }
-        return (UserDefaults.standard.dictionary(forKey: "panelVidUA")?[host]) as? String
+        let stored = (UserDefaults.standard.dictionary(forKey: "panelVidUA")?[host]) as? String
+        // R96: a remembered browser/Kodi/Chrome name (persisted
+        // before R95 on a playlist answer, or by R92-R95's
+        // list-name-first ask) is pollution, not knowledge: it was
+        // asked first on every open and refused first. Drop it so
+        // the rotation starts from the native name as apl-tv does.
+        guard let valid = PanelHLS.validRememberedName(stored) else {
+            if stored != nil {
+                var map = UserDefaults.standard.dictionary(forKey: "panelVidUA") ?? [:]
+                map[host] = nil
+                UserDefaults.standard.set(map, forKey: "panelVidUA")
+                Diagnostics.shared.record(.warning, "player",
+                    "panel remembered name dropped host=\(host) name=\(PanelHLS.nameLabel(stored))")
+            }
+            return nil
+        }
+        return valid
+    }
+    /// The formats the account offered for this host, as recorded
+    /// when its lists loaded (`xtreamAuth`), for the open's log.
+    static func offeredFormats(host: String?) -> [String] {
+        guard let host else { return [] }
+        return (UserDefaults.standard.dictionary(forKey: "panelFormats")?[host]) as? [String] ?? []
     }
     /// R95: in memory only, as apl-tv keeps `refusedAll`. The
     /// persisted mark (R91-R94, `panelRefusedAll2`) was re-stamped
@@ -177,7 +205,14 @@ actor HLSProxy {
         else { fetchWaiters.removeFirst().resume() }
     }
 
+    private var gateHeld = false
     func start(url: URL, playlist: Bool = true) async throws -> URL {
+        // R96: while this panel stream is open, background panel
+        // asks (adjacent-group prefetch) stay off the account.
+        if serial, let panelHost, !gateHeld {
+            gateHeld = true
+            PanelPlaybackGate.begin(host: panelHost)
+        }
         firstURL = url
         firstIsPlaylist = playlist
         let parameters = NWParameters.tcp
@@ -211,6 +246,7 @@ actor HLSProxy {
         }
     }
     func stop() {
+        if gateHeld { gateHeld = false; PanelPlaybackGate.end(host: panelHost) }
         stopped = true
         listener?.cancel(); listener = nil; routes.removeAll(); keys.removeAll()
         cache.removeAll(); cacheOrder.removeAll(); cacheBytes = 0
@@ -267,8 +303,12 @@ actor HLSProxy {
         // segment in flight; a duplicate ask is answered from the
         // cache before queueing at all.
         let isPlaylist = url.pathExtension.lowercased() == "m3u8"
+        // R96: a HEAD is answered from the cache at any recent age
+        // — it asks only for headers, and turning it into another
+        // upstream playlist ask re-opens the account's connection
+        // beside the GET that follows it.
         if rangeLine == nil, let hit = cache[routeKey],
-           Date().timeIntervalSince(hit.at) < (isPlaylist ? 3 : 60) {
+           Date().timeIntervalSince(hit.at) < (fields[0] == "HEAD" ? 30 : isPlaylist ? 3 : 60) {
             send(connection, code: hit.code, data: hit.data, mime: hit.mime,
                  extra: hit.extra, head: fields[0] == "HEAD")
             return
@@ -331,7 +371,7 @@ actor HLSProxy {
                     task.cancel()
                     let says = PanelHLS.refusalSays(body).map { " says=\($0)" } ?? ""
                     Diagnostics.shared.record(.warning, "player",
-                        "panel upstream refused host=\(url.host() ?? "-") ext=\(url.pathExtension.lowercased()) status=\(http.statusCode) name=\(currentName.split(separator: "/").first ?? "-")\(says)")
+                        "panel upstream refused host=\(url.host() ?? "-") finalHost=\(http.url?.host() ?? "-") stage=playlist ext=\(url.pathExtension.lowercased()) status=\(http.statusCode) name=\(PanelHLS.nameLabel(currentName)) tried=\(namesTried.count)/\(names.count)\(says)")
                     self.currentName = names.first { !namesTried.contains($0) }
                     try await Task.sleep(for: .seconds(3))
                     continue
@@ -354,7 +394,7 @@ actor HLSProxy {
                     }
                     let says = PanelHLS.refusalSays(body).map { " says=\($0)" } ?? ""
                     Diagnostics.shared.record(.warning, "player",
-                        "panel upstream refused host=\(url.host() ?? "-") ext=\(url.pathExtension.lowercased()) status=\(http.statusCode) name=\(currentName?.split(separator: "/").first ?? "-")\(says)")
+                        "panel upstream refused host=\(url.host() ?? "-") finalHost=\(http.url?.host() ?? "-") stage=\(isPlaylist ? "playlist" : "segment") ext=\(url.pathExtension.lowercased()) status=\(http.statusCode) name=\(PanelHLS.nameLabel(currentName)) tried=\(namesTried.count)/\(names.count) refusedAll=\(Self.refusedAll(host: panelHost))\(says)")
                     stats.failed(url.host(), status: http.statusCode, message: nil)
                     release()
                     send(connection, code: (400..<600).contains(http.statusCode) ? http.statusCode : 502, data: Data()); return
