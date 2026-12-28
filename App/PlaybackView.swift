@@ -2168,6 +2168,7 @@ import IOKit.pwr_mgt
             var lastBytesTick = -100
             var pausedTicks = 0
             var soundOnlyTicks = 0
+            var earlyNudged = false
             var startPosition: Double?
             var codecTrusted: Bool?
             while !Task.isCancelled {
@@ -2233,6 +2234,26 @@ import IOKit.pwr_mgt
                 // trickle to spend, and the stall clock reset every
                 // second — the loading card for minutes. Bytes within
                 // the last 1.5 s count as receiving on every tick.
+                // R95 起播慢: bytes are arriving, the item is ready,
+                // and two seconds on no frame is drawn — do the
+                // viewer's manual pause/play automatically, once,
+                // whatever the time-control state. Waiting for
+                // 4-6 s of playing state (the old nudge) never fired
+                // on a start stuck waiting/paused, so the picture
+                // moved only when the viewer paused and played.
+                if panelLive, !earlyNudged, !drawn, !self.viewerPaused,
+                   tickCount >= PanelLive.earlyNudgeTicks,
+                   self.transfer.received > 0,
+                   state == .playing || state == .waitingToPlayAtSpecifiedRate {
+                    earlyNudged = true
+                    Diagnostics.shared.record(.warning, "player",
+                        "panel live early pause/play nudge host=\(url.host() ?? "-")")
+                    self.player.pause()
+                    try? await Task.sleep(for: .milliseconds(350))
+                    guard self.generation == active, self.item === item,
+                          !self.viewerPaused, !self.showsPicture else { return }
+                    self.player.play()
+                }
                 if self.transfer.received > lastReceived {
                     lastReceived = self.transfer.received
                     lastBytesTick = tickCount
@@ -2353,7 +2374,7 @@ import IOKit.pwr_mgt
         // R78: the picture is up; a panel title gets its on-demand
         // forward buffer back for stall protection (the short start
         // buffer only held the first picture's wait down).
-        if let playing, isPanelVOD(playing), let item {
+        if let playing, isPanelVOD(playing) || isPanelLive(playing), let item {
             item.preferredForwardBufferDuration = 20
         }
         if player.timeControlStatus == .playing { buffering = false }

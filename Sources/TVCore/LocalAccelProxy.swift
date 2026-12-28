@@ -680,15 +680,25 @@ public enum PanelLive {
     public static func playsAsListed(listedHEVC: Bool?, panelLive: Bool) -> Bool {
         panelLive ? false : listedHEVC != true
     }
-    /// The forward buffer a panel live item asks for: the ordinary
-    /// live six seconds is about one segment, so the next segment
-    /// was asked only as the playhead reached it and any pacing by
-    /// the panel starved the picture; twenty seconds lets the
-    /// adapter fetch ahead on its one connection, as other players
-    /// buffer. Nil keeps the caller's existing choice.
+    /// The forward buffer a panel live item STARTS with: one
+    /// segment (six seconds), so the first frame is not held
+    /// behind fetching twenty seconds ahead on the one connection
+    /// (起播慢, 2026-12-28 — R94 asked for 20 s from the start and
+    /// the picture waited, or moved only after a manual
+    /// pause/play). Once a real frame is drawn the player raises
+    /// it to twenty seconds for stall protection, as panel VOD
+    /// already did. Nil keeps the caller's existing choice.
     public static func forwardBuffer(panelLive: Bool) -> TimeInterval? {
-        panelLive ? 20 : nil
+        panelLive ? 6 : nil
     }
+    /// Quarter-second ticks of ready-with-bytes-but-no-frame after
+    /// which a panel live start is nudged pause/play automatically
+    /// — the manual pause/play that made the picture move, done
+    /// by the player at two seconds instead of waiting for the
+    /// viewer (起播慢/手动暂停播放画面才动, 2026-12-28). The old
+    /// nudge waited for 4-6 s of *playing* state, which a start
+    /// stuck in waiting/paused never accumulated.
+    public static let earlyNudgeTicks = 8
     /// Quarter-second ticks a panel live start may spend receiving
     /// bytes with no picture: the viewer's loading timeout, not the
     /// fixed forty seconds that held BBC 1 HD past it.

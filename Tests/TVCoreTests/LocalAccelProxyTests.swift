@@ -504,7 +504,8 @@ struct LocalAccelProxyTests {
         #expect(!PanelLive.playsAsListed(listedHEVC: false, panelLive: true))
         #expect(!PanelLive.playsAsListed(listedHEVC: nil, panelLive: true))
         #expect(PanelLive.playsAsListed(listedHEVC: false, panelLive: false))
-        #expect(PanelLive.forwardBuffer(panelLive: true) == 20)
+        #expect(PanelLive.forwardBuffer(panelLive: true) == 6)
+        #expect(PanelLive.earlyNudgeTicks == 8)
         #expect(PanelLive.forwardBuffer(panelLive: false) == nil)
         #expect(PanelLive.receivingTicks(timeout: 20) == 80)
     }
