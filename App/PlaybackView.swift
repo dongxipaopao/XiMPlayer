@@ -2011,6 +2011,7 @@ import IOKit.pwr_mgt
         Task { [weak self] in
             var watch = SegmentedPictureWatch()
             var knownHEVC: Bool?
+            var nudged = false
             for _ in 0..<120 {
                 try? await Task.sleep(for: .milliseconds(500))
                 guard let self, self.generation == active, self.item === item, item.status == .readyToPlay,
@@ -2056,6 +2057,21 @@ import IOKit.pwr_mgt
                 // Only a playlist can be repackaged; a plain file mustn't be read whole to find that out.
                 let playback = item.accessLog()?.events.last?.playbackType ?? ""
                 guard ["VOD", "LIVE"].contains(playback) || url.absoluteString.lowercased().contains("m3u8") else { continue }
+                // R93: the F1 UHD picture did come after the viewer
+                // paused and played again (2026-12-28) — the stream
+                // draws, its presentation was stuck. Do that nudge
+                // once, at four seconds, before paying a repackage;
+                // still no frame after another wait, repackage.
+                if !nudged, listedHEVC == true, self.pictureLayerReady {
+                    nudged = true
+                    Diagnostics.shared.record(.warning, "player", "hevc listed, no drawn frame; pause/play nudge host=\(url.host() ?? "-")")
+                    self.player.pause()
+                    try? await Task.sleep(for: .milliseconds(350))
+                    guard self.generation == active, self.item === item, !self.viewerPaused else { return }
+                    self.player.play()
+                    watch = SegmentedPictureWatch()
+                    continue
+                }
                 Diagnostics.shared.record(.warning, "player", "hevc listed, no drawn frame (layerReady=\(self.pictureLayerReady)); repackaging host=\(url.host() ?? "-")")
                 self.repackageSegments(item, channel: channel, url: url, generation: active, listedHEVC: listedHEVC == true)
                 return

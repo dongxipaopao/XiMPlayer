@@ -135,10 +135,15 @@ actor HLSProxy {
         map[panelHost] = Date().timeIntervalSince1970
         UserDefaults.standard.set(map, forKey: "panelRefusedAll2")
     }
-    private func acquireFetch() async {
+    private func acquireFetch(priority: Bool = false) async {
         guard serial else { return }
         if !fetchBusy { fetchBusy = true; return }
-        await withCheckedContinuation { fetchWaiters.append($0) }
+        // R93: a playlist ask jumps ahead of queued segment asks.
+        // Behind a 15 MB UHD segment and the prefetches queued after
+        // it, the live playlist reload waited so long the start took
+        // minutes (F1 UHD, 2026-12-28); the playlist is a few KB and
+        // every HLS client asks it beside the segment it is playing.
+        await withCheckedContinuation { if priority { fetchWaiters.insert($0, at: 0) } else { fetchWaiters.append($0) } }
     }
     private func releaseFetch() {
         guard serial else { return }
@@ -225,7 +230,7 @@ actor HLSProxy {
         let routeKey = String(parts[1])
         let rangeLine = text.components(separatedBy: "\r\n")
             .first { $0.lowercased().hasPrefix("range: bytes=") }
-        await acquireFetch()
+        await acquireFetch(priority: url.pathExtension.lowercased() == "m3u8")
         if stopped { releaseFetch(); connection.cancel(); return }
         // A duplicate ask is answered from the cache, not opened on
         // the panel again (R91): AVPlayer HEADs then GETs, and
