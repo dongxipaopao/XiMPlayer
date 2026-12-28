@@ -223,6 +223,11 @@ struct MobilePlayerView: View {
             if videoFill != .fit { videoFill = .fit }
         }
         .onAppear {
+            // R95: every full-screen open starts Fit (R41's intent;
+            // the channel-id change alone missed the first open, so
+            // a persisted Fill from an earlier pinch cropped a
+            // cached film's full screen — 没法看, 2026-12-28).
+            if !inline, videoFill != .fit { videoFill = .fit }
             clock.attach(session.player)
             speed = session.player.defaultRate
             nowPlaying.start(session)

@@ -851,6 +851,14 @@ import IOKit.pwr_mgt
         let liveHLS = liveSourceKey != nil && url.pathExtension.lowercased() == "m3u8"
             && (failure == nil || Self.cannotOpen(failure) || Self.refusedContent(failure)
                 || Self.networkFailure(failure))
+        // R95: a cached HLS film (loopback .m3u8 from the download
+        // library) AVPlayer cannot open gets the same repackaged
+        // retry. It was excluded by the live-only condition, so a
+        // film that downloaded complete (1.07 GB, 2026-12-28) then
+        // failed to play from cache at all.
+        let cachedHLS = savedDownload && url.pathExtension.lowercased() == "m3u8"
+            && (failure == nil || Self.cannotOpen(failure) || Self.refusedContent(failure)
+                || Self.unsupportedFormat(failure))
         // R89: never for a refusal (401/403/404/410). The repackager
         // fetching the same credentialed address cannot talk a panel
         // out of refusing it; it only spent the account's one
@@ -858,7 +866,7 @@ import IOKit.pwr_mgt
         // spaced reconnect that can. A format refusal ('fmt?'), a
         // cannot-open with no refusal behind it, and no picture keep
         // the repackaged retry as before.
-        guard !liveRemuxRetried, Self.unsupportedFormat(failure) || liveHLS,
+        guard !liveRemuxRetried, Self.unsupportedFormat(failure) || liveHLS || cachedHLS,
               !Self.refusedLink(failure, log: item?.errorLog()),
               !Remux.isRemuxed(url), ["http", "https"].contains(url.scheme) else { return false }
         liveRemuxRetried = true
@@ -903,8 +911,12 @@ import IOKit.pwr_mgt
         // R89: as with live, never for a refusal — the repackager
         // fetching the same refused movie address beside the failed
         // item only spent the panel's one connection again.
+        // R95: a cached file (file://) is included — it was the
+        // one address this fallback refused, so a downloaded film
+        // whose container/codec AVPlayer cannot open failed from
+        // cache while the same film online would be repackaged.
         guard !fileRemuxRetried, !isLive, !Remux.isRemuxed(url),
-              ["http", "https"].contains(url.scheme ?? ""),
+              ["http", "https", "file"].contains(url.scheme ?? ""),
               url.pathExtension.lowercased() != "m3u8",
               !Self.refusedLink(failure, log: item?.errorLog()),
               Self.unsupportedFormat(failure) || Self.refusedContent(failure)
@@ -918,8 +930,9 @@ import IOKit.pwr_mgt
         preparation = Task { [weak self] in
             var remuxed: URL?
             do {
-                let source = try await Remux.httpSource(url, headers: channel.headers,
-                                                        singleConnection: self?.isPanelVOD(channel) ?? false)
+                let source = url.isFileURL ? try Remux.fileSource(url)
+                    : try await Remux.httpSource(url, headers: channel.headers,
+                                                 singleConnection: self?.isPanelVOD(channel) ?? false)
                 remuxed = try await Self.remux(source, channel: channel)
             } catch {
                 if !Task.isCancelled { Diagnostics.shared.record(.info, "player", "file not repackaged \(Self.describe(error))") }
