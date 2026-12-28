@@ -2016,12 +2016,15 @@ import IOKit.pwr_mgt
                 guard let self, self.generation == active, self.item === item, item.status == .readyToPlay,
                       !self.liveReconnectPending else { return }
                 let video = item.tracks.filter { $0.assetTrack?.mediaType == .video }
-                let drawn = video.contains(where: { $0.isEnabled && $0.currentVideoFrameRate > 0 }) || self.pictureLayerReady
-                // The rate counts frames drawn, so it reads 0 too for a picture nothing draws (a hidden or minimized
-                // window). Only HEVC is listed without being shown; any other listed picture plays, as before #585.
+                // R93: the codec is answered before "drawn" is judged.
+                // A known-HEVC picture whose layer is ready but which
+                // draws no frame is the black screen itself (HEVC in
+                // MPEG-TS, F1 UHD 2026-12-28: listed, full bitrate,
+                // black); counting the layer accepted it for good.
                 var playsAsListed = false
                 var listedHEVC = knownHEVC
-                if !drawn, !video.isEmpty, listedHEVC == nil {
+                let frameRate = video.filter(\.isEnabled).map(\.currentVideoFrameRate).max() ?? 0
+                if frameRate == 0, !video.isEmpty, listedHEVC == nil {
                     // The codec does not change while the watch runs;
                     // asking AVFoundation for the format descriptions
                     // twice a second for a minute was pure heat (R78).
@@ -2035,6 +2038,9 @@ import IOKit.pwr_mgt
                 // torn down into the repackager after six seconds —
                 // black, then skipped. Unknown keeps watching; the codec
                 // answer lands and only then decides.
+                let drawn = SegmentedPictureWatch.frameDrawn(frameRate: Double(frameRate),
+                                                             layerReady: self.pictureLayerReady,
+                                                             listedHEVC: listedHEVC)
                 if !drawn { playsAsListed = listedHEVC != true }
                 guard self.generation == active, self.item === item else { return }
                 // The first frames of a 4K stream land seconds after its sound starts; only a long wait with sound
@@ -2050,7 +2056,8 @@ import IOKit.pwr_mgt
                 // Only a playlist can be repackaged; a plain file mustn't be read whole to find that out.
                 let playback = item.accessLog()?.events.last?.playbackType ?? ""
                 guard ["VOD", "LIVE"].contains(playback) || url.absoluteString.lowercased().contains("m3u8") else { continue }
-                self.repackageSegments(item, channel: channel, url: url, generation: active)
+                Diagnostics.shared.record(.warning, "player", "hevc listed, no drawn frame (layerReady=\(self.pictureLayerReady)); repackaging host=\(url.host() ?? "-")")
+                self.repackageSegments(item, channel: channel, url: url, generation: active, listedHEVC: listedHEVC == true)
                 return
             }
         }
@@ -2297,7 +2304,7 @@ import IOKit.pwr_mgt
         Diagnostics.shared.record(.info, "player", "picture after=\(String(format: "%.2f", Date().timeIntervalSince(openedAt)))s at=\(seconds.isFinite ? Int(seconds) : -1)s")
     }
 
-    private func repackageSegments(_ item: AVPlayerItem, channel: Channel, url: URL, generation active: UUID) {
+    private func repackageSegments(_ item: AVPlayerItem, channel: Channel, url: URL, generation active: UUID, listedHEVC: Bool = false) {
         Diagnostics.shared.record(.warning, "player", "hls plays no picture; repackaging host=\(url.host() ?? "-")")
         Remux.screenCaptured = Self.screenCaptured
         // R76: on a one-connection account (a live-list channel, a panel
@@ -2344,6 +2351,16 @@ import IOKit.pwr_mgt
                     }
                     self.loading = false
                     self.player.play()
+                }
+                // R93: a listed-HEVC stream the probe found nothing to
+                // repackage in is not MPEG-TS (fMP4 HEVC draws as it
+                // is; only its frame rate went unreported) — accept the
+                // picture instead of naming it silent and moving on.
+                if remuxed == nil, listedHEVC, let openError, Self.nothingToRepackage(openError),
+                   let self, self.generation == active, self.item === item {
+                    Diagnostics.shared.record(.info, "player", "hevc listed, nothing to repackage; picture accepted host=\(url.host() ?? "-")")
+                    self.revealPicture()
+                    return
                 }
                 // Sound with no picture and no way to repackage it: sound alone for ever was the old end of this. Wait a
                 // little more for a late first frame (a slow 4K start), then name it and try the next line.

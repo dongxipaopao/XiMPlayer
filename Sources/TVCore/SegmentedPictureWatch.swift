@@ -26,6 +26,18 @@ public struct SegmentedPictureWatch {
 
     public private(set) var played = 0
 
+    /// R93: whether a frame is really being drawn. The layer reporting
+    /// ready-for-display is not proof for a picture known to be HEVC:
+    /// HEVC in MPEG-TS (the alb4k F1 UHD channel, 2026-12-28) lists,
+    /// downloads at full bitrate and readies the layer with a black
+    /// frame, so counting the layer accepted a black screen for good
+    /// and the repackager never ran. Only the frame rate counts then;
+    /// for any other (or not yet known) codec the layer still counts,
+    /// as a covered/PiP layer reports no frame rate for a real picture.
+    public static func frameDrawn(frameRate: Double, layerReady: Bool, listedHEVC: Bool?) -> Bool {
+        frameRate > 0 || (layerReady && listedHEVC != true)
+    }
+
     public init() {}
 
     /// One check. `playing` follows the player's time control; a pause or a stall starts the count again.

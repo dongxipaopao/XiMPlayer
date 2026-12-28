@@ -73,6 +73,17 @@ import Testing
         #expect(second.played == 0)
     }
 
+    /// R93: a known-HEVC picture with a ready layer but no drawn frame
+    /// is black (HEVC in MPEG-TS), not drawn; a real frame rate wins,
+    /// and the layer still counts for other/unknown codecs.
+    @Test func aReadyLayerDoesNotCountAsDrawnForKnownHEVC() {
+        #expect(!SegmentedPictureWatch.frameDrawn(frameRate: 0, layerReady: true, listedHEVC: true))
+        #expect(SegmentedPictureWatch.frameDrawn(frameRate: 25, layerReady: true, listedHEVC: true))
+        #expect(SegmentedPictureWatch.frameDrawn(frameRate: 0, layerReady: true, listedHEVC: false))
+        #expect(SegmentedPictureWatch.frameDrawn(frameRate: 0, layerReady: true, listedHEVC: nil))
+        #expect(!SegmentedPictureWatch.frameDrawn(frameRate: 0, layerReady: false, listedHEVC: false))
+    }
+
     /// R76: a picture known to be HEVC repackages at the shorter limit
     /// (4s of sound alone, not 6); the unknown-codec wait is unchanged,
     /// and a frame on the shorter limit's last check still wins.
