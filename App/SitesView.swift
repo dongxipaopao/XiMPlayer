@@ -1864,6 +1864,9 @@ struct SiteBrowseView: View {
         }
         return "site.switcher"
     }
+    /// Bumped on every Back-to-top, so a stale retry series never steals
+    /// focus after a newer Back (R99).
+    @State private var tvBackGeneration = 0
     private func tvBackOrTop(_ proxy: ScrollViewProxy) {
         if tvFocus == tvTopFocusTarget {
             if !tvIsOutermost { tvBackOneLayer() }
@@ -1871,18 +1874,28 @@ struct SiteBrowseView: View {
         }
         withAnimation { proxy.scrollTo("site.top", anchor: .top) }
         let target = tvTopFocusTarget
+        tvBackGeneration += 1
+        let generation = tvBackGeneration
         Task { @MainActor in
             // The top row reappears as the scroll lands; focus after it
             // is back. Cleared first, so the assignment is a real focus
             // move even when the state already held the target while
-            // actual focus sat on a poster below (R78); the retry does
-            // the same, and only while the viewer has not moved focus
-            // on in the meantime.
-            try? await Task.sleep(for: .milliseconds(250))
-            tvFocus = nil
-            tvFocus = target
-            try? await Task.sleep(for: .milliseconds(350))
-            if tvFocus == target { tvFocus = nil; tvFocus = target }
+            // actual focus sat on a poster below (R78). R99: a long
+            // list (a Telegram channel after R98 pagination) takes
+            // well over the old 600ms of retries to scroll home, and
+            // the top row stays disabled while scrolled, so every
+            // early assignment silently failed and focus stayed on a
+            // poster below while the page sat at the top. Retry in
+            // steps for about two seconds; stop as soon as the viewer
+            // moves focus themselves (tvFocus leaves the target) or a
+            // newer Back supersedes this series.
+            for delay in [250, 350, 450, 600, 700] {
+                try? await Task.sleep(for: .milliseconds(delay))
+                guard generation == tvBackGeneration else { return }
+                if tvFocus != target && tvFocus != nil && delay > 250 { return }
+                tvFocus = nil
+                tvFocus = target
+            }
         }
     }
     /// The resident switch capsule above a browse branch that draws no top row of its own
