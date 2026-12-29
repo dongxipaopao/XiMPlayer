@@ -16,7 +16,8 @@ import Observation
     public private(set) var query = ""
     public private(set) var page = 1
     public private(set) var pageCount = 1
-    /// Whether the shown list has another page to append. A home page is never appended.
+    /// Whether the shown list has another page to append. A home page with categories is never
+    /// appended (it is the 推荐 row); a category-less home is converted to a list below.
     public var hasMore: Bool {
         guard case .list = request else { return false }
         return page < pageCount
@@ -138,6 +139,16 @@ import Observation
                 }
             }
             guard generation == current, !Task.isCancelled else { return }
+            // R98: a home answer with no categories but more pages is not a 推荐 row, it is
+            // page 1 of the source's only list — a Telegram channel (R51 removed its 推荐/最新
+            // chips, the list itself is newest first, pagecount 1000). It used to stay `.home`,
+            // so `hasMore` was false and `loadMore` returned at once: the channel showed its
+            // first page (about two rows) and scrolling loaded nothing (2026-12-29). Naming it
+            // the list it already is lets the last cover / footer append page 2, 3, … through
+            // the ordinary `pg` walk. A home with categories keeps `.home` untouched.
+            if request == .home, categories.isEmpty, !result.videos.isEmpty, result.pageCount > 1 {
+                self.request = .list(category: "", query: "", page: 1, filters: [:])
+            }
             var seen = Set<String>()
             let fresh = result.videos.filter { seen.insert($0.id).inserted }
             // A refresh that answers the same leaves the shown covers untouched.

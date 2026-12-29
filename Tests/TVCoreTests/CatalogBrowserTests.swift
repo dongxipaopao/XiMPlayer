@@ -111,6 +111,25 @@ private func page(_ names: [String], pageCount: Int) -> CatalogPage {
     #expect(model.videos.first?.name == "browse")
 }
 
+/// R98: a Telegram channel's home has no categories and pagecount 1000 — it is page 1 of the
+/// newest-first list, so scrolling must append page 2 instead of stopping at two rows.
+@MainActor @Test func categoryLessPagedHomeAppendsNextPages() async {
+    let model = CatalogBrowser()
+    await model.load(.home) { request in
+        #expect(request == .home)
+        return page(["newest", "older"], pageCount: 1000)
+    }
+    #expect(model.request == .list(category: "", query: "", page: 1))
+    #expect(model.hasMore)
+    await model.loadMore { request in
+        #expect(request == .list(category: "", query: "", page: 2))
+        return page(["oldest"], pageCount: 1000)
+    }
+    #expect(model.videos.map(\.id) == ["newest", "older", "oldest"])
+    #expect(model.page == 2)
+    #expect(model.hasMore)
+}
+
 private actor FetchCancellationProbe {
     var started = false
     var cancelled = false
