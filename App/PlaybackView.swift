@@ -385,6 +385,13 @@ import IOKit.pwr_mgt
     /// frozen clock with bytes still arriving is buffering, not the
     /// dead stream the stall watch reopens (`LiveReconnect.stallIsDead`).
     private var liveProgressReceived: Int64 = 0
+    /// R97: automatic pause/play nudges spent on this pictured panel
+    /// live channel since its clock last moved, and when the last one
+    /// ran — the first-frame freeze rescue (`PanelLive.FirstFrameWatch`
+    /// at the start, the pictured stall watch in `sample` after it).
+    /// Reset when the clock moves and on a reconnect.
+    private var liveFreezeNudges = 0
+    private var liveFreezeNudgeAt: ContinuousClock.Instant?
     private var liveGoodSince: ContinuousClock.Instant?
     /// The viewer (or the Sleep Timer) paused: a frozen clock is then
     /// theirs, not a stall to reconnect over.
@@ -1487,6 +1494,7 @@ import IOKit.pwr_mgt
         if played { liveOpenedAt = .now }
         loading = true; error = nil; showsPicture = false
         liveProgressPosition = nil; liveProgressAt = nil
+        liveFreezeNudges = 0; liveFreezeNudgeAt = nil
         Diagnostics.shared.record(.warning, "player",
             "live reconnect host=\(channel.url.host() ?? "-") attempt=\(liveReconnects) in=\(Int(delay))s refused=\(refused) status=\(status.map(String.init) ?? "-") elapsed=\(Int(elapsed))s played=\(played) \(failure.map(Self.describe) ?? "no picture/stall")")
         // R90: one named line, not a stack — R89 showed "waiting for
@@ -2288,7 +2296,19 @@ import IOKit.pwr_mgt
                 switch budget.tick(playing: state == .playing, waiting: state == .waitingToPlayAtSpecifiedRate, frameDrawn: drawn, trustedWithoutFrames: trusted, stallTicks: stallTicks, receivingBytes: receivingBytes, receivingLimit: panelLive ? PanelLive.receivingTicks(timeout: self.startTimeout)
                         : self.liveSourceKey != nil || self.lines.count > 1 || self.isPanelVOD(channel) ? 160 : PictureWaitBudget.receivingTicks) {
                 case .waiting: continue
-                case .reveal: self.revealPicture(); return
+                case .reveal:
+                    self.revealPicture()
+                    // R97: a drawn first frame ends this watch, but it
+                    // is not proof the picture moves — a panel live
+                    // start can freeze on that frame, and R95's early
+                    // nudge (no drawn frame) can never fire then.
+                    // Keep watching the clock itself for the start
+                    // window and do the viewer's manual pause/play
+                    // automatically if it stays frozen.
+                    if panelLive {
+                        self.watchFirstFrameMoving(item, channel: channel, url: url, generation: active)
+                    }
+                    return
                 case .failNoDrawnFrame where repackaged && budget.played < 40: continue
                 case .failNoDrawnFrame:
                     self.noPicture(channel: channel, url: url, item: item, generation: active, why: "no drawn frame after 6s of playback")
@@ -2296,6 +2316,47 @@ import IOKit.pwr_mgt
                 case .failStalled:
                     self.noPicture(channel: channel, url: url, item: item, generation: active, why: "no picture after \(budget.stalled / 4)s of buffering")
                     return
+                }
+            }
+        }
+    }
+
+    /// R97: after a panel live picture reveals, watch its clock
+    /// until it has really advanced (`PanelLive.FirstFrameWatch`):
+    /// frozen 2.5 s while playing or waiting, do the pause/play the
+    /// viewer used to do by hand (起播第一帧卡住，手动暂停再播放才
+    /// 正常, 2026-12-29), at most twice. Only once the clock moves
+    /// is the forward buffer raised to twenty seconds — raising it
+    /// on the first frame itself (R95) asked AVPlayer to build a
+    /// twenty-second buffer at the exact moment the first frame
+    /// landed, one more reason for the presentation to hold still.
+    private func watchFirstFrameMoving(_ item: AVPlayerItem, channel: Channel, url: URL, generation active: UUID) {
+        Task { [weak self] in
+            var watch = PanelLive.FirstFrameWatch()
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(250))
+                guard let self, self.generation == active, self.item === item, self.error == nil,
+                      !self.liveReconnectPending else { return }
+                let state = self.player.timeControlStatus
+                let clockActive = !self.viewerPaused && !self.editingSkip
+                    && (state == .playing || state == .waitingToPlayAtSpecifiedRate)
+                switch watch.tick(position: item.currentTime().seconds, active: clockActive) {
+                case .waiting: continue
+                case .moving:
+                    if item.preferredForwardBufferDuration < 20 {
+                        item.preferredForwardBufferDuration = 20
+                    }
+                    return
+                case .expired: return
+                case .nudge:
+                    self.liveFreezeNudges += 1
+                    self.liveFreezeNudgeAt = .now
+                    Diagnostics.shared.record(.warning, "player",
+                        "panel live first frame frozen; pause/play nudge \(self.liveFreezeNudges) host=\(url.host() ?? "-")")
+                    self.player.pause()
+                    try? await Task.sleep(for: .milliseconds(350))
+                    guard self.generation == active, self.item === item, !self.viewerPaused else { return }
+                    self.player.play()
                 }
             }
         }
@@ -2387,7 +2448,12 @@ import IOKit.pwr_mgt
         // R78: the picture is up; a panel title gets its on-demand
         // forward buffer back for stall protection (the short start
         // buffer only held the first picture's wait down).
-        if let playing, isPanelVOD(playing) || isPanelLive(playing), let item {
+        // R97: a panel live channel is excepted — its buffer is
+        // raised once its clock has really advanced
+        // (`watchFirstFrameMoving`, and the stall watch in `sample`
+        // as the backstop), not on the first frame, where asking
+        // for twenty seconds ahead could hold that frame still.
+        if let playing, isPanelVOD(playing), let item {
             item.preferredForwardBufferDuration = 20
         }
         if player.timeControlStatus == .playing { buffering = false }
@@ -2749,10 +2815,28 @@ import IOKit.pwr_mgt
                 $0.assetTrack?.mediaType == .video && $0.isEnabled && $0.currentVideoFrameRate > 0
             }
             let moved = liveProgressPosition.map { position > $0 + 0.5 || position < $0 - 1 } ?? true
-            if position.isFinite, moved || drawing {
+            // R97: for a panel channel, *playing* with a frame rate
+            // above zero is not proof the picture moves — a frozen
+            // first frame reports both, and resetting the freeze
+            // clock on it every sample meant the stall watch could
+            // never fire and only the viewer's manual pause/play
+            // woke the picture (2026-12-29). Only the clock moving
+            // resets it. An ordinary live line keeps the old signal.
+            let panelLiveNow = playing.map(isPanelLive) == true
+            let panelNow = panelLiveNow || playing.map(isPanelVOD) == true
+            if position.isFinite, moved || (drawing && !panelNow) {
                 liveProgressPosition = position
                 liveProgressAt = .now
                 liveProgressReceived = next.received
+                if moved {
+                    liveFreezeNudges = 0; liveFreezeNudgeAt = nil
+                    // The clock moves: the panel live buffer raise
+                    // deferred at the reveal (R97) lands now, if the
+                    // first-frame watch did not already raise it.
+                    if panelLiveNow, item.preferredForwardBufferDuration < 20 {
+                        item.preferredForwardBufferDuration = 20
+                    }
+                }
                 if liveGoodSince == nil { liveGoodSince = .now }
                 else if let good = liveGoodSince, good.duration(to: .now) > .seconds(60) {
                     liveReconnects = 0; liveGoodSince = nil; liveOpenedAt = .now
@@ -2761,7 +2845,8 @@ import IOKit.pwr_mgt
                       LiveReconnect.stallIsDead(
                           frozenSeconds: Self.seconds(since.duration(to: .now)),
                           receivedAtFreeze: liveProgressReceived,
-                          receivedNow: next.received, httpStatus: next.httpStatus),
+                          receivedNow: next.received, httpStatus: next.httpStatus,
+                          presentationFrozenAfterNudge: panelLiveNow && liveFreezeNudges > 0),
                       let current = playing ?? (lines.indices.contains(line) ? lines[line] : nil) {
                 Diagnostics.shared.record(.warning, "player",
                     "panel stall host=\(next.host ?? "-") received=\(next.received) speed=\(Int(next.bytesPerSecond ?? -1)) status=\(next.httpStatus.map(String.init) ?? "-"); reopening the same line")
@@ -2773,6 +2858,33 @@ import IOKit.pwr_mgt
                 errorSymbol = "play.slash.fill"
                 error = L10n.text("This media cannot be played. Try another channel or source.")
                 return true
+            }
+        }
+        // R97: a pictured panel live clock frozen past the start
+        // window (or through a reveal the first-frame watch did not
+        // cover) gets the same automatic pause/play, spaced, at most
+        // twice since the clock last moved; still frozen at ten
+        // seconds, the stall watch above reopens the line even with
+        // bytes arriving. The viewer's pause is never nudged over.
+        if let playing, isPanelLive(playing), showsPicture, error == nil,
+           !liveReconnectPending, !viewerPaused, !editingSkip,
+           item.status == .readyToPlay, player.currentItem === item,
+           player.timeControlStatus == .playing
+               || player.timeControlStatus == .waitingToPlayAtSpecifiedRate,
+           let since = liveProgressAt,
+           Self.seconds(since.duration(to: .now)) >= 3,
+           liveFreezeNudges < PanelLive.FirstFrameWatch.maxFreezeNudges,
+           liveFreezeNudgeAt.map({ Self.seconds($0.duration(to: .now)) >= 3 }) ?? true {
+            liveFreezeNudges += 1
+            liveFreezeNudgeAt = .now
+            Diagnostics.shared.record(.warning, "player",
+                "panel live clock frozen; pause/play nudge \(liveFreezeNudges) host=\(next.host ?? "-")")
+            player.pause()
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .milliseconds(350))
+                guard let self, self.generation == activeGeneration,
+                      self.player.currentItem === item, !self.viewerPaused else { return }
+                self.player.play()
             }
         }
         if reopenIfSilent(item, received: next.received, channel: channel, url: url, generation: activeGeneration) { return false }

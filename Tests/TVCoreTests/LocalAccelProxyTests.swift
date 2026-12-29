@@ -525,4 +525,50 @@ struct LocalAccelProxyTests {
         #expect(PanelLive.forwardBuffer(panelLive: false) == nil)
         #expect(PanelLive.receivingTicks(timeout: 20) == 80)
     }
+
+    /// R97: a panel live start that draws its first frame and
+    /// freezes on it. The old watches all ended on that frame and
+    /// the stall clock reset on *playing* + frame rate, so only a
+    /// manual pause/play woke it. The first-frame watch judges the
+    /// clock alone: frozen 2.5 s nudges, at most twice; a moving
+    /// clock ends it; the viewer's pause spends nothing; and a
+    /// clock still frozen at ten seconds after a nudge is dead
+    /// even with bytes arriving, while an un-nudged freeze with
+    /// bytes arriving is still just buffering (R90).
+    @Test func firstFrameFreezeIsNudgedOnTheClockAlone() {
+        var frozen = PanelLive.FirstFrameWatch()
+        var outcomes: [PanelLive.FirstFrameWatch.Outcome] = []
+        for _ in 0..<40 { outcomes.append(frozen.tick(position: 100, active: true)) }
+        #expect(outcomes.filter { $0 == .nudge }.count == 2)
+        #expect(outcomes.firstIndex(of: .nudge) == 9)
+        #expect(frozen.nudges == 2)
+
+        var moving = PanelLive.FirstFrameWatch()
+        var last = PanelLive.FirstFrameWatch.Outcome.waiting
+        for tick in 0..<20 { last = moving.tick(position: 100 + Double(tick) * 0.25, active: true) }
+        #expect(last == .moving)
+        #expect(moving.nudges == 0)
+
+        var viewerPaused = PanelLive.FirstFrameWatch()
+        for _ in 0..<40 { _ = viewerPaused.tick(position: 100, active: false) }
+        #expect(viewerPaused.nudges == 0)
+
+        // Advance, freeze, advance again: the freeze budget restarts
+        // and no nudge is spent on a picture that moves.
+        var hiccup = PanelLive.FirstFrameWatch()
+        for tick in 0..<8 { _ = hiccup.tick(position: 100 + Double(tick) * 0.25, active: true) }
+        for _ in 0..<6 { _ = hiccup.tick(position: 102, active: true) }
+        #expect(hiccup.tick(position: 103.5, active: true) == .moving)
+        #expect(hiccup.nudges == 0)
+
+        #expect(LiveReconnect.stallIsDead(frozenSeconds: 10, receivedAtFreeze: 100,
+                                          receivedNow: 5_000_000, httpStatus: nil,
+                                          presentationFrozenAfterNudge: true))
+        #expect(!LiveReconnect.stallIsDead(frozenSeconds: 10, receivedAtFreeze: 100,
+                                           receivedNow: 5_000_000, httpStatus: nil,
+                                           presentationFrozenAfterNudge: false))
+        #expect(!LiveReconnect.stallIsDead(frozenSeconds: 9, receivedAtFreeze: 100,
+                                           receivedNow: 5_000_000, httpStatus: nil,
+                                           presentationFrozenAfterNudge: true))
+    }
 }

@@ -386,8 +386,19 @@ public enum LiveReconnect {
     /// panel is feeding it: wait. No new bytes, or the panel refusing
     /// the segment (401/403…), is the dead stream R89 meant to catch.
     public static func stallIsDead(frozenSeconds: TimeInterval, receivedAtFreeze: Int64,
-                                   receivedNow: Int64, httpStatus: Int?) -> Bool {
+                                   receivedNow: Int64, httpStatus: Int?,
+                                   presentationFrozenAfterNudge: Bool = false) -> Bool {
         guard frozenSeconds >= stallSeconds else { return false }
+        // R97: a panel live picture whose clock stayed frozen through
+        // the automatic pause/play nudge (the viewer's manual one,
+        // done by the player) is a stuck presentation, not buffering:
+        // bytes arriving behind a frame that never moves for ten
+        // seconds do not revive it, so the same line is reopened
+        // spaced instead of holding the frozen first frame for good
+        // (起播第一帧卡住，手动暂停再播放才正常, 2026-12-29). Without
+        // a nudge having been tried, bytes arriving still mean wait
+        // (R90), and panel VOD never sets this.
+        if presentationFrozenAfterNudge { return true }
         return receivedNow <= receivedAtFreeze || isRefusedStatus(httpStatus)
     }
 }
@@ -740,6 +751,90 @@ public enum PanelLive {
     /// fixed forty seconds that held BBC 1 HD past it.
     public static func receivingTicks(timeout: TimeInterval) -> Int {
         max(20, Int(timeout) * 4)
+    }
+
+    /// R97: the first frame is not proof the picture is moving.
+    /// Every start watch used to end on it: `PictureWaitBudget`
+    /// reveals on a drawn frame and `watchPicture` returns, the
+    /// segmented watch accepts, and R95's early nudge required *no*
+    /// drawn frame — so a panel live start that drew one frame and
+    /// froze on it (起播第一帧卡住，手动暂停再播放才正常,
+    /// 2026-12-29) was watched by nothing that could wake it. The
+    /// pictured stall watch could not either: it reset its freeze
+    /// clock whenever the player said *playing* with a frame rate
+    /// above zero, which a frozen first frame still reports. This
+    /// watch runs after the reveal, on the presentation clock
+    /// alone: the clock must actually advance. Frozen for
+    /// `freezeNudgeTicks` quarter-seconds while playing or waiting
+    /// (never while the viewer paused), it asks for the viewer's
+    /// manual pause/play automatically, at most `maxFreezeNudges`
+    /// times spaced by the same wait; three seconds of real clock
+    /// advance ends it as moving, and twenty seconds ends it either
+    /// way, leaving the pictured stall watch (which now also
+    /// counts a frozen clock, nudge or not) to reopen the line.
+    /// Pure state, so tests drive it without a player.
+    public struct FirstFrameWatch {
+        public enum Outcome: Equatable, Sendable {
+            /// Nothing decided: keep watching.
+            case waiting
+            /// The clock advanced for real: the picture is moving.
+            case moving
+            /// Frozen long enough: pause/play once, automatically.
+            case nudge
+            /// The start window is over; the stall watch owns it now.
+            case expired
+        }
+        /// 10 x 250ms = 2.5s frozen before the automatic nudge.
+        public static let freezeNudgeTicks = 10
+        public static let maxFreezeNudges = 2
+        /// 80 x 250ms = 20s of start window.
+        public static let windowTicks = 80
+        /// Seconds of clock advance that prove the picture moves.
+        public static let movingSeconds = 3.0
+
+        public private(set) var nudges = 0
+        private var ticks = 0
+        private var frozenTicks = 0
+        private var firstPosition: Double?
+        private var anchor: Double?
+
+        public init() {}
+
+        /// Whether the clock moved enough to count as advancing
+        /// (the pictured stall watch's own thresholds).
+        public static func clockAdvanced(from: Double, to: Double) -> Bool {
+            to > from + 0.5 || to < from - 1
+        }
+
+        /// One quarter-second tick. `position` is the item's clock;
+        /// `active` is playing-or-waiting and not viewer-paused. An
+        /// inactive tick spends no freeze budget and re-anchors, so
+        /// the viewer's own pause is never nudged over.
+        public mutating func tick(position: Double?, active: Bool) -> Outcome {
+            ticks += 1
+            guard let position, position.isFinite else {
+                return ticks >= Self.windowTicks ? .expired : .waiting
+            }
+            if firstPosition == nil { firstPosition = position }
+            if anchor == nil { anchor = position }
+            guard active else {
+                anchor = position; frozenTicks = 0
+                return ticks >= Self.windowTicks ? .expired : .waiting
+            }
+            if let firstPosition, position - firstPosition >= Self.movingSeconds {
+                return .moving
+            }
+            if let anchor, Self.clockAdvanced(from: anchor, to: position) {
+                self.anchor = position; frozenTicks = 0
+            } else {
+                frozenTicks += 1
+                if frozenTicks >= Self.freezeNudgeTicks, nudges < Self.maxFreezeNudges {
+                    nudges += 1; frozenTicks = 0
+                    return .nudge
+                }
+            }
+            return ticks >= Self.windowTicks ? .expired : .waiting
+        }
     }
 }
 
