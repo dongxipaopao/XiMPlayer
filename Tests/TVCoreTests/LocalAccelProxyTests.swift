@@ -113,7 +113,7 @@ struct LocalAccelProxyTests {
         #expect(LivePlayback.forwardBufferDuration(live: true, localProxy: true) == nil)
         #expect(!LivePlayback.waitsToMinimizeStalling(live: true))
         #expect(LivePlayback.waitsToMinimizeStalling(live: false))
-        #expect(LivePlayback.forwardBufferDuration(live: false, localProxy: false) == 20)
+        #expect(LivePlayback.forwardBufferDuration(live: false, localProxy: false) == 6) // R100 start buffer, raised once moving
         #expect(LivePlayback.forwardBufferDuration(live: false, localProxy: true) == nil)
     }
 
@@ -239,7 +239,7 @@ struct LocalAccelProxyTests {
     @Test func panelTitleStartsLikeLive() {
         #expect(IPTVVODPlayback.waitsToMinimizeStalling(panelVOD: true))
         #expect(IPTVVODPlayback.waitsToMinimizeStalling(panelVOD: false))
-        #expect(IPTVVODPlayback.startForwardBuffer(panelVOD: true) == nil)
+        #expect(IPTVVODPlayback.startForwardBuffer(panelVOD: true) == 6) // R100
         #expect(IPTVVODPlayback.startForwardBuffer(panelVOD: false) == nil)
     }
 

@@ -1465,7 +1465,14 @@ import IOKit.pwr_mgt
         // reconnect, and the channel looped for ever (2026-12-28
         // log: picture after=0.53s, received=0, played=true).
         let played = (showsPicture && transfer.received > 0)
-            || (hasTimeline && isPanelVOD(channel) && transfer.received > 0)
+            || (isPanelVOD(channel) && transfer.received > 0)
+            // R100: a panel title that was loading with speed and
+            // then errored (有速度加载一会就报错, 2026-12-30) had
+            // received bytes but no picture yet, and a slow start
+            // past the twenty-second budget judged it instead of
+            // reconnecting. Bytes arriving prove the panel was
+            // feeding it: it takes the spaced reconnect (bounded
+            // by the attempt cap), not the start budget.
         let elapsed = liveOpenedAt.map { Self.seconds($0.duration(to: .now)) } ?? 0
         let status = effectiveHTTPStatus
         let refused = LiveReconnect.isRefusedStatus(status)
@@ -2305,9 +2312,6 @@ import IOKit.pwr_mgt
                     // Keep watching the clock itself for the start
                     // window and do the viewer's manual pause/play
                     // automatically if it stays frozen.
-                    if panelLive {
-                        self.watchFirstFrameMoving(item, channel: channel, url: url, generation: active)
-                    }
                     return
                 case .failNoDrawnFrame where repackaged && budget.played < 40: continue
                 case .failNoDrawnFrame:
@@ -2330,7 +2334,7 @@ import IOKit.pwr_mgt
     /// on the first frame itself (R95) asked AVPlayer to build a
     /// twenty-second buffer at the exact moment the first frame
     /// landed, one more reason for the presentation to hold still.
-    private func watchFirstFrameMoving(_ item: AVPlayerItem, channel: Channel, url: URL, generation active: UUID) {
+    private func watchFirstFrameMoving(_ item: AVPlayerItem, channel: Channel, url: URL, generation active: UUID, raiseBuffer: Bool) {
         Task { [weak self] in
             var watch = PanelLive.FirstFrameWatch()
             while !Task.isCancelled {
@@ -2342,17 +2346,19 @@ import IOKit.pwr_mgt
                     && (state == .playing || state == .waitingToPlayAtSpecifiedRate)
                 switch watch.tick(position: item.currentTime().seconds, active: clockActive) {
                 case .waiting: continue
-                case .moving:
-                    if item.preferredForwardBufferDuration < 20 {
+                case .moving, .expired:
+                    // R100: the twenty-second buffer is asked only
+                    // once the clock moved (or the start window ran
+                    // out playing), never on the first frame itself.
+                    if raiseBuffer, item.preferredForwardBufferDuration < 20 {
                         item.preferredForwardBufferDuration = 20
                     }
                     return
-                case .expired: return
                 case .nudge:
                     self.liveFreezeNudges += 1
                     self.liveFreezeNudgeAt = .now
                     Diagnostics.shared.record(.warning, "player",
-                        "panel live first frame frozen; pause/play nudge \(self.liveFreezeNudges) host=\(url.host() ?? "-")")
+                        "first frame frozen; pause/play nudge \(self.liveFreezeNudges) host=\(url.host() ?? "-")")
                     self.player.pause()
                     try? await Task.sleep(for: .milliseconds(350))
                     guard self.generation == active, self.item === item, !self.viewerPaused else { return }
@@ -2453,8 +2459,18 @@ import IOKit.pwr_mgt
         // (`watchFirstFrameMoving`, and the stall watch in `sample`
         // as the backstop), not on the first frame, where asking
         // for twenty seconds ahead could hold that frame still.
-        if let playing, isPanelVOD(playing), let item {
-            item.preferredForwardBufferDuration = 20
+        // R100: the first-frame clock watch runs for every pictured
+        // start, not only panel live (R97). A normal on-demand title
+        // froze on its first frame the same way and only the viewer's
+        // manual pause/play revived it (2026-12-30) — the watch was
+        // never armed for it, so it could never fire. It also raises
+        // the on-demand/panel buffer to twenty seconds once the clock
+        // moves, replacing the raise on the first frame itself.
+        if let playing, let item,
+           item.tracks.contains(where: { $0.assetTrack?.mediaType == .video && $0.isEnabled }) {
+            watchFirstFrameMoving(item, channel: playing, url: playing.url,
+                                  generation: generation,
+                                  raiseBuffer: !isLive || isPanelLive(playing))
         }
         if player.timeControlStatus == .playing { buffering = false }
         liveProgressPosition = nil; liveProgressAt = .now

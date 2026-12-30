@@ -165,12 +165,16 @@ public enum LivePlayback {
             : LocalAccelProxy.pictureStallTicks(hasFallback: hasFallback, localProxy: localProxy)
     }
 
-    /// The forward buffer asked of the item: a short three seconds for a
-    /// live edge (R76 — AVPlayer's own live buffer held the first
-    /// picture back; three seconds still rides out a segment hiccup),
-    /// 20 s for an on-demand stream not through a loopback accelerator.
+    /// The forward buffer asked of the item at the start: six seconds
+    /// live or on-demand (R76 live; R100 on-demand — asking twenty
+    /// seconds before the first frame, with the stall-minimising
+    /// wait on, held every on-demand start behind building that
+    /// buffer: 点播起播慢, 2026-12-30). An on-demand item's buffer
+    /// is raised to twenty once its clock really moves
+    /// (`watchFirstFrameMoving`), so stall protection is unchanged
+    /// once it is actually playing.
     public static func forwardBufferDuration(live: Bool, localProxy: Bool) -> TimeInterval? {
-        localProxy ? nil : live ? 6 : 20
+        localProxy ? nil : 6
     }
 }
 
@@ -288,12 +292,15 @@ public enum IPTVVODPlayback {
     /// ahead held the first picture back on a slow panel.
     public static func waitsToMinimizeStalling(panelVOD: Bool) -> Bool { true }
     public static func startForwardBuffer(panelVOD: Bool) -> TimeInterval? {
-        // R88: a panel movie keeps the system's start wait and buffer.
-        // R78's no-wait + 3 s buffer started titles into a black stall
-        // on the phone (the first picture never landed, the channel
-        // was skipped); apl-tv gives a movie the long start watchdog
-        // (40 s) and lets the player build its buffer.
-        nil
+        // R100: a panel title starts on six seconds, raised to twenty
+        // once its clock really moves (`watchFirstFrameMoving`).
+        // R88 kept the system's buffer (twenty seconds asked before
+        // the first frame) after R78's no-wait + 3 s black stall;
+        // the wait stays (R78's fault was dropping it), only the
+        // buffer asked up front shrinks, so a slow panel shows its
+        // first picture sooner instead of building twenty seconds
+        // behind the loading card (直播点播起播慢, 2026-12-30).
+        panelVOD ? 6 : nil
     }
 
     /// The next episode is not queued behind a panel title: queueing
