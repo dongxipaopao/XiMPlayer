@@ -58,12 +58,26 @@ public final class StreamCacheProgress: @unchecked Sendable {
 
 /// Chunks of one stream on disk, in the system's Caches folder: temporary, for this playing only. The folder is
 /// emptied when a stream ends and when the app starts again, and the system may take it any time.
-final class StreamDiskCache: @unchecked Sendable {
+public final class StreamDiskCache: @unchecked Sendable {
     static let root: URL = {
         let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first ?? FileManager.default.temporaryDirectory
         return base.appendingPathComponent("XiMPlayerStreamCache", isDirectory: true)
     }()
     private static let swept: Void = { try? FileManager.default.removeItem(at: root) }()
+    /// The open profile's read-ahead folder (R101): chunks are kept under the account that played
+    /// them, never in a shared pool another account could read or clear.
+    static func profileRoot(_ profileID: String) -> URL {
+        root.appendingPathComponent(DownloadLibrary.folderName(profileID), isDirectory: true)
+    }
+    /// The profile open now, as the store last selected it (the read-ahead is made off the main actor).
+    static var currentProfileID: String {
+        UserDefaults.standard.string(forKey: Profiles.currentKey) ?? Profile.mainID
+    }
+    /// Empties one profile's read-ahead, for when playback stops on a profile switch or the profile
+    /// is deleted. Other profiles' folders are untouched.
+    public static func clearReadAhead(profileID: String) {
+        try? FileManager.default.removeItem(at: profileRoot(profileID))
+    }
 
     private let directory: URL
     let limit: Int
@@ -75,7 +89,7 @@ final class StreamDiskCache: @unchecked Sendable {
     init?(limit: Int) {
         guard limit > 0 else { return nil }
         _ = Self.swept
-        directory = Self.root.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        directory = Self.profileRoot(Self.currentProfileID).appendingPathComponent(UUID().uuidString, isDirectory: true)
         do { try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true) } catch { return nil }
         self.limit = limit
     }
