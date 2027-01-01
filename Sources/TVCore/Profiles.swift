@@ -135,6 +135,10 @@ public struct Profile: Codable, Hashable, Identifiable, Sendable {
         for address in addresses where ImportedFiles.isImported(address) && !lists(address, besides: nil) {
             ImportedFiles.remove(address)
         }
+        // The deleted account's video cache, covers and read-ahead go with it; no other profile's do.
+        DownloadLibrary.shared.removeAll(forProfile: profile.id)
+        MediaCache.shared.removeAll(forProfile: profile.id)
+        StreamDiskCache.clearReadAhead(profileID: profile.id)
         defaults(for: profile).removePersistentDomain(forName: suitePrefix + profile.id)
         suites[profile.id] = nil
         if let folder = folder(for: profile) { try? FileManager.default.removeItem(at: folder) }
