@@ -2871,10 +2871,10 @@ struct PlaybackBadges: View {
     let session: PlaybackSession
     /// The controls show: only then is the playing item read.
     let active: Bool
-    var action: (() -> Void)? = nil
     /// R105: cap the row to this width, keeping its right end (the speed
     /// tag) visible; nil is the old fixed-size row (landscape/TV).
     var maxWidth: CGFloat? = nil
+    var action: (() -> Void)? = nil
     @State private var sampler = PlaybackInfoSampler()
     @State private var badges: [String] = []
 
