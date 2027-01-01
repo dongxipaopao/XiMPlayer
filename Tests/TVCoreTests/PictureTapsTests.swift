@@ -76,6 +76,14 @@ import Testing
     #expect(PictureLevel.zone(x: 100, width: 0, steps: false) == .none)
 }
 
+@Test func slowLevelSlidesAreJudgedByDistanceNotVelocity() {
+    // R104: a slow vertical slide with a little sideways drift is still a level slide.
+    #expect(PictureLevel.isVertical(movedX: 3, movedY: -12))
+    #expect(PictureLevel.isVertical(movedX: -4, movedY: 12))
+    #expect(!PictureLevel.isVertical(movedX: 30, movedY: 8))
+    #expect(!PictureLevel.isVertical(movedX: .nan, movedY: 8))
+}
+
 @Test func doubleTapsSkipTheChosenInterval() {
     var taps = PictureTaps()
     #expect(taps.tap(at: 0, in: .back, step: 30) == .toggleControls)

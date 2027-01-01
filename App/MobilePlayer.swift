@@ -402,7 +402,7 @@ struct MobilePlayerView: View {
         levelTask?.cancel(); level = nil; mountsVolume = false
     }
 
-    private var screen: UIScreen? { UIApplication.shared.appWindowScene?.screen }
+    private var screen: UIScreen? { UIApplication.shared.appWindowScene?.screen ?? UIScreen.main }
 
     /// A Bilibili list video plays: sliding up or down in the middle third moves to the next or previous video.
     private var bilibiliSteps: Bool { channel.bilibiliPart != nil && channel.bilibiliPart == store.bilibiliFeed?.playingPart }
@@ -424,6 +424,9 @@ struct MobilePlayerView: View {
 
     private func swiped(_ phase: PictureGestures.Swipe) {
         if locked, case .began = phase { return }
+        // R104: a slow slide can trip the touch-and-hold boost first (0.35 s within its movement allowance);
+        // the slide then wins and the boost ends, instead of the pan failing and the level never moving.
+        if case .began = phase, holding { endBoost() }
         switch phase {
         case .began(.list):
             listSliding = true; listMoved = 0
@@ -712,7 +715,8 @@ struct MobilePlayerView: View {
     private func held(_ phase: PictureGestures.Hold) {
         switch phase {
         case .began:
-            guard boosts, !locked, SpeedBoost.isOn(holdSpeed) else { return }
+            guard boosts, !locked, SpeedBoost.isOn(holdSpeed), !leveling, swipeStart == nil,
+                  !stepSliding, !listSliding, !channelSliding else { return }
             keyboardBoost = false
             // A new hold replaces a kept speed: it ends with the finger unless slid down again.
             let started = SpeedBoost(rate: holdSpeed)
@@ -1726,24 +1730,37 @@ private struct PictureGestures: UIViewRepresentable {
         /// Home indicator use.
         func gestureRecognizerShouldBegin(_ recognizer: UIGestureRecognizer) -> Bool {
             guard let pan = recognizer as? UIPanGestureRecognizer, let view = pan.view else { return true }
-            let velocity = pan.velocity(in: view)
-            if abs(velocity.x) > abs(velocity.y) {
+            // R104: judge direction by distance travelled, not starting velocity (a slow level slide's
+            // velocity is small and noisy), and judge the zone/edge by where the touch started, not where
+            // it has already moved to when the pan begins.
+            let moved = pan.translation(in: view)
+            let start = CGPoint(x: pan.location(in: view).x - moved.x, y: pan.location(in: view).y - moved.y)
+            if !PictureLevel.isVertical(movedX: moved.x, movedY: moved.y) {
                 // Bilibili list playing: a swipe right that starts at the left edge opens the list instead of seeking.
-                if parent?.steps == true, velocity.x > 0, pan.location(in: view).x < 36 { slide = .list; return true }
+                if parent?.steps == true, moved.x > 0, start.x < 36 { slide = .list; return true }
                 // Live: a swipe left that starts at the right edge opens the channel panel instead of seeking.
-                if parent?.channels == true, velocity.x < 0, pan.location(in: view).x > view.bounds.width - 36 { slide = .channelList; return true }
+                if parent?.channels == true, moved.x < 0, start.x > view.bounds.width - 36 { slide = .channelList; return true }
                 slide = .seek; return true
             }
-            let location = pan.location(in: view)
-            guard PictureLevel.slides(fromY: location.y, height: view.bounds.height) else { return false }
+            guard PictureLevel.slides(fromY: start.y, height: view.bounds.height) else { return false }
             // Left quarter brightness, right quarter volume, middle half steps (刷视频/频道) or nothing (R102).
-            switch PictureLevel.zone(x: location.x, width: view.bounds.width,
+            switch PictureLevel.zone(x: start.x, width: view.bounds.width,
                                      steps: parent?.steps == true || parent?.channels == true) {
             case .step: slide = .step; return true
             case .brightness: guard parent?.levels == true else { return false }; slide = .brightness; return true
             case .volume: guard parent?.levels == true else { return false }; slide = .volume; return true
             case .none: return false
             }
+        }
+
+        /// R104: the pan and the touch-and-hold may both begin; whichever the finger turns into wins in
+        /// `swiped`/`held` above. Without this, a slow slide that first trips the hold (0.35 s) makes the
+        /// pan fail outright, so brightness/volume slides did nothing on the device.
+        func gestureRecognizer(_ recognizer: UIGestureRecognizer,
+                               shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
+            let kinds = [recognizer, other]
+            return kinds.contains { $0 is UIPanGestureRecognizer }
+                && kinds.contains { $0 is UILongPressGestureRecognizer || $0 is UIPinchGestureRecognizer }
         }
     }
 }

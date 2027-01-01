@@ -359,8 +359,30 @@ struct MusicVolumeSlider: View {
 
     /// The system slider inside the hidden volume view, once it exists.
     @MainActor final class SystemSlider {
-        weak var slider: UISlider?
-        func set(_ value: Double) { slider?.setValue(Float(value), animated: false); slider?.sendActions(for: .valueChanged) }
+        weak var slider: UISlider? {
+            didSet { if let pending { apply(pending); self.pending = nil } }
+        }
+        /// R104: a value asked for before MPVolumeView has built its slider (it only mounts around a
+        /// volume slide, and its slider appears on layout, not at creation) is kept and applied the
+        /// moment the slider is found, instead of being silently dropped so the volume never moved.
+        private var pending: Double?
+        func set(_ value: Double) {
+            if slider == nil { pending = value } else { apply(value) }
+        }
+        private func apply(_ value: Double) {
+            slider?.setValue(Float(value), animated: false); slider?.sendActions(for: .valueChanged)
+        }
+        /// Find the slider wherever MPVolumeView put it, after forcing the layout that creates it.
+        func capture(from view: MPVolumeView) {
+            guard slider == nil else { return }
+            view.layoutIfNeeded()
+            func find(_ view: UIView) -> UISlider? {
+                if let slider = view as? UISlider { return slider }
+                for sub in view.subviews { if let found = find(sub) { return found } }
+                return nil
+            }
+            slider = find(view)
+        }
     }
 
     /// Also carries the player's slides up and down for the volume.
@@ -368,11 +390,11 @@ struct MusicVolumeSlider: View {
         let system: SystemSlider
         func makeUIView(context: Context) -> MPVolumeView {
             let view = MPVolumeView(frame: CGRect(x: 0, y: 0, width: 1, height: 1))
-            system.slider = view.subviews.compactMap { $0 as? UISlider }.first
+            system.capture(from: view)
             return view
         }
         func updateUIView(_ view: MPVolumeView, context: Context) {
-            if system.slider == nil { system.slider = view.subviews.compactMap { $0 as? UISlider }.first }
+            system.capture(from: view)
         }
     }
 }

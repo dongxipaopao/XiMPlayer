@@ -155,6 +155,15 @@ public enum PictureLevel {
         return steps ? .step : .none
     }
 
+    /// Whether a slide that has moved this far is up-or-down rather than sideways (R104). Judged by the
+    /// distance actually travelled, not the velocity when the pan begins: a slow brightness/volume slide
+    /// starts with a small, noisy velocity whose sideways part can win, and the slide was taken for a seek
+    /// (or nothing) so the level never moved on the device.
+    public static func isVertical(movedX x: Double, movedY y: Double) -> Bool {
+        guard x.isFinite, y.isFinite else { return false }
+        return abs(y) >= abs(x)
+    }
+
     public static func value(from start: Double, moved y: Double, height: Double) -> Double {
         guard height > 0, start.isFinite, y.isFinite else { return start }
         return min(max(0, start - y / (height * 0.75)), 1)
