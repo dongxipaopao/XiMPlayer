@@ -27,9 +27,12 @@ public struct Profile: Codable, Hashable, Identifiable, Sendable {
     public func accepts(_ pin: String) -> Bool { hasPIN && pinHash == Self.hash(pin, salt: pinSalt ?? "") }
 
     public var isMain: Bool { id == Self.mainID }
+    /// Display name everywhere a profile is named (account list, switching, settings, Move to):
+    /// a password-protected （加密） profile carries a 🔒 after its name. Display only — `name` is untouched.
     public var title: String {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? L10n.text(isMain ? "Main Profile" : "Profile") : trimmed
+        let base = trimmed.isEmpty ? L10n.text(isMain ? "Main Profile" : "Profile") : trimmed
+        return hasPIN ? base + " 🔒" : base
     }
 }
 
