@@ -12,6 +12,7 @@ struct DownloadsView: View {
     private var openSection = SectionOpener()
     @Environment(Store.self) private var store
     @State private var action: CachedShowAction?
+    @State private var moveFailure: String?
     /// Videos or songs, once there are songs; videos first unless only songs are saved.
     @State private var kind = Kind.videos
     /// How the downloaded shows are listed, and 倒序 (#653): the other way round.
@@ -49,6 +50,7 @@ struct DownloadsView: View {
         }
         #endif
         .cachedShowAction($action)
+        .moveCacheFailureAlert($moveFailure)
     }
 
     /// Songs are saved apart, in Music; this page leads there too.
@@ -106,6 +108,7 @@ struct DownloadsView: View {
             if let first = show.items.first {
                 Button(L10n.text("Cache More"), systemImage: "arrow.down.circle") { action = .more(first) }
             }
+            MoveCacheMenu(items: show.items, failure: $moveFailure)
             Button(L10n.text("Delete Cached Items"), systemImage: "trash", role: .destructive) { action = .remove(show) }
         }
     }
@@ -447,13 +450,17 @@ private struct QueueRow: View {
     let rate: Double?
     let position: Int?
     @Environment(Store.self) private var store
+    @State private var moveFailure: String?
     private var library: DownloadLibrary { .shared }
     var body: some View {
-        #if os(macOS)
-        macRow.contextMenu { menu }
-        #else
-        regularRow.contextMenu { menu }
-        #endif
+        Group {
+            #if os(macOS)
+            macRow.contextMenu { menu }
+            #else
+            regularRow.contextMenu { menu }
+            #endif
+        }
+        .moveCacheFailureAlert($moveFailure)
     }
 
     /// Plays what is cached so far and fetches the rest as it goes, while the caching carries on (#1264).
@@ -469,6 +476,7 @@ private struct QueueRow: View {
         if item.status == .queued, (position ?? 1) > 1 {
             Button(L10n.text("Cache Next"), systemImage: "arrow.up.to.line") { library.prioritize(item.id) }
         }
+        MoveCacheMenu(items: [item], failure: $moveFailure)
         Button(L10n.text("Cancel Caching"), systemImage: "xmark", role: .destructive) { library.remove([item.id]) }
     }
 
@@ -853,6 +861,7 @@ struct DownloadShowPage: View {
     @Environment(\.dismiss) private var dismiss
     @AppStorage("downloads.episodesReversed") private var reversed = false
     @State private var action: CachedShowAction?
+    @State private var moveFailure: String?
     @State private var coverAspect: CGFloat?
     private var library: DownloadLibrary { .shared }
     private var artwork: DownloadArtwork { .shared }
@@ -868,6 +877,7 @@ struct DownloadShowPage: View {
         .onChange(of: show == nil) { _, gone in if gone { dismiss() } }
         .task { if let show { await artwork.load([show]) } }
         .cachedShowAction($action)
+        .moveCacheFailureAlert($moveFailure)
     }
 
     private func content(_ show: DownloadShow) -> some View {
@@ -969,6 +979,7 @@ struct DownloadShowPage: View {
         .accessibilityValue(progress ?? "")
         .accessibilityIdentifier("downloads.play." + item.source.episodeID)
         .contextMenu {
+            MoveCacheMenu(items: [item], failure: $moveFailure)
             Button(L10n.text("Delete from Cache"), systemImage: "trash", role: .destructive) { library.remove([item.id]) }
         }
     }
@@ -979,6 +990,47 @@ private extension DownloadWatchProgress {
         if completed { return L10n.text("Finished · Watch again") }
         let time = EpisodeSkipSettings.formatTime(position)
         return L10n.text("Watched to %@", duration > 0 ? time + " / " + EpisodeSkipSettings.formatTime(duration) : time)
+    }
+}
+
+
+/// "Move to → account" submenu for a cached file (R102): every local account, the current one
+/// marked and disabled. Shared by the show card, episode tile and queue row, so iOS long-press
+/// and tvOS focus long-press offer the same move.
+private struct MoveCacheMenu: View {
+    let items: [DownloadItem]
+    @Binding var failure: String?
+    var body: some View {
+        Menu {
+            ForEach(Profiles.shared.all) { profile in
+                Button {
+                    do { try DownloadLibrary.shared.move(items.map(\.id), toProfile: profile.id) }
+                    catch let error as DownloadMoveError { failure = error.message }
+                    catch { failure = error.localizedDescription }
+                } label: {
+                    if profile.id == DownloadLibrary.shared.profileID {
+                        Label(L10n.text("%@ (current account)", profile.title), systemImage: "checkmark")
+                    } else {
+                        Label(profile.title, systemImage: "person.crop.circle")
+                    }
+                }
+                .disabled(profile.id == DownloadLibrary.shared.profileID)
+            }
+            if Profiles.shared.all.count < 2 {
+                Button(L10n.text("No other accounts")) {}.disabled(true)
+            }
+        } label: {
+            Label(L10n.text("Move to"), systemImage: "arrow.right.circle")
+        }
+    }
+}
+
+private extension View {
+    func moveCacheFailureAlert(_ failure: Binding<String?>) -> some View {
+        alert(failure.wrappedValue ?? "", isPresented: Binding(get: { failure.wrappedValue != nil },
+                                                               set: { if !$0 { failure.wrappedValue = nil } })) {
+            Button(L10n.text("OK"), role: .cancel) {}
+        }
     }
 }
 

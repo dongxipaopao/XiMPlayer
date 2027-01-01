@@ -113,6 +113,22 @@ public struct DownloadItem: Codable, Identifiable, Hashable, Sendable {
     }
 }
 
+/// Why moving a cached video to another account was refused; nothing is moved or deleted on any of these.
+public enum DownloadMoveError: Error, Equatable, Sendable {
+    case notFound, sameProfile, unknownProfile, duplicate, missingFile, active, failed(String)
+    public var message: String {
+        switch self {
+        case .notFound: L10n.text("This cached video is no longer on this device.")
+        case .sameProfile: L10n.text("This cache already belongs to the current account.")
+        case .unknownProfile: L10n.text("That account no longer exists.")
+        case .duplicate: L10n.text("The other account already has this episode cached. Nothing was moved.")
+        case .missingFile: L10n.text("The cached file is missing. Nothing was moved.")
+        case .active: L10n.text("Pause caching before moving this cache to another account.")
+        case .failed(let reason): L10n.text("Could not move this cache: %@", reason)
+        }
+    }
+}
+
 /// Downloaded episodes and the queue that fetches them. A fixed number of downloads run at once
 /// (`simultaneous`); the rest wait in order. Progress survives pausing, quitting and expired links:
 /// each download keeps its finished pieces on disk and resolves the episode again when needed.
@@ -281,6 +297,62 @@ public struct DownloadItem: Codable, Identifiable, Hashable, Sendable {
         }
         allItems.removeAll { item in mine.contains { $0.id == item.id } }
         save(); schedule()
+        Task { await measure() }
+    }
+
+
+    /// Moves cached videos to another account (R102): folders first (including a main-profile legacy
+    /// `Downloads/<id>` folder), then ownership and the index, all-or-nothing. Any refusal or failure
+    /// rolls files and index back, so the original cache is never lost or half-moved. The target having
+    /// the same episode cancels the move instead of overwriting. Watch progress follows the item,
+    /// re-keyed to the target (the target's own checkpoint wins if it somehow has one); covers are not
+    /// moved, the target re-fetches them under its own MediaCache namespace.
+    public func move(_ ids: [String], toProfile targetID: String, validProfileIDs: [String]? = nil) throws {
+        let valid = validProfileIDs ?? Profiles.shared.all.map(\.id)
+        guard targetID != profileID else { throw DownloadMoveError.sameProfile }
+        guard valid.contains(targetID) else { throw DownloadMoveError.unknownProfile }
+        let moving = ids.compactMap { id in allItems.first { $0.id == id && $0.ownerID == profileID } }
+        guard moving.count == Set(ids).count, !moving.isEmpty else { throw DownloadMoveError.notFound }
+        guard moving.allSatisfy({ !$0.isActive }) else { throw DownloadMoveError.active }
+        let keys = moving.map(\.source.key)
+        guard Set(keys).count == keys.count,
+              !allItems.contains(where: { $0.ownerID == targetID && keys.contains($0.source.key) })
+        else { throw DownloadMoveError.duplicate }
+        let fm = FileManager.default
+        var plan: [(item: DownloadItem, from: URL, to: URL, hadFolder: Bool)] = []
+        for item in moving {
+            let from = folder(for: item)
+            let to = root.appending(path: Self.folderName(targetID)).appending(path: item.id)
+            let hadFolder = fm.fileExists(atPath: from.path)
+            if item.status == .completed, !hasMedia(item) { throw DownloadMoveError.missingFile }
+            if fm.fileExists(atPath: to.path) { throw DownloadMoveError.duplicate }
+            plan.append((item, from, to, hadFolder))
+        }
+        var movedFolders: [(from: URL, to: URL)] = []
+        let original = allItems
+        do {
+            for entry in plan where entry.hadFolder {
+                try fm.createDirectory(at: entry.to.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try fm.moveItem(at: entry.from, to: entry.to)
+                movedFolders.append((entry.from, entry.to))
+            }
+            for entry in plan {
+                update(entry.item.id) { item in
+                    let progress = item.watchProgress?[targetID] ?? item.watchProgress?[entry.item.ownerID]
+                    item.ownerProfileID = targetID
+                    item.watchProgress = progress.map { [targetID: $0] }
+                }
+            }
+            try saveThrowing()
+        } catch {
+            allItems = original
+            for entry in movedFolders.reversed() { try? fm.moveItem(at: entry.to, to: entry.from) }
+            try? saveThrowing()
+            if let moveError = error as? DownloadMoveError { throw moveError }
+            throw DownloadMoveError.failed(error.localizedDescription)
+        }
+        rates = rates.filter { item(id: $0.key) != nil }
+        schedule()
         Task { await measure() }
     }
 
@@ -580,11 +652,12 @@ public struct DownloadItem: Codable, Identifiable, Hashable, Sendable {
         }
     }
 
-    private func save() {
+    private func save() { try? saveThrowing() }
+    private func saveThrowing() throws {
         savedAt = Date()
-        guard let data = try? JSONEncoder().encode(allItems) else { return }
+        let data = try JSONEncoder().encode(allItems)
         // The folder itself may have been deleted in Finder.
-        try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        try? data.write(to: index, options: .atomic)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        try data.write(to: index, options: .atomic)
     }
 }

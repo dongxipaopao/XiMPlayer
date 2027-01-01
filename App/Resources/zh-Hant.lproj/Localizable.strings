@@ -19,3 +19,12 @@
 "The server didn't answer in time, so this line stopped loading. Try again, choose another line or source, or go back." = "伺服器長時間沒有回應，這條線路已停止載入。可以重試、換一條線路或換源，也可以返回。";
 "Move to Live" = "移動到直播";
 "Move to On-Demand" = "移回隨選";
+"Move to" = "移動到";
+"%@ (current account)" = "%@（目前帳號）";
+"No other accounts" = "沒有其他帳號";
+"This cache already belongs to the current account." = "這個快取已經屬於目前帳號。";
+"That account no longer exists." = "該帳號已不存在。";
+"The other account already has this episode cached. Nothing was moved." = "對方帳號已有這一集快取，未移動任何內容。";
+"The cached file is missing. Nothing was moved." = "快取檔案缺失，未移動任何內容。";
+"Pause caching before moving this cache to another account." = "請先暫停快取，再移動到其他帳號。";
+"Could not move this cache: %@" = "無法移動這個快取：%@";

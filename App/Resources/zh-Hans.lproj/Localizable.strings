@@ -31,3 +31,12 @@
 "Pin to Top" = "置顶";
 "Move to Live" = "移动到直播";
 "Move to On-Demand" = "移回点播";
+"Move to" = "移动到";
+"%@ (current account)" = "%@（当前账号）";
+"No other accounts" = "没有其他账号";
+"This cache already belongs to the current account." = "这个缓存已经属于当前账号。";
+"That account no longer exists." = "该账号已不存在。";
+"The other account already has this episode cached. Nothing was moved." = "对方账号已有这一集缓存，未移动任何内容。";
+"The cached file is missing. Nothing was moved." = "缓存文件缺失，未移动任何内容。";
+"Pause caching before moving this cache to another account." = "请先暂停缓存，再移动到其他账号。";
+"Could not move this cache: %@" = "无法移动这个缓存：%@";

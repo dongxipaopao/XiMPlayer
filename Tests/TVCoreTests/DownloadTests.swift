@@ -384,3 +384,78 @@ import Testing
     library.removeAll(forProfile: "account-b")
     #expect(library.items.map(\.id) == [mine.id])
 }
+
+@MainActor @Test func cachedVideoMovesBetweenAccounts() async throws {
+    let root = FileManager.default.temporaryDirectory.appending(path: "downloads-move-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let defaults = try #require(UserDefaults(suiteName: UUID().uuidString))
+    let site = Site(key: "s", name: "Source", type: 1, api: "https://example.com/api", raw: [:])
+    func source(_ episodeID: String) -> DownloadSource {
+        DownloadSource(site: site, videoID: "v1",
+                       episode: Episode(id: episodeID, name: episodeID, address: "https://example.com/\(episodeID).mp4", flag: "line"))
+    }
+    func completed(_ id: String, owner: String?, episodeID: String, folder: URL) throws -> DownloadItem {
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try Data("mp4".utf8).write(to: folder.appending(path: "media.mp4"))
+        var item = DownloadItem(id: id, title: "Show", episode: episodeID, poster: nil, posterHeaders: [:],
+                                source: source(episodeID), created: Date(), ownerProfileID: owner,
+                                status: .completed, media: "media.mp4")
+        item.watchProgress = [(owner ?? "main"): DownloadWatchProgress(position: 42, duration: 120, updatedAt: Date())]
+        return item
+    }
+    // e1: account-a namespaced. e2: pre-R101 main legacy folder. e3: account-b already has e1's episode.
+    let items = try [
+        completed("e1", owner: "account-a", episodeID: "ep1", folder: root.appending(path: "account-a/e1")),
+        completed("e2", owner: nil, episodeID: "ep2", folder: root.appending(path: "e2")),
+        completed("e3", owner: "account-b", episodeID: "ep1", folder: root.appending(path: "account-b/e3")),
+    ]
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    try JSONEncoder().encode(items).write(to: root.appending(path: "downloads.json"))
+    let valid = ["main", "account-a", "account-b"]
+    let library = DownloadLibrary(root: root, defaults: defaults, profileID: "account-a")
+    #expect(library.items.map(\.id) == ["e1"])
+
+    // Duplicate in target cancels, nothing moved or lost.
+    #expect(throws: DownloadMoveError.duplicate) { try library.move(["e1"], toProfile: "account-b", validProfileIDs: valid) }
+    #expect(library.items.map(\.id) == ["e1"])
+    #expect(FileManager.default.fileExists(atPath: root.appending(path: "account-a/e1/media.mp4").path))
+    // Same / unknown account refused.
+    #expect(throws: DownloadMoveError.sameProfile) { try library.move(["e1"], toProfile: "account-a", validProfileIDs: valid) }
+    #expect(throws: DownloadMoveError.unknownProfile) { try library.move(["e1"], toProfile: "ghost", validProfileIDs: valid) }
+
+    // Move A -> main: folder migrates, progress re-keys, A no longer hits.
+    try library.move(["e1"], toProfile: "main", validProfileIDs: valid)
+    #expect(library.items.isEmpty)
+    #expect(library.item(for: source("ep1")) == nil)
+    #expect(FileManager.default.fileExists(atPath: root.appending(path: "main/e1/media.mp4").path))
+    #expect(!FileManager.default.fileExists(atPath: root.appending(path: "account-a/e1").path))
+    library.useProfile("main")
+    let moved = try #require(library.item(for: source("ep1")))
+    #expect(moved.id == "e1" && moved.ownerID == "main")
+    #expect(moved.watchProgress?["main"]?.resumePosition == 42)
+    #expect(moved.watchProgress?["account-a"] == nil)
+    #expect(library.file(for: moved) == root.appending(path: "main/e1/media.mp4"))
+
+    // Legacy main folder migrates to account-b; relaunch agrees.
+    try library.move(["e2"], toProfile: "account-b", validProfileIDs: valid)
+    #expect(!FileManager.default.fileExists(atPath: root.appending(path: "e2").path))
+    #expect(FileManager.default.fileExists(atPath: root.appending(path: "account-b/e2/media.mp4").path))
+    let restored = DownloadLibrary(root: root, defaults: defaults, profileID: "account-b")
+    #expect(Set(restored.items.map(\.id)) == ["e2", "e3"])
+    #expect(restored.item(for: source("ep2"))?.id == "e2")
+
+    // Failure rolls back: target folder parent blocked by a file, original stays put and listed.
+    try Data().write(to: root.appending(path: "account-c"))
+    #expect(throws: (any Error).self) {
+        try restored.move(["e2"], toProfile: "account-c", validProfileIDs: valid + ["account-c"])
+    }
+    #expect(restored.item(id: "e2")?.ownerID == "account-b")
+    #expect(FileManager.default.fileExists(atPath: root.appending(path: "account-b/e2/media.mp4").path))
+
+    // Missing media refuses without dropping the entry.
+    try FileManager.default.removeItem(at: root.appending(path: "account-b/e2/media.mp4"))
+    #expect(throws: DownloadMoveError.missingFile) {
+        try restored.move(["e2"], toProfile: "main", validProfileIDs: valid)
+    }
+    #expect(restored.item(id: "e2") != nil)
+}

@@ -14,3 +14,12 @@
 "Threads each drive may use to prefetch playback in parallel. More is not always faster: past the cap a drive throttles or flags the account, so the limit is %lld." = "各ドライブが再生を並列プリフェッチするスレッド数。多すぎると制限やリスク管理の対象になるため上限は %lld です。";
 "Move to Live" = "ライブへ移動";
 "Move to On-Demand" = "オンデマンドへ戻す";
+"Move to" = "移動先";
+"%@ (current account)" = "%@（現在のアカウント）";
+"No other accounts" = "他のアカウントがありません";
+"This cache already belongs to the current account." = "このキャッシュは現在のアカウントのものです。";
+"That account no longer exists." = "そのアカウントは存在しません。";
+"The other account already has this episode cached. Nothing was moved." = "相手のアカウントに同じエピソードのキャッシュがあるため、移動しませんでした。";
+"The cached file is missing. Nothing was moved." = "キャッシュファイルが見つからないため、移動しませんでした。";
+"Pause caching before moving this cache to another account." = "キャッシュを一時停止してから他のアカウントへ移動してください。";
+"Could not move this cache: %@" = "このキャッシュを移動できませんでした：%@";
