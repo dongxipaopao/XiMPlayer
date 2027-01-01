@@ -2872,11 +2872,16 @@ struct PlaybackBadges: View {
     /// The controls show: only then is the playing item read.
     let active: Bool
     var action: (() -> Void)? = nil
+    /// R105: cap the row to this width, keeping its right end (the speed
+    /// tag) visible; nil is the old fixed-size row (landscape/TV).
+    var maxWidth: CGFloat? = nil
     @State private var sampler = PlaybackInfoSampler()
     @State private var badges: [String] = []
 
     var body: some View {
         content
+            .frame(maxWidth: maxWidth, alignment: .trailing)
+            .clipped()
             .opacity(badges.isEmpty ? 0 : 1)
             .animation(.smooth(duration: 0.25), value: badges)
             .task(id: active) {
@@ -2991,6 +2996,9 @@ struct PlayerTitleLogo: View {
     let channel: Channel
     /// A phone held upright: a smaller logo.
     var compact = false
+    /// R105: a narrower box than the compact/regular one, when the row
+    /// shares its width with the badges on a portrait phone.
+    var boxWidth: CGFloat? = nil
     @Environment(Store.self) private var store
     @State private var tmdb = TMDBLookup()
     @State private var aspect: CGFloat?
@@ -2999,7 +3007,8 @@ struct PlayerTitleLogo: View {
         #if os(tvOS)
         let box = CGSize(width: 440, height: 120)
         #else
-        let box = compact ? CGSize(width: 150, height: 40) : CGSize(width: 220, height: 56)
+        let box = compact ? CGSize(width: boxWidth ?? 150, height: 40)
+            : CGSize(width: boxWidth ?? 220, height: 56)
         #endif
         // A view even before there is a logo, so the lookup below runs.
         ZStack(alignment: .bottomLeading) {
