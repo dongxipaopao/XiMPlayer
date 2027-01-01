@@ -197,9 +197,13 @@ struct MobilePlayerView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                     .transition(.opacity)
             }
-            // Faded out, the controls take no touches (a view at opacity 0 isn't hit). Hit testing isn't turned off as they
-            // fade: on iOS 17 that closes a menu opened from them, so the Subtitles menu shut 3 s after the last tap (#1449).
-            controls.opacity(chromeVisible && !locked ? 1 : 0).allowsHitTesting(!locked && !settling)
+            // R105: faded-out controls must take no touches. Opacity 0 does NOT stop hit testing in
+            // SwiftUI, so the invisible top/bottom/centre buttons kept swallowing the touches that
+            // start brightness/volume slides (原版影匣的滑动在控件层下靠控件只占按钮区；隐形按钮
+            // 占着边缘区正是滑动没反应的来源之一). A menu open from the controls keeps hit
+            // testing so fading doesn't close it (#1449).
+            controls.opacity(chromeVisible && !locked ? 1 : 0)
+                .allowsHitTesting((chromeVisible && !locked && !settling) || OpenMenu.showing)
             if showsChannels {
                 PlayerChannelsPanel(channel: channel, session: session) { showsChannels = false }
                     .transition(.move(edge: .trailing))
@@ -819,6 +823,12 @@ struct MobilePlayerView: View {
             //贴边 in the 2026-12-28 screenshot); vertical unchanged.
             .padding(.horizontal, inline ? 8 : 20)
             .padding(.vertical, inline ? 8 : 16)
+            // R105 竖屏全屏两边被切: the controls take exactly the
+            // container's width, never a wider child's (infoRow's fixed
+            // logo+badges stretched the whole stack past a portrait
+            // screen, centred, so Back/title/lock/badges were cut on
+            // both sides and the gesture layer's quarters shifted too).
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
             if showsTransport { centerRow.opacity(scrubbingBar ? 0 : 1).animation(.easeOut(duration: 0.15), value: scrubbingBar) }
         }
         .foregroundStyle(.white)
@@ -856,7 +866,7 @@ struct MobilePlayerView: View {
             // An iPhone held upright has the time and battery at the end of the title's row, where the status bar was:
             // in the buttons' capsule they'd push Back down beside the title.
             HStack(spacing: 12) {
-                Text(channel.name).font(.headline).lineLimit(1)
+                Text(channel.name).font(.headline).lineLimit(1).truncationMode(.tail).layoutPriority(-1)
                 if titleStatus { Spacer(minLength: 0); PlayerStatusBadge(grouped: false) }
             }
             .shadow(color: .black.opacity(0.6), radius: 4)
@@ -878,16 +888,30 @@ struct MobilePlayerView: View {
 
     /// Over the seek bar, as in MiraPlay: the title's logo on the left and the video's tags on the right (#520).
     private var infoRow: some View {
-        HStack(alignment: .bottom, spacing: 12) {
-            PlayerTitleLogo(channel: channel, compact: verticalSizeClass != .compact && horizontalSizeClass == .compact)
-            Spacer(minLength: 0)
-            if showsTags {
-                PlaybackBadges(session: session, active: chromeVisible) {
-                    withAnimation(.smooth(duration: 0.25)) { showsPlaybackInfo.toggle() }
-                    poke()
+        // R105: logo and badges share the row's actual width. Both were
+        // fixed-size (logo up to 150 + badges fixedSize ~340), so on a
+        // portrait phone their minimum width exceeded the screen and
+        // stretched every control row past both edges. Now each is
+        // capped to a share of the row and clipped inside it: the logo
+        // keeps the left, the badges keep their right end (the speed).
+        GeometryReader { geometry in
+            HStack(alignment: .bottom, spacing: 12) {
+                PlayerTitleLogo(channel: channel, compact: upright,
+                                boxWidth: min(upright ? 150 : 220, geometry.size.width * 0.34))
+                    .frame(width: min(upright ? 150 : 220, geometry.size.width * 0.34), alignment: .leading)
+                    .clipped()
+                Spacer(minLength: 0)
+                if showsTags {
+                    PlaybackBadges(session: session, active: chromeVisible,
+                                   maxWidth: geometry.size.width * 0.62) {
+                        withAnimation(.smooth(duration: 0.25)) { showsPlaybackInfo.toggle() }
+                        poke()
+                    }
                 }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
         }
+        .frame(height: upright ? 44 : 60)
         .padding(.bottom, 2)
     }
 
@@ -1742,14 +1766,33 @@ private struct PictureGestures: UIViewRepresentable {
                 if parent?.channels == true, moved.x < 0, start.x > view.bounds.width - 36 { slide = .channelList; return true }
                 slide = .seek; return true
             }
-            guard PictureLevel.slides(fromY: start.y, height: view.bounds.height) else { return false }
+            guard PictureLevel.slides(fromY: start.y, height: view.bounds.height) else {
+                Diagnostics.shared.record(.info, "player", "level slide rejected edge y=\(Int(start.y)) height=\(Int(view.bounds.height))")
+                return false
+            }
             // Left quarter brightness, right quarter volume, middle half steps (刷视频/频道) or nothing (R102).
             switch PictureLevel.zone(x: start.x, width: view.bounds.width,
                                      steps: parent?.steps == true || parent?.channels == true) {
             case .step: slide = .step; return true
-            case .brightness: guard parent?.levels == true else { return false }; slide = .brightness; return true
-            case .volume: guard parent?.levels == true else { return false }; slide = .volume; return true
-            case .none: return false
+            case .brightness:
+                guard parent?.levels == true else {
+                    Diagnostics.shared.record(.info, "player", "level slide rejected levels-off zone=brightness x=\(Int(start.x)) width=\(Int(view.bounds.width))")
+                    return false
+                }
+                slide = .brightness
+                Diagnostics.shared.record(.info, "player", "level slide began zone=brightness x=\(Int(start.x)) width=\(Int(view.bounds.width))")
+                return true
+            case .volume:
+                guard parent?.levels == true else {
+                    Diagnostics.shared.record(.info, "player", "level slide rejected levels-off zone=volume x=\(Int(start.x)) width=\(Int(view.bounds.width))")
+                    return false
+                }
+                slide = .volume
+                Diagnostics.shared.record(.info, "player", "level slide began zone=volume x=\(Int(start.x)) width=\(Int(view.bounds.width))")
+                return true
+            case .none:
+                Diagnostics.shared.record(.info, "player", "level slide rejected middle x=\(Int(start.x)) width=\(Int(view.bounds.width))")
+                return false
             }
         }
 
