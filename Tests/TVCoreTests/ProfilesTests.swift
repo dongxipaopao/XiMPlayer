@@ -81,6 +81,10 @@ import Testing
     let stored = try #require(profiles.all.first { $0.id == kid.id })
     #expect(stored.hasPIN && stored.accepts("1234") && !stored.accepts("1235") && stored.pinHash?.contains("1234") == false)
     #expect(!open.hasPIN && !Profile.main.hasPIN)
+    // R103: a password-protected （加密） profile shows 🔒 after its name everywhere `title` is
+    // shown; the stored name itself is untouched, and main/open profiles carry no lock.
+    #expect(stored.title == "Kid 🔒" && stored.name == "Kid")
+    #expect(open.title == "Open" && Profile.main.title == L10n.text("Main Profile"))
     // Only four digits are taken, and the main profile takes none.
     #expect(!profiles.setPIN("12345", for: open) && !profiles.setPIN("12a4", for: open) && !profiles.setPIN("123", for: open))
     #expect(!profiles.setPIN("1234", for: .main) && profiles.all[0].pinHash == nil)
