@@ -62,6 +62,10 @@ public struct DownloadItem: Codable, Identifiable, Hashable, Sendable {
     public let posterHeaders: [String: String]
     public let source: DownloadSource
     public let created: Date
+    /// The local profile (account) this cached video belongs to (R101 hard isolation). Indexes written
+    /// before R101 have none; those belong to the main profile and are never shown to another.
+    public var ownerProfileID: String?
+    public var ownerID: String { ownerProfileID ?? Profile.mainID }
     public internal(set) var status: Status = .queued
     public internal(set) var failure: String?
     public internal(set) var kind: Kind?
@@ -81,7 +85,7 @@ public struct DownloadItem: Codable, Identifiable, Hashable, Sendable {
     /// Whether it can play before it is whole (`TransferPlan.streams`); nil until its link has been looked at.
     public internal(set) var streams: Bool?
 
-    /// Shared download files can be watched by different local profiles. Older indexes have no checkpoints.
+    /// Watch checkpoints, kept per profile; only the owning profile can reach the file (R101).
     public internal(set) var watchProgress: [String: DownloadWatchProgress]?
 
     /// 0...1, by bytes where the total is known, else by pieces.
@@ -117,7 +121,11 @@ public struct DownloadItem: Codable, Identifiable, Hashable, Sendable {
     /// Addresses of downloaded episodes for the player: `tvbox-download://<id>`.
     public static let scheme = "tvbox-download"
 
-    public private(set) var items: [DownloadItem] = []
+    /// Every profile's downloads, as persisted. Nothing outside this type sees another profile's:
+    /// `items` is only the open profile's (R101 hard isolation between accounts).
+    private var allItems: [DownloadItem] = []
+    public private(set) var profileID: String
+    public var items: [DownloadItem] { allItems.filter { $0.ownerID == profileID } }
     /// Bytes per second for each running download, smoothed over a few seconds.
     public private(set) var rates: [String: Double] = [:]
     /// Disk use, refreshed by `measure()`.
@@ -150,8 +158,9 @@ public struct DownloadItem: Codable, Identifiable, Hashable, Sendable {
     @ObservationIgnored private var ticker: Task<Void, Never>?
     @ObservationIgnored private var savedAt = Date.distantPast
 
-    public init(root: URL = DownloadLibrary.defaultRoot, defaults: UserDefaults = .standard) {
+    public init(root: URL = DownloadLibrary.defaultRoot, defaults: UserDefaults = .standard, profileID: String? = nil) {
         self.root = root; self.defaults = defaults
+        self.profileID = profileID ?? Profiles.shared.currentID
         let configuration = URLSessionConfiguration.default
         configuration.timeoutIntervalForRequest = 30
         configuration.httpMaximumConnectionsPerHost = 8
@@ -181,6 +190,31 @@ public struct DownloadItem: Codable, Identifiable, Hashable, Sendable {
         #endif
     }
 
+    /// Opens another profile's cache in place of this one's: the leaving profile's running downloads
+    /// pause (they neither show nor keep fetching under the new account), and only the new profile's
+    /// queue may run. Called by the store on every profile switch and at launch.
+    public func useProfile(_ id: String) {
+        guard id != profileID else { schedule(); return }
+        for item in allItems where item.ownerID == profileID && (item.status == .queued || item.isActive) {
+            stop(item.id); update(item.id) { $0.status = .paused }
+        }
+        profileID = id
+        rates = rates.filter { item(id: $0.key) != nil }
+        save(); schedule()
+        Task { await measure() }
+    }
+
+    /// Deletes one profile's cached videos and folders, for when that profile itself is deleted.
+    /// Other profiles' items and files are untouched.
+    public func removeAll(forProfile id: String) {
+        let mine = allItems.filter { $0.ownerID == id }
+        for item in mine { stop(item.id); try? FileManager.default.removeItem(at: folder(for: item)) }
+        allItems.removeAll { $0.ownerID == id }
+        try? FileManager.default.removeItem(at: root.appending(path: Self.folderName(id)))
+        save(); schedule()
+        Task { await measure() }
+    }
+
     // MARK: Queue
 
     /// Adds an episode to the queue. Already downloaded or queued episodes are left as they are;
@@ -191,25 +225,29 @@ public struct DownloadItem: Codable, Identifiable, Hashable, Sendable {
             if existing.status == .failed || existing.status == .paused { resume(existing.id) }
             return existing
         }
-        let item = DownloadItem(id: UUID().uuidString.lowercased(), title: title, episode: source.episodeName, poster: poster,
+        var item = DownloadItem(id: UUID().uuidString.lowercased(), title: title, episode: source.episodeName, poster: poster,
                                 posterHeaders: posterHeaders, source: source, created: Date())
-        items.append(item)
+        item.ownerProfileID = profileID
+        allItems.append(item)
         save()
         schedule()
         return item
     }
 
+    /// Only the open profile's cache can hit: another account's copy of the same episode is not
+    /// this account's, so it is fetched again under this profile.
     public func item(for source: DownloadSource) -> DownloadItem? { items.first { $0.source.key == source.key } }
     public func item(id: String) -> DownloadItem? { items.first { $0.id == id } }
 
     public func recordPlayback(id: String, profile: String, position: Double, duration: Double, now: Date = Date()) {
         guard position.isFinite, position >= 1, duration.isFinite, duration >= 0,
-              let index = items.firstIndex(where: { $0.id == id && $0.status == .completed }) else { return }
+              profile == profileID,
+              let index = allItems.firstIndex(where: { $0.id == id && $0.ownerID == profileID && $0.status == .completed }) else { return }
         let position = duration > 0 ? min(position, duration) : position
-        var checkpoints = items[index].watchProgress ?? [:]
+        var checkpoints = allItems[index].watchProgress ?? [:]
         if let previous = checkpoints[profile], abs(previous.position - position) < 0.25, previous.duration == duration { return }
         checkpoints[profile] = DownloadWatchProgress(position: position, duration: duration, updatedAt: now)
-        items[index].watchProgress = checkpoints
+        allItems[index].watchProgress = checkpoints
         save()
     }
 
@@ -229,24 +267,25 @@ public struct DownloadItem: Codable, Identifiable, Hashable, Sendable {
 
     /// Moves a waiting download to the front of the queue.
     public func prioritize(_ id: String) {
-        guard let index = items.firstIndex(where: { $0.id == id }), items[index].status == .queued,
-              let first = items.firstIndex(where: { $0.status == .queued }), first < index else { return }
-        items.insert(items.remove(at: index), at: first)
+        guard let index = allItems.firstIndex(where: { $0.id == id && $0.ownerID == profileID }), allItems[index].status == .queued,
+              let first = allItems.firstIndex(where: { $0.status == .queued && $0.ownerID == profileID }), first < index else { return }
+        allItems.insert(allItems.remove(at: index), at: first)
         save()
     }
 
     public func remove(_ ids: [String]) {
-        for id in ids {
-            stop(id)
-            try? FileManager.default.removeItem(at: folder(id))
+        let mine = allItems.filter { ids.contains($0.id) && $0.ownerID == profileID }
+        for item in mine {
+            stop(item.id)
+            try? FileManager.default.removeItem(at: folder(for: item))
         }
-        items.removeAll { ids.contains($0.id) }
+        allItems.removeAll { item in mine.contains { $0.id == item.id } }
         save(); schedule()
         Task { await measure() }
     }
 
     public func pauseAll() {
-        for item in items where item.status == .queued || item.isActive { stop(item.id); update(item.id) { $0.status = .paused } }
+        for item in items where item.status == .queued || item.isActive { stop(item.id); update(item.id) { $0.status = .paused } } // open profile only
         save()
     }
 
@@ -266,7 +305,7 @@ public struct DownloadItem: Codable, Identifiable, Hashable, Sendable {
     /// Starts waiting downloads, oldest first, while fewer than `simultaneous` run.
     private func schedule() {
         guard resolver != nil else { return }
-        for item in items where item.status == .queued {
+        for item in items where item.status == .queued { // open profile only; another account's queue waits
             guard running.count < simultaneous else { break }
             start(item.id)
         }
@@ -284,7 +323,8 @@ public struct DownloadItem: Codable, Identifiable, Hashable, Sendable {
     private func start(_ id: String) {
         let run = UUID(), meter = DownloadMeter()
         update(id) { $0.status = .downloading; $0.failure = nil }
-        let folder = folder(id)
+        guard let owner = item(id: id) else { return }
+        let folder = folder(for: owner)
         let transfer = Transfer(folder: folder, meter: meter, session: session, resolve: { [weak self] in
             guard let self else { throw CancellationError() }
             return try await self.resolve(id)
@@ -362,8 +402,8 @@ public struct DownloadItem: Codable, Identifiable, Hashable, Sendable {
     }
 
     private func update(_ id: String, _ change: (inout DownloadItem) -> Void) {
-        guard let index = items.firstIndex(where: { $0.id == id }) else { return }
-        change(&items[index])
+        guard let index = allItems.firstIndex(where: { $0.id == id }) else { return }
+        change(&allItems[index])
     }
 
     // MARK: Playback
@@ -395,26 +435,26 @@ public struct DownloadItem: Codable, Identifiable, Hashable, Sendable {
         }
         if item.status != .completed {
             // Still being fetched (#1264): the loopback server reads what is here and fetches the rest as it plays.
-            guard let address = try await DownloadStream.address(in: folder(id), root: root) else {
+            guard let address = try await DownloadStream.address(in: folder(for: item), root: root) else {
                 throw TVError.unsupported(L10n.text("This video can play once it has finished caching."))
             }
             Diagnostics.shared.record(.info, "download", "playing while caching id=\(id) kind=\(item.kind?.rawValue ?? "-") done=\(Int(item.fraction * 100))%")
             return address
         }
         guard var media = item.media else { throw TVError.unsupported(L10n.text("This cached video is no longer on this device.")) }
-        var file = folder(id).appending(path: media)
+        var file = folder(for: item).appending(path: media)
         guard FileManager.default.fileExists(atPath: file.path) else {
             // Deleted or moved away in Finder: stop listing it as downloaded.
             remove([id])
             throw TVError.unsupported(L10n.text("This cached video is no longer on this device."))
         }
         if Remux.handles(name: media) {
-            let rewrapped = await Self.rewrap(media, in: folder(id), progress: progress)
+            let rewrapped = await Self.rewrap(media, in: folder(for: item), progress: progress)
             try Task.checkCancellation()
             if rewrapped != media {
                 media = rewrapped
-                file = folder(id).appending(path: media)
-                let size = Self.allocatedSize(folder(id))
+                file = folder(for: item).appending(path: media)
+                let size = Self.allocatedSize(folder(for: item))
                 update(id) { $0.media = rewrapped; $0.size = size }
                 save()
             }
@@ -427,8 +467,8 @@ public struct DownloadItem: Codable, Identifiable, Hashable, Sendable {
 
     /// A finished download's playable file, for showing it in Finder.
     public func file(for item: DownloadItem) -> URL? {
-        guard item.status == .completed, let media = item.media else { return nil }
-        return folder(item.id).appending(path: media)
+        guard item.ownerID == profileID, item.status == .completed, let media = item.media else { return nil }
+        return folder(for: item).appending(path: media)
     }
 
     /// Forgets finished downloads whose file is gone: deleted or moved away in Finder, or cleared by
@@ -441,8 +481,8 @@ public struct DownloadItem: Codable, Identifiable, Hashable, Sendable {
     /// Measures the downloads on disk and the space left on the device.
     public func measure() async {
         forgetMissing()
-        let root = root, ids = items.map(\.id)
-        let sizes = await Task.detached { ids.map { (id: $0, size: Self.allocatedSize(root.appending(path: $0))) } }.value
+        let mine = items.map { (id: $0.id, folder: folder(for: $0)) }
+        let sizes = await Task.detached { mine.map { (id: $0.id, size: Self.allocatedSize($0.folder)) } }.value
         for entry in sizes {
             if let item = item(id: entry.id), item.status == .completed { update(entry.id) { $0.size = entry.size } }
         }
@@ -502,16 +542,31 @@ public struct DownloadItem: Codable, Identifiable, Hashable, Sendable {
 
     // MARK: Persistence
 
-    private func folder(_ id: String) -> URL { root.appending(path: id) }
+    /// A profile id as one path component (ids are "main" or UUIDs; anything else is flattened).
+    nonisolated static func folderName(_ profileID: String) -> String {
+        let safe = profileID.unicodeScalars.map { CharacterSet.alphanumerics.contains($0) || $0 == "-" || $0 == "_" ? Character($0) : "_" }
+        return safe.isEmpty ? Profile.mainID : String(safe)
+    }
+    /// Where an item's files live: `Downloads/<profile>/<id>` since R101. A main-profile item cached
+    /// before R101 still sits in `Downloads/<id>` and stays there (no move, no loss); a new one is
+    /// created under the profile folder because the legacy folder does not exist for it.
+    private func folder(for item: DownloadItem) -> URL {
+        let namespaced = root.appending(path: Self.folderName(item.ownerID)).appending(path: item.id)
+        if item.ownerID == Profile.mainID, !FileManager.default.fileExists(atPath: namespaced.path) {
+            let legacy = root.appending(path: item.id)
+            if FileManager.default.fileExists(atPath: legacy.path) { return legacy }
+        }
+        return namespaced
+    }
     private var index: URL { root.appending(path: "downloads.json") }
     private func hasMedia(_ item: DownloadItem) -> Bool {
         guard let media = item.media else { return false }
-        return FileManager.default.fileExists(atPath: folder(item.id).appending(path: media).path)
+        return FileManager.default.fileExists(atPath: folder(for: item).appending(path: media).path)
     }
 
     private func load() {
         guard let data = try? Data(contentsOf: index), let stored = try? JSONDecoder().decode([DownloadItem].self, from: data) else { return }
-        items = stored.compactMap { item in
+        allItems = stored.compactMap { item in
             var item = item
             if item.status == .completed {
                 // tvOS may have cleared the folder to free space, or the file was moved away.
@@ -519,13 +574,15 @@ public struct DownloadItem: Codable, Identifiable, Hashable, Sendable {
             } else if item.isActive {
                 item.status = .queued
             }
+            // Pre-R101 indexes have no owner: those cached videos are the main profile's.
+            if item.ownerProfileID == nil { item.ownerProfileID = Profile.mainID }
             return item
         }
     }
 
     private func save() {
         savedAt = Date()
-        guard let data = try? JSONEncoder().encode(items) else { return }
+        guard let data = try? JSONEncoder().encode(allItems) else { return }
         // The folder itself may have been deleted in Finder.
         try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         try? data.write(to: index, options: .atomic)
