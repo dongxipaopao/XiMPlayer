@@ -89,3 +89,23 @@ import Testing
     pins.toggle(config.sites[2], origin: config.origin)
     #expect(pins.arrange(config.sites, origin: config.origin).map(\.key) == ["a","b","c"])
 }
+
+
+@Test func mediaCacheIsHardIsolatedBetweenProfiles() {
+    let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let cache = MediaCache(root: root, budget: 1000)
+    cache.useProfile("account-a")
+    #expect(cache.store(Data([1]), for: "cover", kind: .artwork, scope: "series", ttl: 100, ticket: cache.ticket()))
+    #expect(cache.data(for: "cover", kind: .artwork, scope: "series") == Data([1]))
+    cache.useProfile("account-b")
+    #expect(cache.data(for: "cover", kind: .artwork, scope: "series") == nil)
+    #expect(cache.summary().bytes == 0)
+    #expect(cache.store(Data([2, 2]), for: "cover", kind: .artwork, scope: "series", ttl: 100, ticket: cache.ticket()))
+    cache.clear() // only account-b's entries go
+    #expect(cache.summary().bytes == 0)
+    cache.useProfile("account-a")
+    #expect(cache.data(for: "cover", kind: .artwork, scope: "series") == Data([1]))
+    cache.removeAll(forProfile: "account-a")
+    #expect(cache.data(for: "cover", kind: .artwork, scope: "series") == nil)
+}
