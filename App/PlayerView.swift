@@ -918,11 +918,24 @@ private struct PlayerSurface: NSViewRepresentable {
     static var available: Bool { UIDevice.current.userInterfaceIdiom == .phone }
     /// An iPhone watch page is on screen: it stays upright, and only its Full Screen turns the phone.
     static private var holdsPortrait = false
+    /// R103 横屏全屏退出后界面被压在屏幕中段、上下黑边、标签栏悬浮遮标题: the retry below
+    /// carried no generation, so a stale landscape retry (scheduled when entering Full Screen)
+    /// could fire after the exit's portrait request and put the mask back to landscape-only
+    /// while the interface had already turned portrait — the window then kept its landscape
+    /// geometry letterboxed in the portrait screen. And a portrait request refused during
+    /// the dismissal animation was retried only once, leaving the same stuck geometry.
+    /// Every request now bumps the generation; retries and geometry checks act only while
+    /// theirs is still the latest, and they keep checking the scene's actual orientation
+    /// (bounded) instead of trusting the error callback alone.
+    static private var generation = 0
 
-    static func set(landscape: Bool) { set(landscape: landscape, retry: true) }
+    static func set(landscape: Bool) {
+        generation += 1
+        apply(landscape: landscape, generation: generation, attempt: 0)
+    }
 
-    private static func set(landscape: Bool, retry: Bool) {
-        guard let scene = UIApplication.shared.appWindowScene else { return }
+    private static func apply(landscape: Bool, generation: Int, attempt: Int) {
+        guard generation == self.generation, let scene = UIApplication.shared.appWindowScene else { return }
         mask = landscape ? .landscape : holdsPortrait ? .portrait : .allButUpsideDown
         // R92 旋转按钮失灵: diagnostics carry 25 "Rotation refused"
         // (BSActionErrorDomain 1) since 2026-12-18. The update was
@@ -931,8 +944,7 @@ private struct PlayerSurface: NSViewRepresentable {
         // guarantee; when it is nil nothing is told the mask
         // changed and the geometry request is refused. Announce to
         // the root and every presented controller of the scene's
-        // own window, ask for one concrete orientation, and retry
-        // once after the mask has settled.
+        // own window, and ask for one concrete orientation.
         let window = scene.windows.first { $0.isKeyWindow } ?? scene.windows.first
         var controller = window?.rootViewController
         while let current = controller {
@@ -945,20 +957,32 @@ private struct PlayerSurface: NSViewRepresentable {
         // UIKit calls the error handler on a background queue. @Sendable keeps it off the main actor;
         // without it Swift 6 checks the closure's main-actor isolation at entry and traps (issue #247).
         scene.requestGeometryUpdate(.iOS(interfaceOrientations: wanted)) { @Sendable error in
-            if retry {
-                Task { @MainActor in
-                    try? await Task.sleep(for: .milliseconds(350))
-                    set(landscape: landscape, retry: false)
+            Task { @MainActor in
+                guard generation == self.generation else { return }
+                if attempt >= 4 {
+                    Diagnostics.shared.record(.warning, "player", "Rotation refused: \(error.localizedDescription)")
                 }
-            } else {
-                Diagnostics.shared.record(.warning, "player", "Rotation refused: \(error.localizedDescription)")
             }
+        }
+        // The error handler says nothing on success, and a refused request during a
+        // presentation/dismissal animation may never be retried by the system: verify the
+        // scene actually turned, and re-ask (bounded) while this request is still latest.
+        guard attempt < 4 else { return }
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(attempt == 0 ? 350 : 700))
+            guard generation == self.generation, let scene = UIApplication.shared.appWindowScene else { return }
+            let turned = landscape ? scene.interfaceOrientation.isLandscape : scene.interfaceOrientation.isPortrait
+            if !turned { apply(landscape: landscape, generation: generation, attempt: attempt + 1) }
         }
     }
 
-    /// Back to portrait when the player closes, if the button turned it.
+    /// Back to portrait when the player closes. Unconditional: even when the mask no longer
+    /// says landscape (a watch page's hold, a stale retry), a scene still lying in landscape
+    /// geometry must be asked upright again, or the page under it stays letterboxed.
     static func release() {
-        if mask == .landscape { set(landscape: false) }
+        if mask == .landscape || UIApplication.shared.appWindowScene?.interfaceOrientation.isLandscape == true {
+            set(landscape: false)
+        }
     }
 
     /// While a watch page shows, the app stays upright (the page turns to landscape for Full Screen only).
