@@ -134,8 +134,9 @@ public enum PictureSeek {
     }
 }
 
-/// Sliding up or down the picture sets the screen's brightness on its left half and the volume on its right (Bilibili,
-/// Tencent Video): three quarters of the picture's height is the whole range.
+/// Sliding up or down the picture sets the screen's brightness in its left quarter and the volume in its right
+/// quarter (R102): three quarters of the picture's height is the whole range. The middle half never sets a
+/// level, so swipe-to-next-episode (刷视频) and other middle gestures are not stolen.
 public enum PictureLevel {
     public static let key = "player.slidesLevels"
     /// Slides that start this close to the top or bottom are left to Notification Center, Control Center and the
@@ -143,6 +144,16 @@ public enum PictureLevel {
     public static let edge = 44.0
 
     public static func slides(fromY y: Double, height: Double) -> Bool { y >= edge && y <= height - edge }
+
+    public enum Zone: Equatable, Sendable { case brightness, volume, step, none }
+    /// Which vertical slide a touch starting at `x` is: left quarter brightness, right quarter volume,
+    /// middle half steps through episodes/channels when `steps`, otherwise nothing.
+    public static func zone(x: Double, width: Double, steps: Bool) -> Zone {
+        guard width > 0, x.isFinite else { return .none }
+        if x < width / 4 { return .brightness }
+        if x >= width * 3 / 4 { return .volume }
+        return steps ? .step : .none
+    }
 
     public static func value(from start: Double, moved y: Double, height: Double) -> Double {
         guard height > 0, start.isFinite, y.isFinite else { return start }

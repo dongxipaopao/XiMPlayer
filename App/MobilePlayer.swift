@@ -520,6 +520,8 @@ struct MobilePlayerView: View {
                     .frame(width: 26)
                 Capsule().fill(.white.opacity(0.3)).frame(width: 150, height: 6)
                     .overlay(alignment: .leading) { Capsule().fill(.white).frame(width: 150 * level.value, height: 6) }
+                Text(level.value, format: .percent.precision(.fractionLength(0)))
+                    .monospacedDigit().frame(width: 52, alignment: .trailing)
             }
             .font(.headline)
             .foregroundStyle(.white)
@@ -1640,7 +1642,7 @@ private struct AirPlayButton: View {
 /// SwiftUI's long press ends where a drag would begin, and a tap beside it can fire as the held finger lifts.
 private struct PictureGestures: UIViewRepresentable {
     enum Hold { case began, moved(CGSize), ended }
-    /// Sideways seeks; up or down sets the brightness on the left half and the volume on the right.
+    /// Sideways seeks; up or down sets the brightness in the left quarter and the volume in the right quarter.
     enum Slide { case seek, brightness, volume, step, list, channelList }
     enum Swipe { case began(Slide), moved(CGSize, in: CGSize), ended }
     /// Where the tap landed across the picture, and the picture's width.
@@ -1649,9 +1651,9 @@ private struct PictureGestures: UIViewRepresentable {
     let swipe: (Swipe) -> Void
     /// Whether slides up or down set the brightness and the volume.
     var levels = true
-    /// A Bilibili list is playing: the middle third of the picture steps through it instead of doing nothing.
+    /// A Bilibili list is playing: the middle half of the picture steps through it instead of doing nothing.
     var steps = false
-    /// A live channel is playing (T468): the middle third steps through the channels, and a swipe left from the
+    /// A live channel is playing (T468): the middle half steps through the channels, and a swipe left from the
     /// right edge opens the channel panel.
     var channels = false
     /// Pinched out (true) or in, as in YouTube: fill the screen or fit the picture.
@@ -1734,12 +1736,14 @@ private struct PictureGestures: UIViewRepresentable {
             }
             let location = pan.location(in: view)
             guard PictureLevel.slides(fromY: location.y, height: view.bounds.height) else { return false }
-            let third = view.bounds.width / 3
-            if parent?.steps == true || parent?.channels == true, location.x >= third, location.x <= 2 * third { slide = .step; return true }
-            guard parent?.levels == true else { return false }
-            if parent?.steps == true || parent?.channels == true { slide = location.x < third ? .brightness : .volume }
-            else { slide = location.x < view.bounds.width / 2 ? .brightness : .volume }
-            return true
+            // Left quarter brightness, right quarter volume, middle half steps (刷视频/频道) or nothing (R102).
+            switch PictureLevel.zone(x: location.x, width: view.bounds.width,
+                                     steps: parent?.steps == true || parent?.channels == true) {
+            case .step: slide = .step; return true
+            case .brightness: guard parent?.levels == true else { return false }; slide = .brightness; return true
+            case .volume: guard parent?.levels == true else { return false }; slide = .volume; return true
+            case .none: return false
+            }
         }
     }
 }

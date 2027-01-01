@@ -60,6 +60,22 @@ import Testing
     #expect(!PictureLevel.slides(fromY: 780, height: 800))
 }
 
+@Test func levelSlidesLiveInTheOuterQuartersOnly() {
+    // Left quarter brightness, right quarter volume, middle half never a level (R102).
+    #expect(PictureLevel.zone(x: 0, width: 800, steps: false) == .brightness)
+    #expect(PictureLevel.zone(x: 199, width: 800, steps: false) == .brightness)
+    #expect(PictureLevel.zone(x: 200, width: 800, steps: false) == .none)
+    #expect(PictureLevel.zone(x: 400, width: 800, steps: false) == .none)
+    #expect(PictureLevel.zone(x: 599, width: 800, steps: false) == .none)
+    #expect(PictureLevel.zone(x: 600, width: 800, steps: false) == .volume)
+    #expect(PictureLevel.zone(x: 799, width: 800, steps: false) == .volume)
+    // 刷视频/频道模式：中间一半切集/切台，两侧 1/4 仍是亮度/音量，不误触。
+    #expect(PictureLevel.zone(x: 100, width: 800, steps: true) == .brightness)
+    #expect(PictureLevel.zone(x: 400, width: 800, steps: true) == .step)
+    #expect(PictureLevel.zone(x: 700, width: 800, steps: true) == .volume)
+    #expect(PictureLevel.zone(x: 100, width: 0, steps: false) == .none)
+}
+
 @Test func doubleTapsSkipTheChosenInterval() {
     var taps = PictureTaps()
     #expect(taps.tap(at: 0, in: .back, step: 30) == .toggleControls)
