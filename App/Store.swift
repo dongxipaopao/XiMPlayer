@@ -1197,6 +1197,8 @@ import TVCore
             MainActor.assumeIsolated { self?.lxSources = LXSourceLibrary.shared.sources }
         }
         searchModel.order = sourceOrder
+        DownloadLibrary.shared.useProfile(profile.id)
+        MediaCache.shared.useProfile(profile.id)
         DownloadLibrary.shared.resolver = { [weak self] item in
             guard let self else { throw CancellationError() }
             return try await self.resolveDownload(item)
@@ -1283,8 +1285,14 @@ import TVCore
         playbackCatalog = nil; filesFolder = nil; watchPageScopes = []; episodeError = nil; episodeErrorFlag = nil
         // The main profile's last changes go up before iCloud stops listening to it.
         if profile.isMain { cloudSync?.flushPending() }
+        let leavingProfileID = profile.id
         Profiles.shared.select(target)
         profile = Profiles.shared.current
+        // Video cache hard isolation (R101): the leaving account's downloads pause and its read-ahead
+        // empties; only the new account's cached videos, covers and lists answer from here.
+        StreamDiskCache.clearReadAhead(profileID: leavingProfileID)
+        DownloadLibrary.shared.useProfile(profile.id)
+        MediaCache.shared.useProfile(profile.id)
         let library = Self.library(for: profile, base: baseDefaults)
         defaults = library.defaults
         playbackDefaults = library.playback
