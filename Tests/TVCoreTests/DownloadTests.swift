@@ -348,3 +348,39 @@ import Testing
     #expect(!FileManager.default.fileExists(atPath: root.appending(path: "e1").path))
     #expect(!FileManager.default.fileExists(atPath: root.appending(path: "e3").path))
 }
+
+
+@MainActor @Test func videoCacheIsHardIsolatedBetweenProfiles() async throws {
+    let root = FileManager.default.temporaryDirectory.appending(path: "downloads-iso-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let suite = "downloads-iso." + UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let site = Site(key: "s", name: "Source", type: 1, api: "https://example.com/api", raw: [:])
+    let episode = Episode(id: "e1", name: "第1集", address: "https://example.com/e1.m3u8", flag: "line")
+    let source = DownloadSource(site: site, videoID: "v1", episode: episode)
+    let library = DownloadLibrary(root: root, defaults: defaults, profileID: "account-a")
+    let mine = library.download(source, title: "Show", poster: nil)
+    #expect(mine.ownerID == "account-a")
+    #expect(library.items.map(\.id) == [mine.id])
+    #expect(library.item(for: source)?.id == mine.id)
+
+    library.useProfile("account-b")
+    #expect(library.items.isEmpty)
+    #expect(library.item(for: source) == nil) // no cross-account hit: B fetches its own copy
+    #expect(library.item(id: mine.id) == nil)
+    await #expect(throws: (any Error).self) {
+        try await library.playbackAddress(for: URL(string: "tvbox-download://\(mine.id)")!)
+    }
+    library.remove([mine.id]) // B cannot delete A's cache
+    library.pauseAll(); library.resumeAll()
+    let theirs = library.download(source, title: "Show", poster: nil)
+    #expect(theirs.id != mine.id && theirs.ownerID == "account-b")
+    #expect(library.items.map(\.id) == [theirs.id])
+
+    library.useProfile("account-a")
+    #expect(library.items.map(\.id) == [mine.id]) // A's cache survived B, still hits
+    #expect(library.item(for: source)?.id == mine.id)
+    library.removeAll(forProfile: "account-b")
+    #expect(library.items.map(\.id) == [mine.id])
+}
