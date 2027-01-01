@@ -74,6 +74,10 @@ import Testing
     #expect(PictureLevel.zone(x: 400, width: 800, steps: true) == .step)
     #expect(PictureLevel.zone(x: 700, width: 800, steps: true) == .volume)
     #expect(PictureLevel.zone(x: 100, width: 0, steps: false) == .none)
+    // R105 portrait phone width: the outer quarters are reachable on screen.
+    #expect(PictureLevel.zone(x: 50, width: 393, steps: false) == .brightness)
+    #expect(PictureLevel.zone(x: 196, width: 393, steps: false) == .none)
+    #expect(PictureLevel.zone(x: 350, width: 393, steps: false) == .volume)
 }
 
 @Test func slowLevelSlidesAreJudgedByDistanceNotVelocity() {
