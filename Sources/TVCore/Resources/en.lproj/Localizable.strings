@@ -2795,3 +2795,6 @@
 "An M3U or TXT playlist, a TVBox subscription with live playlists, or an Xtream get.php link." = "An M3U or TXT playlist, a TVBox subscription with live playlists, or an Xtream get.php link.";
 
 "Hidden lists are not shown, and refresh only reads the shown ones." = "Hidden lists are not shown, and refresh only reads the shown ones.";
+
+"Participating Sources" = "Participating Sources";
+"Select None" = "Select None";
