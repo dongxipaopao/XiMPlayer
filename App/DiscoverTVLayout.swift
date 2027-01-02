@@ -33,7 +33,7 @@ enum DiscoverLayout {
 #if os(tvOS)
 import UIKit
 
-enum DiscoverTVFocus: Hashable { case search, source, page(Int) }
+enum DiscoverTVFocus: Hashable { case search, globalSearch, source, page(Int) }
 
 /// Directional focus moves between page dots; Select opens the title and Down enters the rail.
 /// The full hero is a focus section so the dot group is reachable from the sidebar.
