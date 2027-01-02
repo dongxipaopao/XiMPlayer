@@ -31,7 +31,18 @@ actor DiscoverPainter {
         // The rails use w500; the full-width cover needs enough pixels for the phone's display.
         let url = ["images.tmdb.org", "image.tmdb.org"].contains(source.host ?? "")
             ? URL(string: source.absoluteString.replacingOccurrences(of: "/w500/", with: "/w1280/").replacingOccurrences(of: "/w780/", with: "/w1280/")) ?? source : source
-        let task = Task { await self.render(url, headers: headers, soft: soft) }
+        // R107: a single transient failure (or the w1280 upgrade 404ing) left the detail
+        // hero black until a manual refresh re-ran this. Retry, then fall back to the
+        // original list URL, before giving up.
+        let task = Task { () -> DiscoverPaint? in
+            for candidate in url == source ? [url] : [url, source] {
+                for attempt in 0..<3 {
+                    if let result = await self.render(candidate, headers: headers, soft: soft) { return result }
+                    if attempt < 2 { try? await Task.sleep(for: .milliseconds(600 * (attempt + 1))) }
+                }
+            }
+            return nil
+        }
         pending[key] = task
         let result = await task.value
         pending[key] = nil
