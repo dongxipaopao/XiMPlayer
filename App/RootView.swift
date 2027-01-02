@@ -532,7 +532,13 @@ private struct PlayerPresentation: ViewModifier {
         // An iPhone watch page plays its own video at the top of the page (`VideoDetailView`).
         // A catalog search sheet on screen presents the player itself: a cover from here is under that sheet,
         // and presenting over it tears the sheet down, so the viewer lands back on the page under it (#1618).
-        content.fullScreenCover(item: Binding(get: { store.playsInWatchPage(playing) || !store.catalogSearchSheets.isEmpty ? nil : playing.map(PlayerSlot.init) },
+        content
+        #if os(iOS)
+        // R106: a cached video auto-landscape could leave landscape geometry letterboxed over
+        // the tab page after the player closed; playing ending re-asserts portrait geometry.
+        .onChange(of: playing == nil) { _, ended in if ended { PlayerOrientation.release() } }
+        #endif
+        .fullScreenCover(item: Binding(get: { store.playsInWatchPage(playing) || !store.catalogSearchSheets.isEmpty ? nil : playing.map(PlayerSlot.init) },
                                               set: { if $0 == nil, !store.playsInWatchPage(playing) { playing = nil } })) {
             // Handed in: the iPad app on a Mac presents a full-screen cover without the presenter's environment
             // objects, and every video stopped the app there ("No Observable object of type Store found").
