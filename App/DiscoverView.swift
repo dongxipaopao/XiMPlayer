@@ -153,7 +153,6 @@ struct DiscoverLibraryView: View {
     @State private var onScreen = false
     @Environment(\.scenePhase) private var scenePhase
     @State private var editing = false
-    @State private var searchShown = false
     /// Scrolled past the hero's foot: on the Mac the toolbar's scroll edge comes back.
     @State private var pastHero = false
     @Environment(\.openRoute) private var openRoute
@@ -366,7 +365,7 @@ struct DiscoverLibraryView: View {
                     .padding(.leading, 225)
                 }
                 Spacer(minLength: 0)
-                Button { searchShown = true } label: { Image(systemName: "text.magnifyingglass") }
+                Button { store.openGlobalSearch() } label: { Image(systemName: "text.magnifyingglass") }
                     .glassRoundIcon(side: 76)
                     .focused($tvFocus, equals: .search)
                     // Out of the focus graph until the capsule arms it (Dong, T599): Up and Down moves skip it, they
@@ -379,8 +378,8 @@ struct DiscoverLibraryView: View {
                             tvFocus = .page(featured.firstIndex { $0.key == heroState.id } ?? 0)
                         }
                     })
-                    .accessibilityLabel(L10n.text("Search Catalog"))
-                    .accessibilityIdentifier("discover.home.search")
+                    .accessibilityLabel(L10n.text("Global Search"))
+                    .accessibilityIdentifier("discover.home.globalSearch")
                     .padding(.trailing, 50)
             }
             .frame(maxWidth: .infinity).focusSection()
@@ -435,13 +434,12 @@ struct DiscoverLibraryView: View {
         #else
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
-                Button { searchShown = true } label: { Image(systemName: "text.magnifyingglass") }
-                    .accessibilityLabel(L10n.text("Search Catalog"))
-                    .accessibilityIdentifier("discover.home.search")
+                Button { store.openGlobalSearch() } label: { Image(systemName: "text.magnifyingglass") }
+                    .accessibilityLabel(L10n.text("Global Search"))
+                    .accessibilityIdentifier("discover.home.globalSearch")
             }
         }
         #endif
-        .modifier(DiscoverSearchPresentation(isPresented: $searchShown))
         #if os(tvOS)
         .ignoresSafeArea()
         #else
