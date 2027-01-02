@@ -77,9 +77,32 @@ public enum CloudStreams {
     /// A playable address for `source`. `refresh` resolves the file again when its CDN link expires. `parallel` caps
     /// the connections it reads ahead on; a proxy that downloads each request with its own threads wants few, so a
     /// loopback accelerator (`LocalAccelProxy`) is capped there whatever its drive's thread count says.
+    /// R108 TG UC 播放又坏了 (37KB/s trickle, UC浏览器会员高速播广告层): a bare UC CDN link
+    /// from a TG spider carries no UC playback headers, and UC's CDN throttles anything that
+    /// doesn't ask as its desktop client with the download address itself as Referer (the
+    /// same headers `QuarkFiles.shareHeaders` sends on the share route that plays). Normalise
+    /// every UC CDN source here so all routes (bare link, plugin direct, CatPaw direct) ask
+    /// the UC way; other headers (cookies a plugin set) are kept.
+    static func ucCDNHeaders(for url: URL, merging headers: [String: String]) -> [String: String] {
+        guard DriveThreads.drive(for: url) == .uc else { return headers }
+        var out = headers.filter { !["user-agent", "referer", "accept-encoding"].contains($0.key.lowercased()) }
+        out["User-Agent"] = QuarkFiles.ucUserAgent
+        out["Referer"] = url.absoluteString + "\\"
+        out["Accept-Encoding"] = "identity"
+        return out
+    }
+
     public static func register(_ source: Source, parallel: Int? = nil, refresh: @escaping @Sendable () async -> Source?) -> URL {
         let wanted = parallel ?? DriveThreads.drive(for: source.url)?.count ?? CloudByteStream.parallel
-        return register(source, session: CloudByteStream.session, parallel: LocalAccelProxy.cappedParallel(wanted, for: source.url), refresh: refresh)
+        let source = Source(url: source.url, headers: ucCDNHeaders(for: source.url, merging: source.headers),
+                            length: source.length, name: source.name,
+                            freshHeaders: source.freshHeaders, cookieHosts: source.cookieHosts)
+        return register(source, session: CloudByteStream.session, parallel: LocalAccelProxy.cappedParallel(wanted, for: source.url), refresh: {
+            guard let fresh = await refresh() else { return nil }
+            return Source(url: fresh.url, headers: ucCDNHeaders(for: fresh.url, merging: fresh.headers),
+                          length: fresh.length, name: fresh.name,
+                          freshHeaders: fresh.freshHeaders, cookieHosts: fresh.cookieHosts)
+        })
     }
     static func register(_ source: Source, session: URLSession, parallel: Int = CloudByteStream.parallel,
                          refresh: @escaping @Sendable () async -> Source?) -> URL {
@@ -91,6 +114,7 @@ public enum CloudStreams {
     /// throttles or stalls, while its UC原画（无限） line plays through a parallel proxy. Reading
     /// the same link through CloudStreams gives it the parallel route without changing the line.
     public static func rangedSource(_ url: URL, headers: [String: String]) async -> Source? {
+        let headers = ucCDNHeaders(for: url, merging: headers)
         let configuration = URLSessionConfiguration.ephemeral
         configuration.timeoutIntervalForRequest = 15
         configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
