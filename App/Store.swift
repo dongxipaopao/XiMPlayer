@@ -1967,6 +1967,14 @@ import TVCore
         guard let subscription, subscription.sites.filter(\.isCloudFiles) != CloudFilesSource.sites() else { return }
         rebuildSubscription()
     }
+    /// The Discover (TMDB) magnifier is Global Search itself (user 2027-01-02): the same page, scope and
+    /// results as the Global Search tab, not the TMDB catalog search. Hidden-tab handling matches searchVideos.
+    func openGlobalSearch() {
+        #if os(tvOS)
+        if hiddenSections.contains(.search) { opensHiddenSearch = true; return }
+        #endif
+        section = .search
+    }
     func searchVideos(_ title: String) {
         guard let config = subscription else { return }
         let keyword = title.trimmingCharacters(in: .whitespacesAndNewlines)
