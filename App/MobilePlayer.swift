@@ -222,7 +222,23 @@ struct MobilePlayerView: View {
                   PlayerOrientation.available, horizontalSizeClass == .compact || verticalSizeClass == .compact,
                   size.width > 0, size.height > 0 else { return }
             decidedCacheOrientation = true
-            if size.width != size.height { PlayerOrientation.set(landscape: size.width > size.height) }
+            if size.width > size.height {
+                // R108 锁定竖屏情况还会横屏显示: cache auto-landscape must respect the
+                // system Portrait Orientation Lock. There is no lock API, so only turn when
+                // the phone is already physically/interface landscape; held upright (locked
+                // or not) the cached film stays upright until the viewer taps Rotate, which
+                // is the explicit override. Forcing landscape here also left the home page
+                // rotated after exit.
+                let device = UIDevice.current.orientation
+                let scene = UIApplication.shared.appWindowScene
+                if device.isLandscape || scene?.interfaceOrientation.isLandscape == true {
+                    PlayerOrientation.set(landscape: true)
+                } else {
+                    Diagnostics.shared.record(.info, "player", "cache auto-landscape skipped: upright (portrait lock respected)")
+                }
+            } else if size.width < size.height {
+                PlayerOrientation.set(landscape: false)
+            }
         }
         .onChange(of: channel.id) { _, _ in
             // R41: each video starts Fit; a persisted Fill from an
