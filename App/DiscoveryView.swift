@@ -19,6 +19,7 @@ struct GlobalSearchView: View {
     @Environment(Store.self) private var store
     @FocusState private var inputFocused: Bool
     @State private var showFailures = false
+    @State private var showSourceFilter = false
     /// The sources being searched right now, under the summary; folded away unless asked for.
     @AppStorage("searchShowsActivity") private var showsActivity = false
     /// Whether the end of the results is on screen, so finished pages can ask for the next.
@@ -93,6 +94,7 @@ struct GlobalSearchView: View {
             .screenBackdrop()
             .fullScreenCover(isPresented: $entering) { searchEntry }
             .sheet(isPresented: $showFailures) { failureDetails }
+            .sheet(isPresented: $showSourceFilter) { sourceFilterSheet }
             .onAppear { if let config = store.subscription { model.resumeSuspended(config: config) } }
             // The keyboard's screen covers the page without leaving it, so a running search goes on under it.
             .onDisappear { if !entering { endVisible = false; model.suspend() } }
@@ -120,6 +122,7 @@ struct GlobalSearchView: View {
             .scrollDismissesKeyboard(.interactively)
             #endif
             .sheet(isPresented: $showFailures) { failureDetails }
+            .sheet(isPresented: $showSourceFilter) { sourceFilterSheet }
             .onAppear {
                 // Not on iPhone and iPad: the keyboard would cover the tab bar, and a tab's root page has no back
                 // button, so there would be no way to leave without searching.
@@ -156,6 +159,7 @@ struct GlobalSearchView: View {
                 }
                 #endif
                 if let config = store.subscription {
+                    sourceFilterButton(config)
                     if model.keyword.isEmpty {
                         #if os(tvOS)
                         // Recent searches are on the keyboard's screen, with the suggestions.
@@ -659,6 +663,93 @@ struct GlobalSearchView: View {
         if !Task.isCancelled { suggested = titles }
     }
     #endif
+
+    /// R106 参与搜索源筛选: every eligible source, checked by default; 全选 checks all,
+    /// 全不选 unchecks all, then each source toggles by hand. The list stays open while
+    /// toggling (a sheet, not a menu), and only checked sources are asked.
+    private func eligibleSites(_ config: Subscription) -> [Site] {
+        SearchModel.eligible(config.sites, jarURL: config.spiderURL) { store.hiddenSources.contains($0, origin: config.origin) }
+    }
+    private func participatingCount(_ config: Subscription) -> Int {
+        let sites = eligibleSites(config)
+        guard let selected = model.participatingSourceKeys else { return sites.count }
+        return sites.filter { selected.contains($0.key) }.count
+    }
+    @ViewBuilder private func sourceFilterButton(_ config: Subscription) -> some View {
+        HStack(spacing: 10) {
+            Button { showSourceFilter = true } label: {
+                Label("\(L10n.text("Participating Sources")) \(participatingCount(config))/\(eligibleSites(config).count)",
+                      systemImage: "line.3.horizontal.decrease.circle")
+            }
+            .controlButton()
+            .accessibilityIdentifier("search.sourceFilter")
+            Spacer(minLength: 0)
+        }
+        #if os(tvOS)
+        .focusSection()
+        #endif
+    }
+    @ViewBuilder private var sourceFilterSheet: some View {
+        if let config = store.subscription {
+            let sites = eligibleSites(config)
+            NavigationStack {
+                List {
+                    Section {
+                        Button { model.participatingSourceKeys = nil } label: {
+                            Label(L10n.text("Select All"), systemImage: "checkmark.circle.fill")
+                        }.accessibilityIdentifier("search.sourceFilter.all")
+                        Button { model.participatingSourceKeys = [] } label: {
+                            Label(L10n.text("Select None"), systemImage: "circle")
+                        }.accessibilityIdentifier("search.sourceFilter.none")
+                    }
+                    Section {
+                        ForEach(sites) { site in
+                            let checked = model.participatingSourceKeys?.contains(site.key) ?? true
+                            Button {
+                                var selected = model.participatingSourceKeys ?? Set(sites.map(\.key))
+                                if checked { selected.remove(site.key) } else { selected.insert(site.key) }
+                                model.participatingSourceKeys = selected.count == sites.count ? nil : selected
+                            } label: {
+                                HStack(spacing: 12) {
+                                    Image(systemName: checked ? "checkmark.circle.fill" : "circle")
+                                        .foregroundStyle(checked ? Brand.accent : .secondary)
+                                    Text(SourceLabel(site.name).text).foregroundStyle(.primary)
+                                    Spacer(minLength: 0)
+                                }
+                            }
+                            .accessibilityIdentifier("search.sourceFilter.\(site.key)")
+                            .accessibilityValue(checked ? "checked" : "unchecked")
+                        }
+                    }
+                }
+                .screenTitle(L10n.text("Participating Sources"))
+                .screenBackdrop()
+                #if !os(tvOS)
+                .toolbar {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button(L10n.text("Done")) {
+                            showSourceFilter = false
+                            if !model.keyword.isEmpty { submit(config) }
+                        }
+                    }
+                }
+                #else
+                .safeAreaInset(edge: .bottom) {
+                    HStack {
+                        Spacer()
+                        Button(L10n.text("Done")) {
+                            showSourceFilter = false
+                            if !model.keyword.isEmpty { submit(config) }
+                        }.controlButton(prominent: true)
+                    }.padding(32).controlBackdrop()
+                }
+                #endif
+            }
+            #if os(tvOS)
+            .frame(width: 1000, height: 760)
+            #endif
+        }
+    }
 
     private func submit(_ config: Subscription) {
         let keyword = model.draft.trimmingCharacters(in: .whitespacesAndNewlines)
