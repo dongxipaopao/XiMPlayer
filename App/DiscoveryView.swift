@@ -702,6 +702,56 @@ struct GlobalSearchView: View {
     @ViewBuilder private var sourceFilterSheet: some View {
         if let config = store.subscription {
             let sites = eligibleSites(config)
+            #if os(tvOS)
+            // 1.8.49: 上下毛玻璃窄一些、两列、左右边距宽一点，焦点胶囊两端不切。
+            VStack(spacing: 0) {
+                HStack(spacing: 16) {
+                    Text(L10n.text("Participating Sources")).font(.title3.weight(.semibold))
+                    Spacer()
+                    Button { model.participatingSourceKeys = nil } label: {
+                        Label(L10n.text("Select All"), systemImage: "checkmark.circle.fill")
+                    }.controlButton().accessibilityIdentifier("search.sourceFilter.all")
+                    Button { model.participatingSourceKeys = [] } label: {
+                        Label(L10n.text("Select None"), systemImage: "circle")
+                    }.controlButton().accessibilityIdentifier("search.sourceFilter.none")
+                }
+                .padding(.horizontal, 64).padding(.vertical, 14).controlBackdrop()
+                ScrollView {
+                    LazyVGrid(columns: [GridItem(.flexible(), spacing: 28), GridItem(.flexible(), spacing: 28)], spacing: 14) {
+                        ForEach(sites) { site in
+                            let checked = model.participatingSourceKeys?.contains(site.key) ?? true
+                            Button {
+                                var selected = model.participatingSourceKeys ?? Set(sites.map(\.key))
+                                if checked { selected.remove(site.key) } else { selected.insert(site.key) }
+                                model.participatingSourceKeys = selected.count == sites.count ? nil : selected
+                            } label: {
+                                HStack(spacing: 12) {
+                                    Image(systemName: checked ? "checkmark.circle.fill" : "circle")
+                                        .foregroundStyle(checked ? Brand.accent : .secondary)
+                                    Text(SourceLabel(site.name).text).foregroundStyle(.primary).lineLimit(1)
+                                    Spacer(minLength: 0)
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                            .controlButton()
+                            .accessibilityIdentifier("search.sourceFilter.\(site.key)")
+                            .accessibilityValue(checked ? "checked" : "unchecked")
+                        }
+                    }
+                    .padding(.horizontal, 64).padding(.vertical, 28)
+                }
+                HStack {
+                    Spacer()
+                    Button(L10n.text("Done")) {
+                        showSourceFilter = false
+                        if !model.keyword.isEmpty { submit(config) }
+                    }.controlButton(prominent: true)
+                }
+                .padding(.horizontal, 64).padding(.vertical, 12).controlBackdrop()
+            }
+            .screenBackdrop()
+            .frame(width: 1280, height: 820)
+            #else
             NavigationStack {
                 List {
                     Section {
@@ -734,7 +784,6 @@ struct GlobalSearchView: View {
                 }
                 .screenTitle(L10n.text("Participating Sources"))
                 .screenBackdrop()
-                #if !os(tvOS)
                 .toolbar {
                     ToolbarItem(placement: .confirmationAction) {
                         Button(L10n.text("Done")) {
@@ -743,20 +792,7 @@ struct GlobalSearchView: View {
                         }
                     }
                 }
-                #else
-                .safeAreaInset(edge: .bottom) {
-                    HStack {
-                        Spacer()
-                        Button(L10n.text("Done")) {
-                            showSourceFilter = false
-                            if !model.keyword.isEmpty { submit(config) }
-                        }.controlButton(prominent: true)
-                    }.padding(32).controlBackdrop()
-                }
-                #endif
             }
-            #if os(tvOS)
-            .frame(width: 1000, height: 760)
             #endif
         }
     }
