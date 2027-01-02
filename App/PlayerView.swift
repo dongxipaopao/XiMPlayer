@@ -959,7 +959,7 @@ private struct PlayerSurface: NSViewRepresentable {
         scene.requestGeometryUpdate(.iOS(interfaceOrientations: wanted)) { @Sendable error in
             Task { @MainActor in
                 guard generation == self.generation else { return }
-                if attempt >= 4 {
+                if attempt >= 8 {
                     Diagnostics.shared.record(.warning, "player", "Rotation refused: \(error.localizedDescription)")
                 }
             }
@@ -967,11 +967,15 @@ private struct PlayerSurface: NSViewRepresentable {
         // The error handler says nothing on success, and a refused request during a
         // presentation/dismissal animation may never be retried by the system: verify the
         // scene actually turned, and re-ask (bounded) while this request is still latest.
-        guard attempt < 4 else { return }
+        guard attempt < 8 else { return }
         Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(attempt == 0 ? 350 : 700))
             guard generation == self.generation, let scene = UIApplication.shared.appWindowScene else { return }
-            let turned = landscape ? scene.interfaceOrientation.isLandscape : scene.interfaceOrientation.isPortrait
+            // Geometry too, not only the reported orientation: the stuck state is a landscape
+            // window letterboxed in a portrait screen, which can report portrait already.
+            let bounds = (scene.windows.first { $0.isKeyWindow } ?? scene.windows.first)?.bounds ?? .zero
+            let turned = landscape ? scene.interfaceOrientation.isLandscape && bounds.width >= bounds.height
+                                   : scene.interfaceOrientation.isPortrait && bounds.height >= bounds.width
             if !turned { apply(landscape: landscape, generation: generation, attempt: attempt + 1) }
         }
     }
@@ -980,8 +984,21 @@ private struct PlayerSurface: NSViewRepresentable {
     /// says landscape (a watch page's hold, a stale retry), a scene still lying in landscape
     /// geometry must be asked upright again, or the page under it stays letterboxed.
     static func release() {
-        if mask == .landscape || UIApplication.shared.appWindowScene?.interfaceOrientation.isLandscape == true {
+        let scene = UIApplication.shared.appWindowScene
+        let bounds = (scene?.windows.first { $0.isKeyWindow } ?? scene?.windows.first)?.bounds ?? .zero
+        if mask == .landscape || scene?.interfaceOrientation.isLandscape == true || bounds.width > bounds.height {
+            Diagnostics.shared.record(.info, "player", "orientation release mask=\(mask.rawValue) bounds=\(Int(bounds.width))x\(Int(bounds.height))")
             set(landscape: false)
+            // The cover's dismissal animation can refuse the first portrait requests and the
+            // bounded retries can run out under it; re-assert once after it, unless a newer
+            // request (a new player) superseded this release meanwhile.
+            let released = generation
+            Task { @MainActor in
+                try? await Task.sleep(for: .seconds(2))
+                guard generation == released, let scene = UIApplication.shared.appWindowScene else { return }
+                let bounds = (scene.windows.first { $0.isKeyWindow } ?? scene.windows.first)?.bounds ?? .zero
+                if bounds.width > bounds.height { set(landscape: false) }
+            }
         }
     }
 
