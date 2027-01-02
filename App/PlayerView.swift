@@ -936,7 +936,12 @@ private struct PlayerSurface: NSViewRepresentable {
 
     private static func apply(landscape: Bool, generation: Int, attempt: Int) {
         guard generation == self.generation, let scene = UIApplication.shared.appWindowScene else { return }
-        mask = landscape ? .landscape : holdsPortrait ? .portrait : .allButUpsideDown
+        // R108 播缓存文件退出后现在观看页整体旋转90度: returning upright used to relax the
+        // mask straight back to allButUpsideDown, so a refused/ignored portrait geometry
+        // request left the interface lying in landscape (tab bar down the left side) with
+        // nothing forcing it back. Hold portrait-only until the scene is verified upright,
+        // then relax (below).
+        mask = landscape ? .landscape : .portrait
         // R92 旋转按钮失灵: diagnostics carry 25 "Rotation refused"
         // (BSActionErrorDomain 1) since 2026-12-18. The update was
         // announced only to the top presented controller reached
@@ -959,7 +964,7 @@ private struct PlayerSurface: NSViewRepresentable {
         scene.requestGeometryUpdate(.iOS(interfaceOrientations: wanted)) { @Sendable error in
             Task { @MainActor in
                 guard generation == self.generation else { return }
-                if attempt >= 8 {
+                if attempt >= 20 {
                     Diagnostics.shared.record(.warning, "player", "Rotation refused: \(error.localizedDescription)")
                 }
             }
@@ -967,7 +972,7 @@ private struct PlayerSurface: NSViewRepresentable {
         // The error handler says nothing on success, and a refused request during a
         // presentation/dismissal animation may never be retried by the system: verify the
         // scene actually turned, and re-ask (bounded) while this request is still latest.
-        guard attempt < 8 else { return }
+        guard attempt < 20 else { return }
         Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(attempt == 0 ? 350 : 700))
             guard generation == self.generation, let scene = UIApplication.shared.appWindowScene else { return }
@@ -976,7 +981,20 @@ private struct PlayerSurface: NSViewRepresentable {
             let bounds = (scene.windows.first { $0.isKeyWindow } ?? scene.windows.first)?.bounds ?? .zero
             let turned = landscape ? scene.interfaceOrientation.isLandscape && bounds.width >= bounds.height
                                    : scene.interfaceOrientation.isPortrait && bounds.height >= bounds.width
-            if !turned { apply(landscape: landscape, generation: generation, attempt: attempt + 1) }
+            if turned {
+                // Upright verified: relax the temporary portrait-only mask (unless a watch
+                // page is holding portrait), so browsing can turn again as before.
+                if !landscape, !holdsPortrait, mask == .portrait {
+                    mask = .allButUpsideDown
+                    let window = scene.windows.first { $0.isKeyWindow } ?? scene.windows.first
+                    var controller = window?.rootViewController
+                    while let current = controller {
+                        current.setNeedsUpdateOfSupportedInterfaceOrientations()
+                        controller = current.presentedViewController
+                    }
+                    Diagnostics.shared.record(.info, "player", "orientation upright verified, mask relaxed")
+                }
+            } else { apply(landscape: landscape, generation: generation, attempt: attempt + 1) }
         }
     }
 
@@ -994,10 +1012,18 @@ private struct PlayerSurface: NSViewRepresentable {
             // request (a new player) superseded this release meanwhile.
             let released = generation
             Task { @MainActor in
-                try? await Task.sleep(for: .seconds(2))
-                guard generation == released, let scene = UIApplication.shared.appWindowScene else { return }
-                let bounds = (scene.windows.first { $0.isKeyWindow } ?? scene.windows.first)?.bounds ?? .zero
-                if bounds.width > bounds.height { set(landscape: false) }
+                // R108: cache playback exit could still land rotated; re-assert at growing
+                // intervals while still landscape and no newer request superseded us.
+                for delay in [2, 5, 10] {
+                    try? await Task.sleep(for: .seconds(delay))
+                    guard generation == released, let scene = UIApplication.shared.appWindowScene else { return }
+                    let bounds = (scene.windows.first { $0.isKeyWindow } ?? scene.windows.first)?.bounds ?? .zero
+                    if bounds.width > bounds.height || scene.interfaceOrientation.isLandscape {
+                        Diagnostics.shared.record(.warning, "player", "orientation still landscape after release, re-asserting portrait")
+                        set(landscape: false)
+                        return
+                    }
+                }
             }
         }
     }
