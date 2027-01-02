@@ -4,6 +4,17 @@ import Testing
 @testable import TVCore
 
 struct CloudStreamsTests {
+    @Test func ucCDNHeadersAskTheUCWay() {
+        let url = URL(string: "https://dl-c-sz-cf.pds.yun.cn/file/movie.mkv?sign=x")!
+        let headers = CloudStreams.ucCDNHeaders(for: url, merging: ["User-Agent": "browser", "Cookie": "a=b"])
+        #expect(headers["User-Agent"]?.contains("uc-cloud-drive") == true)
+        #expect(headers["Referer"] == url.absoluteString + "\\")
+        #expect(headers["Accept-Encoding"] == "identity")
+        #expect(headers["Cookie"] == "a=b")
+        let other = URL(string: "https://example.com/movie.mkv")!
+        #expect(CloudStreams.ucCDNHeaders(for: other, merging: ["User-Agent": "browser"]) == ["User-Agent": "browser"])
+    }
+
     /// A file the size of a few chunks whose bytes encode their own offset, behind a Range server.
     private func served(_ name: String, size: Int) async throws -> (url: URL, bytes: Data) {
         var bytes = Data(count: size)
