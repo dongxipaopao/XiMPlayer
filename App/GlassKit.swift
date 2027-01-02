@@ -1376,9 +1376,16 @@ struct PosterImage: View {
         .task(id: resource) {
             bitmap = nil
             guard let resource else { return }
-            if let image = try? await PosterLoader.shared.load(resource), !Task.isCancelled {
-                bitmap = image
-                aspect?.wrappedValue = CGFloat(image.image.width) / CGFloat(max(image.image.height, 1))
+            // R107: one transient failure left the placeholder until the view was remade
+            // (manual refresh). Retry a couple of times before settling for it.
+            for attempt in 0..<3 {
+                if let image = try? await PosterLoader.shared.load(resource), !Task.isCancelled {
+                    bitmap = image
+                    aspect?.wrappedValue = CGFloat(image.image.width) / CGFloat(max(image.image.height, 1))
+                    return
+                }
+                if Task.isCancelled { return }
+                if attempt < 2 { try? await Task.sleep(for: .milliseconds(600 * (attempt + 1))) }
             }
         }
     }
