@@ -90,7 +90,13 @@ struct GlobalSearchView: View {
         searchResults
             // A field beside the sidebar button rather than the system keyboard across the top of the page, so the
             // results get the screen (#415). Selecting it opens the keyboard on a screen of its own.
-            .modifier(BesideSidebarButton(title: AppSection.search.title, reservesTabSpace: !fromHiddenTab) { searchField })
+            .modifier(BesideSidebarButton(title: AppSection.search.title, reservesTabSpace: !fromHiddenTab) {
+                // 1.8.49 tvOS 全局搜索重叠: one row — 参与搜索源胶囊 in front, search field behind.
+                HStack(spacing: 16) {
+                    if let config = store.subscription { sourceFilterButton(config).fixedSize() }
+                    searchField
+                }
+            })
             .screenBackdrop()
             .fullScreenCover(isPresented: $entering) { searchEntry }
             .sheet(isPresented: $showFailures) { failureDetails }
@@ -159,7 +165,9 @@ struct GlobalSearchView: View {
                 }
                 #endif
                 if let config = store.subscription {
+                    #if !os(tvOS)
                     sourceFilterButton(config)
+                    #endif
                     if model.keyword.isEmpty {
                         #if os(tvOS)
                         // Recent searches are on the keyboard's screen, with the suggestions.
@@ -683,7 +691,9 @@ struct GlobalSearchView: View {
             }
             .controlButton()
             .accessibilityIdentifier("search.sourceFilter")
+            #if !os(tvOS)
             Spacer(minLength: 0)
+            #endif
         }
         #if os(tvOS)
         .focusSection()
