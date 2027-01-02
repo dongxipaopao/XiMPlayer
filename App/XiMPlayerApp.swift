@@ -43,6 +43,10 @@ import TVServices
         #if os(iOS)
         DownloadsLifecycle.install()
         #endif
+        // R106: brightness/volume slides are the standard player gesture; restore a stored-off switch once.
+        if PictureLevel.restoreStandardSlides() {
+            Diagnostics.shared.record(.info, "player", "level slides restored on (R106)")
+        }
         SubtitleTranslationSetup.install()
         // Signed-in Telegram browsing (MTProto) for withheld-preview channels.
         TelegramAccount.install()
