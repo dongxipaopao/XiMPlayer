@@ -676,9 +676,34 @@ struct DiscoverDetailView: View {
     var loading = true
     var failed = false
     var scrollY: CGFloat = 0
+    private var generation = 0
+
+    /// First cover that paints, in preference order, duplicates dropped.
+    private func paintFirst(_ candidates: [URL?]) async -> DiscoverPaint? {
+        var seen: Set<URL> = []
+        for candidate in candidates {
+            guard let candidate, seen.insert(candidate).inserted else { continue }
+            if let result = await DiscoverPainter.shared.paint(candidate) { return result }
+            if Task.isCancelled { return nil }
+        }
+        return nil
+    }
+
     func load(_ item: TMDBCatalog.Item) async {
         loading = true; failed = false
+        generation += 1
+        let generation = generation
         defer { loading = false }
+        // R107: paint the cover the list already showed right away, in parallel with the
+        // details request. Before, the hero waited for details and then made a single
+        // paint attempt; a transient miss left it black until a manual refresh.
+        if paint == nil {
+            Task { [weak self] in
+                guard let result = await self?.paintFirst([item.poster, item.backdrop]) else { return }
+                guard let self, self.generation == generation, self.paint == nil else { return }
+                self.paint = result
+            }
+        }
         do {
             let started = ContinuousClock.now
             let value: TMDBMatch.Details
@@ -691,11 +716,12 @@ struct DiscoverDetailView: View {
             guard !Task.isCancelled else { return }
             details = value
             trailer = nil
-            // R28: the cover falls back through every picture the page already has — hero
-            // poster, poster, backdrop, then the list's own — instead of only the hero poster
-            // or list poster, which left the detail blank when those two were missing.
-            if let poster = value.heroPoster ?? value.poster ?? value.backdrop ?? item.poster ?? item.backdrop {
-                paint = await DiscoverPainter.shared.paint(poster)
+            // R28/R107: try every picture in preference order until one paints — hero
+            // poster, poster, backdrop, then the list's own — instead of a single attempt
+            // at the first non-nil, which left the detail black on a transient miss.
+            if let result = await paintFirst([value.heroPoster, value.poster, value.backdrop, item.poster, item.backdrop]),
+               generation == self.generation {
+                paint = result
             }
             let preferred = await DiscoverTrailerResolver.shared.preferredTrailer(for: value)
             if details?.id == value.id { trailer = preferred }
@@ -703,8 +729,9 @@ struct DiscoverDetailView: View {
             // R28: details failing must not blank the cover the list already showed.
             if !Task.isCancelled {
                 failed = true
-                if paint == nil, let poster = item.poster ?? item.backdrop {
-                    paint = await DiscoverPainter.shared.paint(poster)
+                if paint == nil, let result = await paintFirst([item.poster, item.backdrop]),
+                   generation == self.generation {
+                    paint = result
                 }
             }
         }
