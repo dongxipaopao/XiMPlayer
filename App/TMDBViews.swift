@@ -1043,7 +1043,17 @@ struct TMDBArtwork: View {
         // renamed app's default agent would blank detail artwork the same way.
         request.setValue(TMDBMatch.userAgent, forHTTPHeaderField: "User-Agent")
         for (field, value) in headers { request.setValue(value, forHTTPHeaderField: field) }
-        guard let (data, _) = try? await URLSession.shared.data(for: request),
+        // R107: retry transient failures; a single miss left detail artwork blank
+        // until a manual refresh remade the view.
+        var data: Data?
+        for attempt in 0..<3 {
+            if let (loaded, response) = try? await URLSession.shared.data(for: request),
+               (response as? HTTPURLResponse).map({ $0.statusCode == 200 }) ?? true {
+                data = loaded; break
+            }
+            if attempt < 2 { try? await Task.sleep(for: .milliseconds(600 * (attempt + 1))) }
+        }
+        guard let data,
               let source = CGImageSourceCreateWithData(data as CFData, nil),
               let decoded = CGImageSourceCreateThumbnailAtIndex(source, 0, [
                 kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceCreateThumbnailWithTransform: true,
