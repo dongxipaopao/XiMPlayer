@@ -2862,3 +2862,6 @@
 "Increase by 5 Seconds" = "增加 5 秒";
 "Decrease by 5 Seconds" = "减少 5 秒";
 "Reset to 20 Seconds" = "恢复默认 20 秒";
+
+"Participating Sources" = "参与搜索源";
+"Select None" = "全不选";
