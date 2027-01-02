@@ -575,6 +575,12 @@ struct PlaybackView: View {
 
     /// Back: closes the player; on a watch page, leaves Full Screen, or the page.
     private func exit() {
+        // R109 离线文件全屏直接点箭头返回后离线页旋转90度: the arrow dismissed
+        // straight away and orientation release only ran on disappear, by which
+        // time its condition could already read portrait; the dismissal itself
+        // then left the page in landscape geometry with nothing to correct it.
+        // Restore upright before dismissing, on every arrow/back path.
+        PlayerOrientation.release()
         guard let watch else { return dismiss() }
         if watch.fullScreen { toggleFullScreen() } else { watch.leave() }
     }
@@ -1007,22 +1013,27 @@ private struct PlayerSurface: NSViewRepresentable {
         if mask == .landscape || scene?.interfaceOrientation.isLandscape == true || bounds.width > bounds.height {
             Diagnostics.shared.record(.info, "player", "orientation release mask=\(mask.rawValue) bounds=\(Int(bounds.width))x\(Int(bounds.height))")
             set(landscape: false)
-            // The cover's dismissal animation can refuse the first portrait requests and the
-            // bounded retries can run out under it; re-assert once after it, unless a newer
-            // request (a new player) superseded this release meanwhile.
-            let released = generation
-            Task { @MainActor in
-                // R108: cache playback exit could still land rotated; re-assert at growing
-                // intervals while still landscape and no newer request superseded us.
-                for delay in [2, 5, 10] {
-                    try? await Task.sleep(for: .seconds(delay))
-                    guard generation == released, let scene = UIApplication.shared.appWindowScene else { return }
-                    let bounds = (scene.windows.first { $0.isKeyWindow } ?? scene.windows.first)?.bounds ?? .zero
-                    if bounds.width > bounds.height || scene.interfaceOrientation.isLandscape {
-                        Diagnostics.shared.record(.warning, "player", "orientation still landscape after release, re-asserting portrait")
-                        set(landscape: false)
-                        return
-                    }
+        }
+        // R109: the watchdog runs unconditionally. On the arrow path the release
+        // moment can read portrait already (mask relaxed, bounds upright) and the
+        // dismissal animation afterwards rotates the underlying page into
+        // landscape geometry; a conditional watchdog never started and the
+        // offline page stayed sideways. Keep checking after dismissal; only
+        // correct when the phone itself is upright (or flat), so intentional
+        // landscape browsing after closing is never fought, and stop as soon as
+        // a newer orientation request (a new player) supersedes this release.
+        let released = generation
+        Task { @MainActor in
+            for delay in [1, 2, 4, 8, 15] {
+                try? await Task.sleep(for: .seconds(delay))
+                guard generation == released, let scene = UIApplication.shared.appWindowScene else { return }
+                let bounds = (scene.windows.first { $0.isKeyWindow } ?? scene.windows.first)?.bounds ?? .zero
+                let stuck = bounds.width > bounds.height || scene.interfaceOrientation.isLandscape
+                let device = UIDevice.current.orientation
+                if stuck, !device.isLandscape {
+                    Diagnostics.shared.record(.warning, "player", "orientation still landscape after release, re-asserting portrait")
+                    set(landscape: false)
+                    return
                 }
             }
         }
