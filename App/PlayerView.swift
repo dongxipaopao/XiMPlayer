@@ -1044,16 +1044,26 @@ private struct PlayerSurface: NSViewRepresentable {
         // R110: watchdog judges root geometry/traits, not window alone (see Snapshot).
         // Stuck geometry inside a portrait window is corrected regardless of how the
         // phone is held; a genuinely landscape interface while held landscape is left.
+        // 1.8.49 diagnostics (09a52e51): the stuck state is win=874x402 root=874x402
+        // iface=1 (portrait) dev=1 vCompact=true mask=2 — geometry landscape while
+        // interface/device already portrait. R110's two conditions both missed it
+        // (window not portrait; interface not landscape), so the watchdog never
+        // re-asserted and the page lay sideways ~11s until the apply retry landed.
+        // Geometry-vs-device mismatch is stuck, whatever interfaceOrientation says.
+        // Checks are absolute offsets (0.5/1/2/4/8s), not cumulative sleeps.
         let released = generation
         Task { @MainActor in
-            for delay in [1, 2, 4, 8, 15] {
-                try? await Task.sleep(for: .seconds(delay))
+            var elapsed = 0.0
+            for delay in [0.5, 1.0, 2.0, 4.0, 8.0] {
+                try? await Task.sleep(for: .seconds(delay - elapsed))
+                elapsed = delay
                 guard generation == released, let scene = UIApplication.shared.appWindowScene else { return }
                 let snap = snapshot(scene)
                 Diagnostics.shared.record(.info, "player", "orientation watchdog \(snap.text)")
                 let portraitWindowStuck = snap.window.height >= snap.window.width && snap.stuckGeometry
                 let landscapeHeldUpright = snap.interface.isLandscape && !snap.device.isLandscape
-                if portraitWindowStuck || landscapeHeldUpright {
+                let geometryLandscapeDeviceUpright = snap.window.width > snap.window.height && !snap.device.isLandscape
+                if portraitWindowStuck || landscapeHeldUpright || geometryLandscapeDeviceUpright {
                     Diagnostics.shared.record(.warning, "player", "orientation stuck after release, re-asserting portrait \(snap.text)")
                     // Force the root to re-layout under the portrait mask; geometry
                     // request alone was refused/ignored in this state in R106-R109.
