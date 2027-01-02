@@ -153,6 +153,7 @@ struct DiscoverLibraryView: View {
     @State private var onScreen = false
     @Environment(\.scenePhase) private var scenePhase
     @State private var editing = false
+    @State private var searchShown = false
     /// Scrolled past the hero's foot: on the Mac the toolbar's scroll edge comes back.
     @State private var pastHero = false
     @Environment(\.openRoute) private var openRoute
@@ -365,7 +366,9 @@ struct DiscoverLibraryView: View {
                     .padding(.leading, 225)
                 }
                 Spacer(minLength: 0)
-                Button { store.openGlobalSearch() } label: { Image(systemName: "text.magnifyingglass") }
+                // R106: the TMDB catalog search stays as it was; a second magnifier after it opens
+                // Global Search (user: 前面那个保留原来的tmdb搜索功能，后面再增加一个🔍实现全局搜索).
+                Button { searchShown = true } label: { Image(systemName: "text.magnifyingglass") }
                     .glassRoundIcon(side: 76)
                     .focused($tvFocus, equals: .search)
                     // Out of the focus graph until the capsule arms it (Dong, T599): Up and Down moves skip it, they
@@ -374,12 +377,26 @@ struct DiscoverLibraryView: View {
                     .focusable(onSwitchSource == nil || searchArmed || featured.isEmpty)
                     .onMoveCommand(perform: featured.isEmpty ? nil : { direction in
                         if direction == .left, onSwitchSource != nil { tvFocus = .source }
+                        else if direction == .right { tvFocus = .globalSearch }
+                        else if direction == .down, heroShown, !featured.isEmpty {
+                            tvFocus = .page(featured.firstIndex { $0.key == heroState.id } ?? 0)
+                        }
+                    })
+                    .accessibilityLabel(L10n.text("Search Catalog"))
+                    .accessibilityIdentifier("discover.home.search")
+                Button { store.openGlobalSearch() } label: { Image(systemName: "magnifyingglass") }
+                    .glassRoundIcon(side: 76)
+                    .focused($tvFocus, equals: .globalSearch)
+                    .focusable(onSwitchSource == nil || searchArmed || featured.isEmpty)
+                    .onMoveCommand(perform: featured.isEmpty ? nil : { direction in
+                        if direction == .left { tvFocus = .search }
                         else if direction == .down, heroShown, !featured.isEmpty {
                             tvFocus = .page(featured.firstIndex { $0.key == heroState.id } ?? 0)
                         }
                     })
                     .accessibilityLabel(L10n.text("Global Search"))
                     .accessibilityIdentifier("discover.home.globalSearch")
+                    .padding(.leading, 16)
                     .padding(.trailing, 50)
             }
             .frame(maxWidth: .infinity).focusSection()
@@ -400,7 +417,7 @@ struct DiscoverLibraryView: View {
             // The switch's first-cover move landed: the flag is spent whatever path brought the focus there.
             if case .page = focus, discoverSwitched?.wrappedValue == true { discoverSwitched?.wrappedValue = false }
             // The magnifier was left: disarm it, so the engine's next vertical pick skips it again (Dong, T599).
-            if old == .search, focus != .search { searchArmed = false }
+            if (old == .search || old == .globalSearch), focus != .search, focus != .globalSearch { searchArmed = false }
         }
         // Entering the page lands on the source capsule (the magnifier only when there is no source switch), once (T476).
         // defaultFocus makes the engine's own first pick that button, so nothing moves afterwards and the page
@@ -434,12 +451,18 @@ struct DiscoverLibraryView: View {
         #else
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
-                Button { store.openGlobalSearch() } label: { Image(systemName: "text.magnifyingglass") }
+                Button { searchShown = true } label: { Image(systemName: "text.magnifyingglass") }
+                    .accessibilityLabel(L10n.text("Search Catalog"))
+                    .accessibilityIdentifier("discover.home.search")
+            }
+            ToolbarItem(placement: .primaryAction) {
+                Button { store.openGlobalSearch() } label: { Image(systemName: "magnifyingglass") }
                     .accessibilityLabel(L10n.text("Global Search"))
                     .accessibilityIdentifier("discover.home.globalSearch")
             }
         }
         #endif
+        .modifier(DiscoverSearchPresentation(isPresented: $searchShown))
         #if os(tvOS)
         .ignoresSafeArea()
         #else
