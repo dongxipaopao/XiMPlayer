@@ -88,6 +88,19 @@ import Testing
     #expect(!PictureLevel.isVertical(movedX: .nan, movedY: 8))
 }
 
+@Test func standardLevelSlidesAreRestoredOnce() {
+    let suite = "PictureLevelTests-" + UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    defaults.set(false, forKey: PictureLevel.key)
+    #expect(PictureLevel.restoreStandardSlides(defaults: defaults))
+    #expect(defaults.bool(forKey: PictureLevel.key))
+    // A later deliberate off in Settings survives the one-time restore.
+    defaults.set(false, forKey: PictureLevel.key)
+    #expect(!PictureLevel.restoreStandardSlides(defaults: defaults))
+    #expect(!defaults.bool(forKey: PictureLevel.key))
+}
+
 @Test func doubleTapsSkipTheChosenInterval() {
     var taps = PictureTaps()
     #expect(taps.tap(at: 0, in: .back, step: 30) == .toggleControls)
