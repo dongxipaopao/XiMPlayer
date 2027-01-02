@@ -497,9 +497,21 @@ extension EnvironmentValues {
 /// The More tab on tvOS 17 and 18: the sections that did not fit in the tab bar.
 private struct TVMoreView: View {
     let sections: [AppSection]
+    @Environment(Store.self) private var store
     var body: some View {
-        List(sections) { section in
-            NavigationLink(value: section) { Label(section.title, systemImage: section.icon) }
+        List {
+            // R108: 用户单拿出来放更多页 — same Profiles page Settings has, current name shown.
+            NavigationLink { ProfilesView() } label: {
+                HStack {
+                    Label(L10n.text("Profiles"), systemImage: "person.2.fill")
+                    Spacer()
+                    Text(store.profile.title).foregroundStyle(.secondary)
+                }
+            }
+            .accessibilityIdentifier("more.user")
+            ForEach(sections) { section in
+                NavigationLink(value: section) { Label(section.title, systemImage: section.icon) }
+            }
         }
         // The rows at Settings' width on the app's navy canvas, instead of the system's grey across the screen.
         .frame(maxWidth: Layout.settingsWidth)
