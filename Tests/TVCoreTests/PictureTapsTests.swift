@@ -88,7 +88,7 @@ import Testing
     #expect(!PictureLevel.isVertical(movedX: .nan, movedY: 8))
 }
 
-@Test func standardLevelSlidesAreRestoredOnce() {
+@Test func standardLevelSlidesAreRestoredOnce() throws {
     let suite = "PictureLevelTests-" + UUID().uuidString
     let defaults = try #require(UserDefaults(suiteName: suite))
     defer { defaults.removePersistentDomain(forName: suite) }
