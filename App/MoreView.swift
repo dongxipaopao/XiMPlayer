@@ -151,6 +151,10 @@ struct MoreView: View {
         let tabs = PhoneTabs(stored: storedTabs).arranged(slots: slots, hiding: SectionLayout.hiddenSections(sectionHidden))
         ScrollView {
             VStack(spacing: 12) {
+                // R108: 用户单拿出来放更多页 — a wide card above the section tiles showing the
+                // current profile (encrypted ones carry 🔒 via Profile.title), opening the same
+                // Profiles page Settings has. The Settings entry stays.
+                UserMoreTile(title: store.profile.title)
                 // Pairs; an odd last tile spans the row instead of leaving a hole.
                 ForEach(Array(stride(from: 0, to: tabs.more.count, by: 2)), id: \.self) { start in
                     HStack(spacing: 12) {
@@ -187,6 +191,48 @@ struct MoreView: View {
         case .downloads: DownloadLibrary.shared.items.count
         default: nil
         }
+    }
+}
+
+/// The 用户 card at the top of More (R108): same tile shape as the sections below, wide, with the
+/// current profile's name on the right. Tapping opens Profiles (switch / manage).
+private struct UserMoreTile: View {
+    let title: String
+    private var tint: Color { Color(red: 0.0, green: 0.62, blue: 0.62) }
+    var body: some View {
+        NavigationLink { ProfilesView() } label: {
+            VStack(alignment: .leading, spacing: 14) {
+                HStack(alignment: .top, spacing: 8) {
+                    Image(systemName: "person.2.fill")
+                        .font(.system(size: 38 * 0.46, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .frame(width: 38, height: 38)
+                        .background(LinearGradient(colors: [tint.blend(with: .white, by: 0.12), tint.blend(with: .black, by: 0.2)],
+                                                   startPoint: .top, endPoint: .bottom),
+                                    in: RoundedRectangle(cornerRadius: 38 * 0.3, style: .continuous))
+                        .accessibilityHidden(true)
+                    Spacer(minLength: 0)
+                    Text(title)
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.8)
+                }
+                Spacer(minLength: 0)
+                Text(L10n.text("Profiles"))
+                    .font(.body.weight(.semibold)).foregroundStyle(.primary)
+                    .lineLimit(1).minimumScaleFactor(0.8)
+            }
+            .padding(14)
+            .frame(maxWidth: .infinity, minHeight: 104, alignment: .leading)
+            .background {
+                RoundedRectangle(cornerRadius: 22, style: .continuous)
+                    .fill(LinearGradient(colors: [tint.opacity(0.24), tint.opacity(0.03)],
+                                         startPoint: .topLeading, endPoint: .bottomTrailing))
+            }
+            .contentPanel(cornerRadius: 22)
+            .contentShape(.rect(cornerRadius: 22))
+        }
+        .buttonStyle(LiftButtonStyle())
+        .accessibilityIdentifier("more.user")
     }
 }
 
