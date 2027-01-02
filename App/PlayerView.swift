@@ -935,6 +935,32 @@ private struct PlayerSurface: NSViewRepresentable {
     /// (bounded) instead of trusting the error callback alone.
     static private var generation = 0
 
+    /// R110 缓存视频全屏返回还是横屏 (R109 实测仍坏): the stuck screenshot is a
+    /// portrait canvas with a portrait status bar and the page rotated 90° inside
+    /// it — window bounds and interfaceOrientation already read portrait, only the
+    /// root view still carries landscape geometry/traits. R109's watchdog checked
+    /// window bounds + interfaceOrientation only, so it judged the stuck state
+    /// upright and never corrected. Snapshot every link: window, root view bounds,
+    /// root traits, transform, device, mask.
+    private struct Snapshot {
+        var window: CGRect; var root: CGRect; var interface: UIInterfaceOrientation
+        var device: UIDeviceOrientation; var verticalCompact: Bool; var rotated: Bool
+        var stuckGeometry: Bool { root.width > root.height || verticalCompact || rotated }
+        var text: String {
+            "win=\(Int(window.width))x\(Int(window.height)) root=\(Int(root.width))x\(Int(root.height)) iface=\(interface.rawValue) dev=\(device.rawValue) vCompact=\(verticalCompact) rotated=\(rotated) mask=\(PlayerOrientation.mask.rawValue)"
+        }
+    }
+    private static func snapshot(_ scene: UIWindowScene) -> Snapshot {
+        let window = scene.windows.first { $0.isKeyWindow } ?? scene.windows.first
+        let root = window?.rootViewController
+        let view = root?.viewIfLoaded
+        let t = view?.transform ?? .identity
+        return Snapshot(window: window?.bounds ?? .zero, root: view?.bounds ?? .zero,
+                        interface: scene.interfaceOrientation, device: UIDevice.current.orientation,
+                        verticalCompact: root?.traitCollection.verticalSizeClass == .compact,
+                        rotated: abs(t.b) > 0.01 || abs(t.c) > 0.01)
+    }
+
     static func set(landscape: Bool) {
         generation += 1
         apply(landscape: landscape, generation: generation, attempt: 0)
@@ -984,9 +1010,9 @@ private struct PlayerSurface: NSViewRepresentable {
             guard generation == self.generation, let scene = UIApplication.shared.appWindowScene else { return }
             // Geometry too, not only the reported orientation: the stuck state is a landscape
             // window letterboxed in a portrait screen, which can report portrait already.
-            let bounds = (scene.windows.first { $0.isKeyWindow } ?? scene.windows.first)?.bounds ?? .zero
-            let turned = landscape ? scene.interfaceOrientation.isLandscape && bounds.width >= bounds.height
-                                   : scene.interfaceOrientation.isPortrait && bounds.height >= bounds.width
+            let snap = snapshot(scene)
+            let turned = landscape ? scene.interfaceOrientation.isLandscape && snap.window.width >= snap.window.height
+                                   : scene.interfaceOrientation.isPortrait && snap.window.height >= snap.window.width && !snap.stuckGeometry
             if turned {
                 // Upright verified: relax the temporary portrait-only mask (unless a watch
                 // page is holding portrait), so browsing can turn again as before.
@@ -998,7 +1024,7 @@ private struct PlayerSurface: NSViewRepresentable {
                         current.setNeedsUpdateOfSupportedInterfaceOrientations()
                         controller = current.presentedViewController
                     }
-                    Diagnostics.shared.record(.info, "player", "orientation upright verified, mask relaxed")
+                    Diagnostics.shared.record(.info, "player", "orientation upright verified, mask relaxed \(snap.text)")
                 }
             } else { apply(landscape: landscape, generation: generation, attempt: attempt + 1) }
         }
@@ -1008,30 +1034,32 @@ private struct PlayerSurface: NSViewRepresentable {
     /// says landscape (a watch page's hold, a stale retry), a scene still lying in landscape
     /// geometry must be asked upright again, or the page under it stays letterboxed.
     static func release() {
-        let scene = UIApplication.shared.appWindowScene
-        let bounds = (scene?.windows.first { $0.isKeyWindow } ?? scene?.windows.first)?.bounds ?? .zero
-        if mask == .landscape || scene?.interfaceOrientation.isLandscape == true || bounds.width > bounds.height {
-            Diagnostics.shared.record(.info, "player", "orientation release mask=\(mask.rawValue) bounds=\(Int(bounds.width))x\(Int(bounds.height))")
-            set(landscape: false)
+        if let scene = UIApplication.shared.appWindowScene {
+            let snap = snapshot(scene)
+            Diagnostics.shared.record(.info, "player", "orientation release \(snap.text)")
+            if mask == .landscape || snap.interface.isLandscape || snap.window.width > snap.window.height || snap.stuckGeometry {
+                set(landscape: false)
+            }
         }
-        // R109: the watchdog runs unconditionally. On the arrow path the release
-        // moment can read portrait already (mask relaxed, bounds upright) and the
-        // dismissal animation afterwards rotates the underlying page into
-        // landscape geometry; a conditional watchdog never started and the
-        // offline page stayed sideways. Keep checking after dismissal; only
-        // correct when the phone itself is upright (or flat), so intentional
-        // landscape browsing after closing is never fought, and stop as soon as
-        // a newer orientation request (a new player) supersedes this release.
+        // R110: watchdog judges root geometry/traits, not window alone (see Snapshot).
+        // Stuck geometry inside a portrait window is corrected regardless of how the
+        // phone is held; a genuinely landscape interface while held landscape is left.
         let released = generation
         Task { @MainActor in
             for delay in [1, 2, 4, 8, 15] {
                 try? await Task.sleep(for: .seconds(delay))
                 guard generation == released, let scene = UIApplication.shared.appWindowScene else { return }
-                let bounds = (scene.windows.first { $0.isKeyWindow } ?? scene.windows.first)?.bounds ?? .zero
-                let stuck = bounds.width > bounds.height || scene.interfaceOrientation.isLandscape
-                let device = UIDevice.current.orientation
-                if stuck, !device.isLandscape {
-                    Diagnostics.shared.record(.warning, "player", "orientation still landscape after release, re-asserting portrait")
+                let snap = snapshot(scene)
+                Diagnostics.shared.record(.info, "player", "orientation watchdog \(snap.text)")
+                let portraitWindowStuck = snap.window.height >= snap.window.width && snap.stuckGeometry
+                let landscapeHeldUpright = snap.interface.isLandscape && !snap.device.isLandscape
+                if portraitWindowStuck || landscapeHeldUpright {
+                    Diagnostics.shared.record(.warning, "player", "orientation stuck after release, re-asserting portrait \(snap.text)")
+                    // Force the root to re-layout under the portrait mask; geometry
+                    // request alone was refused/ignored in this state in R106-R109.
+                    let window = scene.windows.first { $0.isKeyWindow } ?? scene.windows.first
+                    window?.rootViewController?.viewIfLoaded?.setNeedsLayout()
+                    window?.setNeedsLayout(); window?.layoutIfNeeded()
                     set(landscape: false)
                     return
                 }
