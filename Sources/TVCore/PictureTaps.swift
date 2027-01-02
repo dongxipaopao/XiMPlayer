@@ -139,6 +139,18 @@ public enum PictureSeek {
 /// level, so swipe-to-next-episode (刷视频) and other middle gestures are not stolen.
 public enum PictureLevel {
     public static let key = "player.slidesLevels"
+    /// R106: the standard brightness/volume slide was found stored off on a device whose owner expected it on
+    /// (diagnostics: 18 `level slide rejected levels-off`, zones correct, no `began`). Restore it once; a later
+    /// deliberate change in Settings is kept.
+    public static let restoredKey = "player.slidesLevels.restoredR106"
+
+    @discardableResult
+    public static func restoreStandardSlides(defaults: UserDefaults = .standard) -> Bool {
+        guard !defaults.bool(forKey: restoredKey) else { return false }
+        defaults.set(true, forKey: key)
+        defaults.set(true, forKey: restoredKey)
+        return true
+    }
     /// Slides that start this close to the top or bottom are left to Notification Center, Control Center and the
     /// Home indicator.
     public static let edge = 44.0
