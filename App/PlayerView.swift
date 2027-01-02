@@ -944,10 +944,10 @@ private struct PlayerSurface: NSViewRepresentable {
     /// root traits, transform, device, mask.
     private struct Snapshot {
         var window: CGRect; var root: CGRect; var interface: UIInterfaceOrientation
-        var device: UIDeviceOrientation; var verticalCompact: Bool; var rotated: Bool
+        var device: UIDeviceOrientation; var verticalCompact: Bool; var rotated: Bool; var maskRaw: UInt
         var stuckGeometry: Bool { root.width > root.height || verticalCompact || rotated }
         var text: String {
-            "win=\(Int(window.width))x\(Int(window.height)) root=\(Int(root.width))x\(Int(root.height)) iface=\(interface.rawValue) dev=\(device.rawValue) vCompact=\(verticalCompact) rotated=\(rotated) mask=\(PlayerOrientation.mask.rawValue)"
+            "win=\(Int(window.width))x\(Int(window.height)) root=\(Int(root.width))x\(Int(root.height)) iface=\(interface.rawValue) dev=\(device.rawValue) vCompact=\(verticalCompact) rotated=\(rotated) mask=\(maskRaw)"
         }
     }
     private static func snapshot(_ scene: UIWindowScene) -> Snapshot {
@@ -958,7 +958,7 @@ private struct PlayerSurface: NSViewRepresentable {
         return Snapshot(window: window?.bounds ?? .zero, root: view?.bounds ?? .zero,
                         interface: scene.interfaceOrientation, device: UIDevice.current.orientation,
                         verticalCompact: root?.traitCollection.verticalSizeClass == .compact,
-                        rotated: abs(t.b) > 0.01 || abs(t.c) > 0.01)
+                        rotated: abs(t.b) > 0.01 || abs(t.c) > 0.01, maskRaw: mask.rawValue)
     }
 
     static func set(landscape: Bool) {
