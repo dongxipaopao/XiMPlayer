@@ -34,6 +34,10 @@ struct MobilePlayerView: View {
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     @Environment(\.scenePhase) private var scenePhase
     @State private var decidedCacheOrientation = false
+    /// R106 缓存视频点开就界面压中段: the picture size can land during dismissal, after the
+    /// player screen already released orientation; auto-landscape then re-locks the app
+    /// landscape with no player left to release it. Only decide while on screen.
+    @State private var onScreen = false
     @State private var clock = PlayerClock()
     @State private var tracks = MediaTracks()
     @State private var importsSubtitleFile = false
@@ -214,7 +218,7 @@ struct MobilePlayerView: View {
         .animation(waiting == nil ? nil : .easeInOut(duration: 0.7), value: waiting == nil)
         .animation(waiting == nil ? nil : .easeInOut(duration: 0.4), value: waiting?.starting)
         .onChange(of: session.showsPicture ? session.subtitles.pictureSize : .zero, initial: true) { _, size in
-            guard !decidedCacheOrientation, layout == .screen, channel.url.scheme == DownloadLibrary.scheme,
+            guard onScreen, !decidedCacheOrientation, layout == .screen, channel.url.scheme == DownloadLibrary.scheme,
                   PlayerOrientation.available, horizontalSizeClass == .compact || verticalSizeClass == .compact,
                   size.width > 0, size.height > 0 else { return }
             decidedCacheOrientation = true
@@ -227,6 +231,7 @@ struct MobilePlayerView: View {
             if videoFill != .fit { videoFill = .fit }
         }
         .onAppear {
+            onScreen = true
             // R95: every full-screen open starts Fit (R41's intent;
             // the channel-id change alone missed the first open, so
             // a persisted Fill from an earlier pinch cropped a
@@ -243,6 +248,7 @@ struct MobilePlayerView: View {
             }
         }
         .onDisappear {
+            onScreen = false
             clock.detach(); nowPlaying.stop(); tvBrowser.stop(); CastController.shared.detach()
             if let brightnessBefore { screen?.brightness = brightnessBefore }
         }
