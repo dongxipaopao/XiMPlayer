@@ -4,6 +4,9 @@ import Observation
 @MainActor @Observable public final class SearchModel {
     public var draft = ""
     public var selectedSource: String?
+    /// R106 全局搜索参与源筛选: nil = every eligible source participates (the default, all
+    /// checked); a set = only those source keys are asked. Empty = none, search asks nobody.
+    public var participatingSourceKeys: Set<String>?
     public var results: [SearchSourceResult] = []
     public private(set) var activeSources: [SearchSourceActivity] = []
     /// Sources this search has yet to ask, in the order it asks them; each leaves the list as it starts.
@@ -166,6 +169,12 @@ import Observation
         TelegramSource.deduplicated(sites.filter { $0.searchable && $0.canBrowse(jarURL: jarURL) && !hidden($0) })
     }
 
+    /// The eligible sources the viewer left checked in the participating-sources filter.
+    public static func participating(_ eligible: [Site], selected: Set<String>?) -> [Site] {
+        guard let selected else { return eligible }
+        return eligible.filter { selected.contains($0.key) }
+    }
+
     public static func visible(_ results: [SearchSourceResult], excluding hidden: (Site) -> Bool) -> [SearchSourceResult] {
         results.filter { !hidden($0.site) }
     }
@@ -180,7 +189,8 @@ import Observation
         stop()
         keyword = value; draft = value; results = []; completed = 0
         clearPages()
-        let eligible = Self.eligible(config.sites, jarURL: config.spiderURL, excluding: hidden)
+        let eligible = Self.participating(Self.eligible(config.sites, jarURL: config.spiderURL, excluding: hidden),
+                                          selected: participatingSourceKeys)
         let now = Date()
         paused = eligible.filter { SourceHealth.shared.paused($0, origin: config.origin, now: now) }
         let held = Set(paused.map(\.id))
@@ -192,6 +202,7 @@ import Observation
         total = sites.count
         if let hit = cache[value], Date().timeIntervalSince(hit.created) < 300 {
             results = Self.visible(hit.results, excluding: hidden)
+                .filter { participatingSourceKeys?.contains($0.site.key) ?? true }
             total = sites.count
             completed = results.count
             stopped = false
@@ -206,7 +217,8 @@ import Observation
         let failed = Set(failures.map(\.id))
         // A retry also asks the sources paused for failing: the viewer asked for them.
         let held = Set(paused.map(\.id))
-        let sites = Self.eligible(config.sites, jarURL: config.spiderURL, excluding: excluded).filter {
+        let sites = Self.participating(Self.eligible(config.sites, jarURL: config.spiderURL, excluding: excluded),
+                                       selected: participatingSourceKeys).filter {
             retryFailures ? failed.contains($0.id) || held.contains($0.id) : !finished.contains($0.id) && !held.contains($0.id)
         }
         if retryFailures {
